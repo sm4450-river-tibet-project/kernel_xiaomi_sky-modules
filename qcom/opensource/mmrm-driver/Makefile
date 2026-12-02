@@ -1,6 +1,10 @@
 KBUILD_OPTIONS+= MMRM_ROOT=$(KERNEL_SRC)/$(M)
 
 all: modules
+# `all` needs a recipe: without one GNU make falls back to the `%:`
+# catch-all below and forwards the literal goal `all` to kbuild, which
+# then tries to build the in-tree `Image` target.
+	@:
 
 modules:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)

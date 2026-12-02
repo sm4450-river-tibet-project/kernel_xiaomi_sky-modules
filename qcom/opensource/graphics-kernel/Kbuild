@@ -67,7 +67,7 @@ endif
 ifeq ($(CONFIG_ARCH_BENGAL), y)
         include $(KGSL_PATH)/config/gki_bengal.conf
 endif
-ifeq ($(CONFIG_ARCH_PARROT), y)
+ifeq ($(CONFIG_ARCH_RAVELIN), y)
 	include $(KGSL_PATH)/config/gki_parrot.conf
 endif
 ifeq ($(CONFIG_ARCH_SCUBA), y)

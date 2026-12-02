@@ -42,8 +42,6 @@ typedef uint64_t u64;
 #define GET_PACKET_PAYLOAD_TYPE(data)   \
 	(data >> HFI_PACKET_PAYLOAD_TYPE_START_BIT)
 
-#define HFI_ERROR                                                      1
-
 /**
  * struct hfi_cmd_buff_hdl - Commands buffer handle
  * @cmd_buffer: Pointer to the command buffer memory

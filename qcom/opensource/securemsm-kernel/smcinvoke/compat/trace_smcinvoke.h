@@ -299,7 +299,7 @@ TRACE_EVENT(process_log_info,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 		__assign_str(str);
 #else
-		__assign_str(str, buf);
+		__assign_str(str);
 #endif
 		__entry->context_type	= context_type;
 		__entry->tzhandle	= tzhandle;
@@ -358,8 +358,8 @@ TRACE_EVENT(status,
 		__assign_str(str);
 		__assign_str(str2);
 #else
-		__assign_str(str,	func);
-		__assign_str(str2,	status);
+		__assign_str(str);
+		__assign_str(str2);
 #endif
 	),
 	TP_printk("%s status=%s", __get_str(str), __get_str(str2))
@@ -500,7 +500,7 @@ TRACE_EVENT(smcinvoke_release,
  */
 #ifndef SMCINVOKE_TRACE_INCLUDE_PATH
 #define SMCINVOKE_TRACE_INCLUDE_PATH \
-	../../../../vendor/qcom/opensource/securemsm-kernel/smcinvoke/compat
+	../../../sky-modules/qcom/opensource/securemsm-kernel/smcinvoke/compat
 #endif
 
 #undef TRACE_INCLUDE_PATH

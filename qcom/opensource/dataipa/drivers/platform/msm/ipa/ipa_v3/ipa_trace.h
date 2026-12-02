@@ -311,7 +311,7 @@ TRACE_EVENT(
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(name);
 #else
-		__assign_str(name, skb->dev->name);
+		__assign_str(name);
 #endif
 		__entry->skbaddr = skb;
 		__entry->protocol = ntohs(skb->protocol);

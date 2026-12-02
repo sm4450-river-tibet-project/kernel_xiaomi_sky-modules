@@ -14,6 +14,13 @@
 #include <linux/spinlock.h>
 #include <linux/scatterlist.h>
 #include <linux/wait.h>
+#include "hfi_packet.h"
+
+/* hfi_pack_unpack_common.h (the definition site) is gated on
+ * CONFIG_MDSS_HFI_ADAPTER, but hfi_prop_listener references the type
+ * unconditionally.
+ */
+struct hfi_packet_info;
 #if IS_ENABLED(CONFIG_MDSS_HFI_ADAPTER)
 #include "hfi_pack_unpack_common.h"
 #if IS_ENABLED(CONFIG_QTI_HFI_CORE)

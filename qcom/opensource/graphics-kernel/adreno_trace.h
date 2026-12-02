@@ -21,9 +21,9 @@
 #include "adreno_hfi.h"
 
 #if (KERNEL_VERSION(6, 10, 0) > LINUX_VERSION_CODE)
-#define adreno_assign_str(dst, src) __assign_str(dst, src)
+#define adreno_assign_str(dst, src) __assign_str(dst);
 #else
-#define adreno_assign_str(dst, src) __assign_str(dst)
+#define adreno_assign_str(dst, src) __assign_str(dst);
 #endif
 
 #define ADRENO_FT_TYPES \

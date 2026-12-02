@@ -19,8 +19,13 @@ KBUILD_CPPFLAGS += -DCONFIG_DSP_PINEAPPLE=1
 ccflags-y += -DCONFIG_DSP_PINEAPPLE=1
 endif
 
-LINUXINCLUDE += -I$(DSP_ROOT)/include/linux
-LINUXINCLUDE += -I$(DSP_ROOT)/include/uapi
+# DSP_ROOT is injected by the Soong/Bazel build; default it for kbuild,
+# where it is unset and the -I lines below would expand to /include/linux.
+# kbuild invokes us with a relative M=, so KERNEL_SRC/$(M) is the portable
+# absolute path to this module; $(src) is not set at parse time.
+DSP_ROOT ?= $(abspath $(srctree)/$(M))
+# LINUXINCLUDE += -I$(DSP_ROOT)/include/linux   # superseded by the ccflags-y include below
+# LINUXINCLUDE += -I$(DSP_ROOT)/include/uapi   # superseded by the ccflags-y include below
 
 frpc-adsprpc-y := dsp/adsprpc.o	\
                   dsp/adsprpc_rpmsg.o \
@@ -37,3 +42,7 @@ obj-m := frpc-adsprpc.o cdsp-loader.o
 
 BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/frpc-adsprpc.ko
 #BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/cdsp-loader.ko
+
+# kbuild resets LINUXINCLUDE for external modules, so the -I dirs below never
+# reach the compiler. ccflags-y is the variable kbuild actually honours here.
+ccflags-y += -I$(DSP_ROOT)/include/linux -I$(DSP_ROOT)/include/uapi

@@ -2,7 +2,10 @@
 RMNET_PERF_SELECT := CONFIG_RMNET_PERF=m
 KBUILD_OPTIONS += $(RMNET_PERF_SELECT)
 KBUILD_OPTIONS += $(KBUILD_EXTRA) # Extra config if any
-KBUILD_EXTRA_SYMBOLS := $(M)/../../$(DATARMNET_CORE_PATH)/Module.symvers
+# Paths are injected by the Soong/Bazel build; default them for kbuild.
+DATARMNET_CORE_PATH ?= datarmnet/core
+DATARMNET_SHS_PATH ?= datarmnet-ext/shs
+KBUILD_EXTRA_SYMBOLS := $(CURDIR)/../../$(DATARMNET_CORE_PATH)/Module.symvers
 KBUILD_EXTRA_SYMBOLS += $(M)/../../$(DATARMNET_SHS_PATH)/Module.symvers
 
 M ?= $(shell pwd)

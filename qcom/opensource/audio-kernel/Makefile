@@ -114,6 +114,10 @@ AUDIO_ROOT=$(KERNEL_SRC)/$(M)
 KBUILD_OPTIONS+=  AUDIO_ROOT=$(AUDIO_ROOT)
 
 all: modules
+# `all` needs a recipe: without one GNU make falls back to the `%:`
+# catch-all below and forwards the literal goal `all` to kbuild, which
+# then tries to build the in-tree `Image` target.
+	@:
 
 clean:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) clean

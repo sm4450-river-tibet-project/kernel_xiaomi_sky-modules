@@ -170,15 +170,24 @@ CDEFINES +=	-DANI_LITTLE_BYTE_ENDIAN \
 KBUILD_CPPFLAGS += $(CDEFINES)
 
 ccflags-y += $(LINUX_INC)
+# These sources predate GCC's -Wall growing -Wunused-but-set-variable et al.,
+# and CDEFINES below hard-enables -Wall -Werror. The kernel's own
+# scripts/Makefile.extrawarn suppresses the same set by default; ccflags-y is
+# the last flag group on the command line, so the suppression actually sticks.
+ccflags-y += -Wno-unused-but-set-variable -Wno-unused-const-variable \
+	-Wno-unused-function -Wno-visibility
 ccflags-y += -I$(srctree)/drivers/media/platform/msm/synx/
 
 ifeq ($(call cc-option-yn, -Wmaybe-uninitialized),y)
 EXTRA_CFLAGS += -Wmaybe-uninitialized
 endif
 
-KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/vendor/qcom/opensource/display-drivers/hdcp/Module.symvers
-KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/vendor/qcom/opensource/display-drivers/msm/Module.symvers
-KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/kernel_platform/soc-repo/drivers/soc/qcom/Module.symvers
+# These Module.symvers locations are Soong/Bazel staging layout. Under plain
+# kbuild only the paths that actually got produced are usable, and modpost
+# hard-fails on a missing file, so only add the ones that exist.
+KBUILD_EXTRA_SYMBOLS += $(wildcard $(OUT)/obj/vendor/qcom/opensource/display-drivers/hdcp/Module.symvers)
+KBUILD_EXTRA_SYMBOLS += $(wildcard $(OUT)/obj/vendor/qcom/opensource/display-drivers/msm/Module.symvers)
+KBUILD_EXTRA_SYMBOLS += $(wildcard $(OUT)/obj/kernel_platform/soc-repo/drivers/soc/qcom/Module.symvers)
 
 ifeq ($(call cc-option-yn, -Wheader-guard),y)
 EXTRA_CFLAGS += -Wheader-guard

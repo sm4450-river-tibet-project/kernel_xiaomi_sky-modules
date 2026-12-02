@@ -93,12 +93,12 @@ endif
 endif
 
 ifeq ($(CONFIG_ARCH_SA410M), y)
-DATAIPADRVTOP = $(srctree)/../../../dataipa/drivers/platform/msm
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/auto_dataipa.h
-include $(srctree)/../../../dataipa/config/auto_dataipa_QGKI.conf
+DATAIPADRVTOP = $(srctree)/../sky-modules/qcom/opensource/dataipa/drivers/platform/msm
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/auto_dataipa.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/auto_dataipa_QGKI.conf
 ifneq ($(CONFIG_LOCALVERSION), "-perf")
-include $(srctree)/../../../dataipa/config/dataipa_debug.conf
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa_debug.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.conf
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.h
 endif
 endif
 
@@ -122,16 +122,16 @@ endif
 
 
 ifeq ($(filter $(CONFIG_ARCH_SDXPINN) $(CONFIG_ARCH_SDXKOVA), y), y)
-DATAIPADRVTOP = $(srctree)/../../../dataipa/drivers/platform/msm
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa.h
-include $(srctree)/../../../dataipa/config/dataipa_QGKI.conf
+DATAIPADRVTOP = $(srctree)/../sky-modules/qcom/opensource/dataipa/drivers/platform/msm
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_QGKI.conf
 ifeq ($(KERNEL_PLATFORM_TARGET), $(filter $(KERNEL_PLATFORM_TARGET), sdxpinn sdxpinn-cpe-wkk sdxpinn-cpe-wkk-v1))
-include $(srctree)/../../../dataipa/config/dataipa_ipsec.conf
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa_ipsec.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_ipsec.conf
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_ipsec.h
 endif
 ifneq ($(CONFIG_LOCALVERSION), "-perf")
-include $(srctree)/../../../dataipa/config/dataipa_debug.conf
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa_debug.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.conf
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.h
 endif
 endif
 
@@ -149,12 +149,12 @@ endif
 ifeq ($(filter $(CONFIG_ARCH_SDXPINN) $(CONFIG_ARCH_SDXKOVA), y), y)
 ifeq ($(origin DATAIPADRVTOP),undefined)
 $(warning DATAIPADRVTOP is not set)
-DATAIPADRVTOP = $(srctree)/../../../dataipa/drivers/platform/msm
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa.h
-include $(srctree)/../../../dataipa/config/dataipa_QGKI.conf
+DATAIPADRVTOP = $(srctree)/../sky-modules/qcom/opensource/dataipa/drivers/platform/msm
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_QGKI.conf
 ifneq ($(CONFIG_LOCALVERSION), "-perf")
-include $(srctree)/../../../dataipa/config/dataipa_debug.conf
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa_debug.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.conf
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.h
 endif
 else
 $(warning DATAIPADRVTOP is set to: $(DATAIPADRVTOP))
@@ -171,19 +171,19 @@ endif
 ifeq ($(filter $(CONFIG_ARCH_QCOM), y), y)
 ifeq ($(origin DATAIPADRVTOP),undefined)
 $(warning DATAIPADRVTOP is not set)
-DATAIPADRVTOP = $(srctree)/../../../dataipa/drivers/platform/msm
-LINUXINCLUDE += -include $(srctree)/../../../dataipa/config/dataipa_hw7_0.h
-include $(srctree)/../../../dataipa/config/dataipa_hw7_0_QGKI.conf
+DATAIPADRVTOP = $(srctree)/../sky-modules/qcom/opensource/dataipa/drivers/platform/msm
+LINUXINCLUDE += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_hw7_0.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_hw7_0_QGKI.conf
 ifeq ($(filter $(CONFIG_ARCH_ECHO), y), y)
-LINUXINCLUDE += -include $(srctree)/../../../dataipa/config/dataipa_ipsec_hw7_0.h
-include $(srctree)/../../../dataipa/config/dataipa_ipsec_hw7_0.conf
+LINUXINCLUDE += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_ipsec_hw7_0.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_ipsec_hw7_0.conf
 endif
 ifneq ($(CONFIG_LOCALVERSION), "-perf")
-include $(srctree)/../../../dataipa/config/dataipa_debug.conf
-LINUXINCLUDE += -include $(srctree)/../../../dataipa/config/dataipa_debug.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.conf
+LINUXINCLUDE += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_debug.h
 endif
-include $(srctree)/../../../dataipa/config/dataipa_nat_lib.conf
-LINUXINCLUDE    += -include $(srctree)/../../../dataipa/config/dataipa_nat_lib.h
+include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_nat_lib.conf
+LINUXINCLUDE    += -include $(srctree)/../sky-modules/qcom/opensource/dataipa/config/dataipa_nat_lib.h
 else
 $(warning DATAIPADRVTOP is set to: $(DATAIPADRVTOP))
 LINUXINCLUDE += -include $(DATAIPADRVTOP)/../../../config/dataipa_hw7_0.h

@@ -131,7 +131,7 @@ TRACE_EVENT(tracing_mark_write,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(trace_name);
 #else
-			__assign_str(trace_name, name);
+			__assign_str(trace_name);
 #endif
 			__entry->value = value;
 	),
@@ -169,7 +169,7 @@ TRACE_EVENT(sde_evtlog,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(evtlog_tag);
 #else
-			__assign_str(evtlog_tag, tag);
+			__assign_str(evtlog_tag);
 #endif
 			__entry->tag_id = tag_id;
 			if (cnt > SDE_TRACE_EVTLOG_SIZE)

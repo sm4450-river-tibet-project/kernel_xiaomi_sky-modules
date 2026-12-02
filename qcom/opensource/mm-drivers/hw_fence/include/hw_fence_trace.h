@@ -48,7 +48,7 @@ TRACE_EVENT(hw_fence_update,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(dump_tag);
 #else
-			__assign_str(dump_tag, tag);
+			__assign_str(dump_tag);
 #endif
 			__entry->tag_id = tag_id;
 			__entry->client_id = client_id;
@@ -78,7 +78,7 @@ TRACE_EVENT(hw_fence_update,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(name);
 #else
-			__assign_str(name, arg_name);
+			__assign_str(name);
 #endif
 			__entry->arg = arg;
 	),
@@ -113,14 +113,14 @@ TRACE_EVENT(hw_fence_update_queue,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(dump_tag);
 #else
-			__assign_str(dump_tag, tag);
+			__assign_str(dump_tag);
 #endif
 			__entry->tag_id = tag_id;
 			__entry->client_id = client_id;
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(queue_type_name);
 #else
-			__assign_str(queue_type_name, queue_type);
+			__assign_str(queue_type_name);
 #endif
 			__entry->q_size_bytes = queue->q_size_bytes;
 			__entry->rd_idx = rd_idx;
@@ -220,7 +220,7 @@ TRACE_EVENT(hw_fence_set_power_vote,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(dump_tag);
 #else
-			__assign_str(dump_tag, tag);
+			__assign_str(dump_tag);
 #endif
 			__entry->tag_id = tag_id;
 			__entry->client_id = client_id;

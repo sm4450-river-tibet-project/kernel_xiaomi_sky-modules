@@ -15,7 +15,7 @@
  * Define path if not defined in bazel file
  */
 #ifndef DSP_TRACE_INCLUDE_PATH
-#define DSP_TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/dsp-kernel/dsp
+#define DSP_TRACE_INCLUDE_PATH ../../../../../sky-modules/qcom/opensource/dsp-kernel/dsp
 #endif
 
 #undef TRACE_INCLUDE_PATH
@@ -385,9 +385,10 @@ TRACE_EVENT(fastrpc_msg,
 		memcpy(__get_str(buf), (message), (sizeof(message) - 1));
 		__get_str(buf)[sizeof(message) - 1] = '\0';
 #else
-		if (message)
-			__assign_str_len(buf, message, (sizeof(message) - 1));
-		else
+		if (message) {
+			memcpy(__get_str(buf), (message), (sizeof(message) - 1));
+			__get_str(buf)[sizeof(message) - 1] = '\0';
+		} else
 			memcpy(__get_str(buf), "(null)", sizeof("(null)"));
 #endif
 	),
@@ -413,9 +414,10 @@ TRACE_EVENT(fastrpc_dspsignal,
 		memcpy(__get_str(buf), (event), (sizeof(event) - 1));
 		__get_str(buf)[sizeof(event) - 1] = '\0';
 #else
-		if (event)
-			__assign_str_len(buf, event, (sizeof(event) - 1));
-		else
+		if (event) {
+			memcpy(__get_str(buf), (event), (sizeof(event) - 1));
+			__get_str(buf)[sizeof(event) - 1] = '\0';
+		} else
 			memcpy(__get_str(buf), "(null)", sizeof("(null)"));
 #endif
 		__entry->signal_id = signal_id;

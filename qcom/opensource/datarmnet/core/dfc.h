@@ -13,13 +13,13 @@
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM dfc
 #undef TRACE_INCLUDE_PATH
-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/datarmnet/core
+#define TRACE_INCLUDE_PATH ../../../sky-modules/qcom/opensource/datarmnet/core
 #ifdef RMNET_LA_PLATFORM
-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/datarmnet/core
+#define TRACE_INCLUDE_PATH ../../../sky-modules/qcom/opensource/datarmnet/core
 #elif RMNET_TRACE_INCLUDE_LE
-#define TRACE_INCLUDE_PATH ../../../../../../../datarmnet/core
+#define TRACE_INCLUDE_PATH ../../../sky-modules/qcom/opensource/datarmnet/core
 #else
-#define TRACE_INCLUDE_PATH ../../../../../../../src/datarmnet/core
+#define TRACE_INCLUDE_PATH ../../../sky-modules/qcom/opensource/datarmnet/core
 #endif
 #define TRACE_INCLUDE_FILE dfc
 
@@ -41,7 +41,7 @@ TRACE_EVENT(dfc_qmi_tc,
 	),
 
 	TP_fast_assign(
-		__assign_str(dev_name, name);
+		__assign_str(dev_name);
 		__entry->txq = txq;
 		__entry->enable = enable;
 	),
@@ -104,7 +104,7 @@ TRACE_EVENT(dfc_flow_check,
 	),
 
 	TP_fast_assign(
-		__assign_str(dev_name, name)
+		__assign_str(dev_name);
 		__entry->bearer_id = bearer_id;
 		__entry->len = len;
 		__entry->mark = mark;
@@ -133,7 +133,7 @@ TRACE_EVENT(dfc_flow_info,
 	),
 
 	TP_fast_assign(
-		__assign_str(dev_name, name)
+		__assign_str(dev_name);
 		__entry->bid = bearer_id;
 		__entry->fid = flow_id;
 		__entry->ip = ip_type;
@@ -335,7 +335,7 @@ TRACE_EVENT(dfc_ll_switch,
 	),
 
 	TP_fast_assign(
-		__assign_str(cmd_str, cmd)
+		__assign_str(cmd_str);
 		__entry->type = type;
 		__entry->num_bearer = num_bearer;
 		memcpy(__get_dynamic_array(bearers), bearers, num_bearer);

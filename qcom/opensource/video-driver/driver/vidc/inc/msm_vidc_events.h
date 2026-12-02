@@ -34,8 +34,8 @@ DECLARE_EVENT_CLASS(msm_v4l2_vidc_inst,
 		__assign_str(dummy);
 		__assign_str(debug_str);
 #else
-		__assign_str(dummy, dummy);
-		__assign_str(debug_str, inst ? inst->debug_str : (u8 *)"");
+		__assign_str(dummy);
+		__assign_str(debug_str);
 #endif
 	),
 
@@ -70,7 +70,7 @@ DECLARE_EVENT_CLASS(msm_v4l2_vidc_fw_load,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 		__assign_str(dummy);
 #else
-		__assign_str(dummy, dummy);
+		__assign_str(dummy);
 #endif
 	),
 
@@ -105,10 +105,10 @@ DECLARE_EVENT_CLASS(msm_vidc_driver,
 		__assign_str(old_state);
 		__assign_str(new_state);
 #else
-		__assign_str(debug_str, inst ? inst->debug_str : (u8 *)"");
-		__assign_str(func, func);
-		__assign_str(old_state, old_state);
-		__assign_str(new_state, new_state);
+		__assign_str(debug_str);
+		__assign_str(func);
+		__assign_str(old_state);
+		__assign_str(new_state);
 #endif
 	),
 
@@ -198,9 +198,9 @@ DECLARE_EVENT_CLASS(msm_v4l2_vidc_buffer_events,
 		__assign_str(str);
 		__assign_str(buf_type);
 #else
-		__assign_str(debug_str, inst ? inst->debug_str : (u8 *)"");
-		__assign_str(str, str);
-		__assign_str(buf_type, buf_type);
+		__assign_str(debug_str);
+		__assign_str(str);
+		__assign_str(buf_type);
 #endif
 		__entry->index = vbuf ? vbuf->index : -1;
 		__entry->fd = vbuf ? vbuf->fd : 0;
@@ -260,7 +260,7 @@ DECLARE_EVENT_CLASS(msm_vidc_perf,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 		__assign_str(debug_str);
 #else
-		__assign_str(debug_str, inst ? inst->debug_str : (u8 *)"");
+		__assign_str(debug_str);
 #endif
 		__entry->min_freq = inst ? inst->power.min_freq : 0;
 		__entry->min_vpp_freq = inst ? inst->power.min_vpp_freq : 0;
@@ -311,7 +311,7 @@ DECLARE_EVENT_CLASS(msm_vidc_buffer_dma_ops,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 		__assign_str(buffer_op);
 #else
-		__assign_str(buffer_op, buffer_op);
+		__assign_str(buffer_op);
 #endif
 		__entry->dmabuf = dmabuf;
 		__entry->size = size;
@@ -319,7 +319,7 @@ DECLARE_EVENT_CLASS(msm_vidc_buffer_dma_ops,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 		__assign_str(buf_name);
 #else
-		__assign_str(buf_name, buf_name);
+		__assign_str(buf_name);
 #endif
 		__entry->secure = secure;
 		__entry->region = region;
@@ -353,7 +353,7 @@ DECLARE_EVENT_CLASS(msm_v4l2_vidc_trace,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 		__assign_str(fw_trace_buf);
 #else
-		__assign_str(fw_trace_buf, fw_trace_buf);
+		__assign_str(fw_trace_buf);
 #endif
 	),
 

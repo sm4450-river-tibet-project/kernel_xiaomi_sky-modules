@@ -20,7 +20,7 @@
 #include <linux/netdevice.h>
 #include "ipa.h"
 #include <linux/ipa_wdi3.h>
-#include <linux/soc/qcom/ipa_usb.h>
+#include <linux/ipa_usb.h>
 #include <linux/ipa_qdss.h>
 #include <linux/iommu.h>
 #include <linux/version.h>

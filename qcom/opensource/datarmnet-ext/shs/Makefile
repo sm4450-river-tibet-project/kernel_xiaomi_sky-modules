@@ -2,7 +2,10 @@ KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 
 KBUILD_OPTIONS := RMNET_SHS_ROOT=$(PWD)
 KBUILD_OPTIONS += MODNAME?=rmnet_shs
-KBUILD_EXTRA_SYMBOLS := $(M)/../../$(DATARMNET_CORE_PATH)/Module.symvers
+# Paths are injected by the Soong/Bazel build; default them for kbuild.
+DATARMNET_CORE_PATH ?= datarmnet/core
+DATARMNET_SHS_PATH ?= datarmnet-ext/shs
+KBUILD_EXTRA_SYMBOLS := $(CURDIR)/../../$(DATARMNET_CORE_PATH)/Module.symvers
 M ?= $(shell pwd)
 
 all:

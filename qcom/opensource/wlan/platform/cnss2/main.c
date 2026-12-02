@@ -3674,7 +3674,10 @@ out:
 static void cnss_remove_sysfs(struct cnss_plat_data *plat_priv)
 {
 	cnss_remove_sysfs_link(plat_priv);
-	devm_device_remove_group(&plat_priv->plat_dev->dev, &cnss_attr_group);
+	/* The group was registered with devm_device_add_group(), so devres
+	 * releases it when the device goes away; 6.11 removed the explicit
+	 * devm_device_remove_group() helper for exactly that reason.
+	 */
 }
 
 static int cnss_event_work_init(struct cnss_plat_data *plat_priv)

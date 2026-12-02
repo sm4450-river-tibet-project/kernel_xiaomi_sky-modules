@@ -230,7 +230,7 @@ TRACE_EVENT(rot_mark_write,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
 			__assign_str(trace_name);
 #else
-			__assign_str(trace_name, name);
+			__assign_str(trace_name);
 #endif
 			__entry->trace_begin = trace_begin;
 	),
@@ -251,7 +251,7 @@ TRACE_EVENT(rot_trace_counter,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
                         __assign_str(counter_name);
 #else
-                        __assign_str(counter_name, name);
+                        __assign_str(counter_name);
 #endif
 			__entry->value = value;
 	),
@@ -288,7 +288,7 @@ TRACE_EVENT(sde_rot_evtlog,
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
                         __assign_str(evtlog_tag);
 #else
-                        __assign_str(evtlog_tag, tag);
+                        __assign_str(evtlog_tag);
 #endif
 			__entry->tag_id = tag_id;
 			if (cnt > SDE_ROT_TRACE_EVTLOG_SIZE)

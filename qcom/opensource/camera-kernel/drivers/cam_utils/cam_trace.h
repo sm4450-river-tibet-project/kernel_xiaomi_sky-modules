@@ -38,7 +38,7 @@ TRACE_EVENT(cam_context_state,
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(name);
 	#else
-		__assign_str(name, name);
+		__assign_str(name);
 	#endif
 	),
 	TP_printk(
@@ -90,8 +90,8 @@ TRACE_EVENT(cam_log_event,
 		__assign_str(string1);
 		__assign_str(string2);
 	#else
-		__assign_str(string1, string1);
-		__assign_str(string2, string2);
+		__assign_str(string1);
+		__assign_str(string2);
 	#endif
 		__entry->val1 = val1;
 		__entry->val2 = val2;
@@ -132,13 +132,13 @@ TRACE_EVENT(cam_icp_fw_dbg,
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(dbg_message);
 	#else
-		__assign_str(dbg_message, dbg_message);
+		__assign_str(dbg_message);
 	#endif
 		__entry->timestamp = timestamp;
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(dev_name);
 	#else
-		__assign_str(dev_name, dev_name);
+		__assign_str(dev_name);
 	#endif
 	),
 	TP_printk(
@@ -161,7 +161,7 @@ TRACE_EVENT(cam_buf_done,
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(ctx_type);
 	#else
-		__assign_str(ctx_type, ctx_type);
+		__assign_str(ctx_type);
 	#endif
 		__entry->ctx = ctx;
 		__entry->link_hdl = ctx->link_hdl;
@@ -186,7 +186,7 @@ TRACE_EVENT(cam_apply_req,
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(entity);
 	#else
-		__assign_str(entity, entity);
+		__assign_str(entity);
 	#endif
 		__entry->id = id;
 		__entry->req_id = req_id;
@@ -209,7 +209,7 @@ TRACE_EVENT(cam_notify_frame_skip,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(entity);
 	#else
-		__assign_str(entity, entity);
+		__assign_str(entity);
 	#endif
 		__entry->req_id = req_id;
 	),
@@ -257,7 +257,7 @@ TRACE_EVENT(cam_req_mgr_connect_device,
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(name);
 	#else
-		__assign_str(name, info->name);
+		__assign_str(name);
 	#endif
 		__entry->id      = info->dev_id;
 		__entry->delay   = info->p_delay;
@@ -288,7 +288,7 @@ TRACE_EVENT(cam_req_mgr_apply_request,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 			__assign_str(name);
 		#else
-			__assign_str(name, dev->dev_info.name);
+			__assign_str(name);
 		#endif
 		__entry->dev_id  = dev->dev_info.dev_id;
 		__entry->req_id  = req->request_id;
@@ -325,7 +325,7 @@ TRACE_EVENT(cam_req_mgr_add_req,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 			__assign_str(name);
 		#else
-			__assign_str(name, dev->dev_info.name);
+			__assign_str(name);
 		#endif
 		__entry->dev_id    = dev->dev_info.dev_id;
 		__entry->req_id    = add_req->req_id;
@@ -367,8 +367,8 @@ TRACE_EVENT(cam_delay_detect,
 		__assign_str(entity);
 		__assign_str(text);
 	#else
-		__assign_str(entity, entity);
-		__assign_str(text, text);
+		__assign_str(entity);
+		__assign_str(text);
 	#endif
 		__entry->req_id      = req_id;
 		__entry->ctx_id      = ctx_id;
@@ -395,7 +395,7 @@ TRACE_EVENT(cam_submit_to_hw,
 	#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(entity);
 	#else
-		__assign_str(entity, entity);
+		__assign_str(entity);
 	#endif
 		__entry->req_id = req_id;
 	),
@@ -416,7 +416,7 @@ TRACE_EVENT(cam_irq_activated,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 			__assign_str(entity);
 		#else
-			__assign_str(entity, entity);
+			__assign_str(entity);
 		#endif
 		__entry->irq_type = irq_type;
 	),
@@ -437,7 +437,7 @@ TRACE_EVENT(cam_irq_handled,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 			__assign_str(entity);
 		#else
-			__assign_str(entity, entity);
+			__assign_str(entity);
 		#endif
 		__entry->irq_type = irq_type;
 	),
@@ -458,7 +458,7 @@ TRACE_EVENT(cam_cdm_cb,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 			__assign_str(entity);
 		#else
-			__assign_str(entity, entity);
+			__assign_str(entity);
 		#endif
 		__entry->status = status;
 	),
@@ -487,7 +487,7 @@ TRACE_EVENT(cam_cci_burst,
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 			__assign_str(msg);
 		#else
-			__assign_str(msg, msg);
+			__assign_str(msg);
 		#endif
 		__entry->value = val;
 	),
@@ -511,8 +511,8 @@ TRACE_EVENT(cam_perf,
 		__assign_str(entity);
 		__assign_str(msg);
 	#else
-		__assign_str(entity, entity);
-		__assign_str(msg, msg);
+		__assign_str(entity);
+		__assign_str(msg);
 	#endif
 		__entry->value = val;
 	),

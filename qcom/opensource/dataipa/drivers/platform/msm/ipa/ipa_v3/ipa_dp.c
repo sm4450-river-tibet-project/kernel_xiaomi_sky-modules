@@ -4350,7 +4350,7 @@ static struct sk_buff *ipa3_skb_frag_for_client(struct sk_buff *skb, int len)
 		return NULL;
 
 #if (KERNEL_VERSION(6, 5, 0) > LINUX_VERSION_CODE)
-	if (unlikely(skb_append_pagefrags(skb2, page, off, len))) {
+	if (unlikely(skb_append_pagefrags(skb2, page, off, len, MAX_SKB_FRAGS))) {
 #else
 	if (unlikely(skb_append_pagefrags(skb2, page, off, len,
 					  MAX_SKB_FRAGS))) {
@@ -5641,7 +5641,7 @@ _prep_and_send_skb(
 #if (KERNEL_VERSION(6, 5, 0) > LINUX_VERSION_CODE)
 					skb_append_pagefrags(head_skb, coal_page,
 							     poff,
-							     pkts[i].pkt_len);
+							     pkts[i].pkt_len, MAX_SKB_FRAGS);
 #else
 					skb_append_pagefrags(head_skb, coal_page,
 							     poff,
@@ -6476,7 +6476,7 @@ static void ipa3_wq_rx_common(
  * 6. Per-flow SKB delivery (_prep_and_send_skb):
  *    Allocates head_skb with linear space for headers only (aggr_hdr_len).
  *    Copies Eth + IP + TCP/UDP headers into linear area (skb_put_data).
- *    Appends payload as page frag via skb_append_pagefrags() referencing
+ *    Appends payload as page frag via skb_append_pagefrags(, MAX_SKB_FRAGS) referencing
  *    coal_page at the correct offset.  get_page() keeps page alive.
  *    Sets GSO info (gso_segs, gso_size, gso_type).
  *    Delivers to stack via ep->client_notify().

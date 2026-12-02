@@ -107,7 +107,7 @@ static int msm_pm_freeze(struct device *dev);
 static int msm_pm_restore(struct device *dev);
 #endif
 
-#if (KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE)
+#if (KERNEL_VERSION(6, 11, 0) > LINUX_VERSION_CODE)
 static void msm_fb_output_poll_changed(struct drm_device *dev)
 {
 	struct msm_drm_private *priv = NULL;
@@ -173,7 +173,7 @@ static int msm_atomic_check(struct drm_device *dev,
 
 static const struct drm_mode_config_funcs mode_config_funcs = {
 	.fb_create = msm_framebuffer_create,
-#if (KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE)
+#if (KERNEL_VERSION(6, 11, 0) > LINUX_VERSION_CODE)
 	.output_poll_changed = msm_fb_output_poll_changed,
 #endif
 	.atomic_check = msm_atomic_check,
@@ -1374,7 +1374,7 @@ static void msm_postclose(struct drm_device *dev, struct drm_file *file)
 
 	context_close(ctx);
 
-#if (KERNEL_VERSION(6, 12, 0) <= LINUX_VERSION_CODE)
+#if (KERNEL_VERSION(6, 11, 0) <= LINUX_VERSION_CODE)
 	if (atomic_read(&dev->open_count) == 1)
 		msm_lastclose(dev);
 #endif
@@ -2059,7 +2059,7 @@ static const struct file_operations fops = {
 	.compat_ioctl       = drm_compat_ioctl,
 	.poll               = drm_poll,
 	.read               = drm_read,
-#if (KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE)
+#if (KERNEL_VERSION(6, 11, 0) > LINUX_VERSION_CODE)
 	.llseek             = no_llseek,
 #endif
 	.mmap               = msm_gem_mmap,
@@ -2072,7 +2072,7 @@ static struct drm_driver msm_driver = {
 				DRIVER_MODESET,
 	.open               = msm_open,
 	.postclose          = msm_postclose,
-#if (KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE)
+#if (KERNEL_VERSION(6, 11, 0) > LINUX_VERSION_CODE)
 	.lastclose          = msm_lastclose,
 #endif
 	.release	    = msm_drm_release,

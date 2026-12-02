@@ -2,11 +2,9 @@
 
 $(info CONFIG_MSM_VIDC_ANDROID=$(CONFIG_MSM_VIDC_ANDROID))
 
-ifneq ($(CONFIG_MSM_VIDC_ANDROID), m)
 M := $(shell pwd)
 KBUILD_OPTIONS += VIDEO_ROOT=$(M)
-VIDEO_ROOT := $(shell pwd)
-endif
+override VIDEO_ROOT := $(CURDIR)
 
 VIDEO_COMPILE_TIME = $(shell date)
 VIDEO_COMPILE_BY = $(shell echo $(USER))
@@ -14,6 +12,10 @@ VIDEO_COMPILE_HOST = $(shell uname -n)
 VIDEO_GEN_PATH = $(VIDEO_ROOT)/driver/vidc/inc/video_generated_h
 
 all: modules
+# `all` needs a recipe: without one GNU make falls back to the `%:`
+# catch-all below and forwards the literal goal `all` to kbuild, which
+# then tries to build the in-tree `Image` target.
+	@:
 
 $(VIDEO_GEN_PATH): $(shell find . -type f \( -iname \*.c -o -iname \*.h -o -iname \*.mk \))
 	echo '#define VIDEO_COMPILE_TIME "$(VIDEO_COMPILE_TIME)"' > $(VIDEO_GEN_PATH)

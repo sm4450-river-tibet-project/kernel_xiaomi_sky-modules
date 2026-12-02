@@ -23,9 +23,12 @@ rmnet_core-y := \
 	rmnet_module.o \
 	rmnet_vnd.o
 
+# Low-latency transport backend. rmnet_ll_ipa.c and rmnet_ll_mhi.c both
+# define rmnet_ll_client, so exactly one may be built. This platform has
+# no IPA node in its device tree; MHI is the transport present here.
 rmnet_core-y += \
 	rmnet_ll.o \
-	rmnet_ll_ipa.o
+	rmnet_ll_mhi.o
 
 #DFC sources
 rmnet_core-y += \
