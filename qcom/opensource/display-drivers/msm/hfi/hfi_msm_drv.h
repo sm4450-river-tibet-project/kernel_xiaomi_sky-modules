@@ -41,6 +41,7 @@ struct hfi_resources_register {
 	u32 resource_property_id[MAX_NUM_HFI_RESOURCES];
 };
 
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 /**
  * hfi_msm_drv_hfi_init
  */
@@ -50,6 +51,21 @@ int hfi_msm_drv_hfi_init(struct msm_drm_private *priv, bool in_trusted_vm);
  * hfi_msm_drv_init
  */
 int hfi_msm_drv_init(struct drm_device *dev);
+#else
+static inline int hfi_msm_drv_hfi_init(struct msm_drm_private *priv, bool in_trusted_vm)
+{
+	return -EINVAL;
+}
+
+/*
+ * Called unconditionally from msm_drm_bind(); a failure here aborts the probe.
+ * With HFI compiled out there is no HFI state to set up, so report success.
+ */
+static inline int hfi_msm_drv_init(struct drm_device *dev)
+{
+	return 0;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * msm_drv_client_cmdbuf_handler

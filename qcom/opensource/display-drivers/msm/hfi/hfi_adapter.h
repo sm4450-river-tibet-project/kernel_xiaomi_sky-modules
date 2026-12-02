@@ -343,8 +343,16 @@ struct hfi_adapter_t *hfi_adapter_init(bool is_tvm_instance);
  * @hfi_adapter: Pointer to hfi_adapter host structure, returned by hfi_adapter_init
  * @hfi_client: Pointer to hfi_client struct used to register with adapter.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_client_register(struct hfi_adapter_t *hfi_adapter,
 		struct hfi_client_t *hfi_client);
+#else
+static inline int hfi_adapter_client_register(struct hfi_adapter_t *hfi_adapter,
+		struct hfi_client_t *hfi_client)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_get_cmd_buf - Gets a TX HFI Command buffer from the HFI Core Driver.
@@ -353,8 +361,16 @@ int hfi_adapter_client_register(struct hfi_adapter_t *hfi_adapter,
  * @obj_id: Identifier to tag cmdbuf with an object. Ex. display id or device id
  * @cmdbuf_type: enum hfi_cmdbuf_type value for which all the packets are aplicable.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 struct hfi_cmdbuf_t *hfi_adapter_get_cmd_buf(struct hfi_client_t *ctx, u32 obj_id,
 		u32 cmdbuf_type);
+#else
+static inline struct hfi_cmdbuf_t *hfi_adapter_get_cmd_buf(struct hfi_client_t *ctx, u32 obj_id,
+		u32 cmdbuf_type)
+{
+	return NULL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_add_set_property - Validate available size in HFI command buffer based on current
@@ -370,9 +386,18 @@ struct hfi_cmdbuf_t *hfi_adapter_get_cmd_buf(struct hfi_client_t *ctx, u32 obj_i
  * @size: Size of the payload data in bytes. This does not include packet size, only payload size.
  * @flags: Flags to indicate hints attached with HFI Commands buffer.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_add_set_property(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf, u32 cmd,
 		u32 object_id, enum hfi_payload_type payload_type, void *payload,
 		u32 size, u32 flags);
+#else
+static inline int hfi_adapter_add_set_property(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf, u32 cmd,
+		u32 object_id, enum hfi_payload_type payload_type, void *payload,
+		u32 size, u32 flags)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_add_get_property - Similar to 'hfi_adapter_add_set_property'
@@ -392,10 +417,20 @@ int hfi_adapter_add_set_property(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *
  *
  * Return: 0 on success, negative error c
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_add_get_property(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf,
 		u32 cmd_id, u32 obj_id, enum hfi_payload_type payload_type,
 		void *payload, u32 size, struct hfi_prop_listener *listener, u32 flags,
 		bool remove_on_cb, u32 *packet_id);
+#else
+static inline int hfi_adapter_add_get_property(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf,
+		u32 cmd_id, u32 obj_id, enum hfi_payload_type payload_type,
+		void *payload, u32 size, struct hfi_prop_listener *listener, u32 flags,
+		bool remove_on_cb, u32 *packet_id)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_remove_listener_by_packet_id - Remove listener by packet id
@@ -419,9 +454,18 @@ void hfi_adapter_remove_listener_by_packet_id(struct hfi_client_t *ctx, u32 pack
  * @cnt: Count of the number of elements in the hfi_kv_pairs array.
  * @size: Size of the payload data in bytes. This does not include packet size, only payload size.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_add_prop_array(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf, u32 cmd,
 		u32 object_id, enum hfi_payload_type payload_type,
 		struct hfi_kv_pairs *payload, u32 cnt, u32 size);
+#else
+static inline int hfi_adapter_add_prop_array(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf, u32 cmd,
+		u32 object_id, enum hfi_payload_type payload_type,
+		struct hfi_kv_pairs *payload, u32 cnt, u32 size)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_set_cmd_buf - Submit command buf to HFI Core (destined to FW). If it's a chain of
@@ -429,7 +473,14 @@ int hfi_adapter_add_prop_array(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cm
  * @ctx: Pointer to hfi_client struct.
  * @cmd_buf: Pointer to hfi_adapter command buffer, returned from hfi_adapter_get_cmd_buf.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_set_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf);
+#else
+static inline int hfi_adapter_set_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_set_cmd_buf_blocking - Submit command buf to HFI Core (destined to FW). If it's
@@ -438,14 +489,28 @@ int hfi_adapter_set_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_b
  * @ctx: Pointer to hfi_client struct.
  * @cmd_buf: Pointer to hfi_adapter command buffer, returned from hfi_adapter_get_cmd_buf.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf);
+#else
+static inline int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_unpack_cmd_buf - Invokes unpacker API. Recommended to Invoke in Non-IRQ thread
  * @ctx: Pointer to hfi_client struct.
  * @cmd_buf: Pointer to hfi_adapter command buffer.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_unpack_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf);
+#else
+static inline int hfi_adapter_unpack_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_release_cmd_buf - Release-buffer explicit API. Client require to invoke
@@ -453,7 +518,14 @@ int hfi_adapter_unpack_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cm
  * @ctx: Pointer to hfi_client struct.
  * @cmd_buf: Pointer to hfi_adapter command buffer.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_release_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf);
+#else
+static inline int hfi_adapter_release_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_buffer_alloc - API to allocate shared memory between HFI & kernel
@@ -461,7 +533,14 @@ int hfi_adapter_release_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *c
  * @addr_map: Pointer to hfi_adapter address map which stores the size to allocate
  * and pointers to kernel & hfi address of the shared space.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_buffer_alloc(struct hfi_client_t *ctx, struct hfi_shared_addr_map *addr_map);
+#else
+static inline int hfi_adapter_buffer_alloc(struct hfi_client_t *ctx, struct hfi_shared_addr_map *addr_map)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_buffer_dealloc - API to deallocate shared memory between HFI & kernel
@@ -469,14 +548,28 @@ int hfi_adapter_buffer_alloc(struct hfi_client_t *ctx, struct hfi_shared_addr_ma
  * @addr_map: Pointer to hfi_adapter address map which stores the size to allocate
  * and pointers to kernel & hfi address of the shared space.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_buffer_dealloc(struct hfi_client_t *ctx, struct hfi_shared_addr_map *addr_map);
+#else
+static inline int hfi_adapter_buffer_dealloc(struct hfi_client_t *ctx, struct hfi_shared_addr_map *addr_map)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /*
  * hfi_adapter_release_all_cmd_bufs - Release all tx buffer and rx buffers
  * associated with the client
  * @ctx: Pointer to hfi_client struct.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_release_all_cmd_bufs(struct hfi_client_t *ctx);
+#else
+static inline int hfi_adapter_release_all_cmd_bufs(struct hfi_client_t *ctx)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_notify_rsp_timeout - Response timeout notification to hfi adapter by clients
@@ -488,7 +581,13 @@ int hfi_adapter_notify_rsp_timeout(struct hfi_client_t *ctx);
  * hfi_adapter_deinit - API to release tx buffer pools and make them available
  * @ctx: Pointer to hfi_client struct.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 void hfi_adapter_deinit(struct hfi_client_t *ctx);
+#else
+static inline void hfi_adapter_deinit(struct hfi_client_t *ctx)
+{
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_map_sg_table - API to map given scatter-gather table to DCP
@@ -544,12 +643,26 @@ int hfi_adapter_unmap_iova(struct hfi_client_t *ctx, unsigned long iova, size_t 
  * hfi_adapter_handle_hibernation_entry - API to handle hibernation entry at hfi adapter
  * @hfi_client: pointer to hfi client structure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_handle_hibernation_entry(struct hfi_client_t *hfi_client);
+#else
+static inline int hfi_adapter_handle_hibernation_entry(struct hfi_client_t *hfi_client)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_adapter_handle_hibernation_exit - API to handle hibernation exit at hfi adapter
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_adapter_handle_hibernation_exit(void);
+#else
+static inline int hfi_adapter_handle_hibernation_exit(void)
+{
+	return 0;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 #else
 

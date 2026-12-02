@@ -197,7 +197,10 @@ struct kms_hfi_cb {
  */
 int hfi_kms_reg_client(struct drm_device *dev);
 #else
-int hfi_kms_reg_client(struct drm_device *dev);
+static inline int hfi_kms_reg_client(struct drm_device *dev)
+{
+	return -EINVAL;
+}
 #endif // IS_ENABLED(CONFIG_MDSS_HFI)
 
 #if IS_ENABLED(CONFIG_QTI_HFI_CORE) && IS_ENABLED(CONFIG_QTI_HW_FENCE)
@@ -206,7 +209,14 @@ int hfi_kms_reg_client(struct drm_device *dev);
  * @hfi_kms:    Pointer to hfi kms structure
  * Returns:     0 on success, or error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_init_hw_fence_config(struct hfi_kms *hfi_kms);
+#else
+static inline int hfi_kms_init_hw_fence_config(struct hfi_kms *hfi_kms)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 #else
 static inline int hfi_kms_init_hw_fence_config(struct hfi_kms *hfi_kms)
 {
@@ -272,7 +282,14 @@ struct hfi_cmdbuf_t *hfi_kms_get_cmd_buf(struct hfi_kms *hfi_kms,
  * @hfi_kms: Pointer to hfi_kms structure
  * Returns: 0 on success, or error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_get_catalog_data(struct hfi_kms *hfi_kms);
+#else
+static inline int hfi_kms_get_catalog_data(struct hfi_kms *hfi_kms)
+{
+	return -EINVAL;
+}
+#endif // IS_ENABLED(CONFIG_MDSS_HFI)
 
 /**
  * hfi_kms_send_generic_device_caps - send runtime-selected catalog properties to DCP
@@ -283,7 +300,14 @@ int hfi_kms_get_catalog_data(struct hfi_kms *hfi_kms);
  *
  * Returns: 0 on success, or error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_send_generic_device_caps(struct hfi_kms *hfi_kms);
+#else
+static inline int hfi_kms_send_generic_device_caps(struct hfi_kms *hfi_kms)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_set_vm_state - set vm state for display
@@ -291,8 +315,16 @@ int hfi_kms_send_generic_device_caps(struct hfi_kms *hfi_kms);
  * @crtc_state: Pointer to DRM CRTC state
  * Return: 0 on success or error code
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_set_vm_state(struct drm_crtc *crtc, struct drm_crtc_state *crtc_state,
 	enum hfi_device_res_state vm_state);
+#else
+static inline int hfi_kms_set_vm_state(struct drm_crtc *crtc, struct drm_crtc_state *crtc_state,
+	enum hfi_device_res_state vm_state)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_send_trace_cfg - enable/disable trace logs
@@ -300,7 +332,14 @@ int hfi_kms_set_vm_state(struct drm_crtc *crtc, struct drm_crtc_state *crtc_stat
  * @enable: HFI_TRUE to enable, HFI_FALSE to disable
  * Returns: 0 on success, or error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_send_trace_cfg(struct hfi_kms *hfi_kms, u32 enable);
+#else
+static inline int hfi_kms_send_trace_cfg(struct hfi_kms *hfi_kms, u32 enable)
+{
+	return 0;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_get_plane_indices - get hfi plane indices
@@ -322,7 +361,14 @@ int hfi_kms_get_plane_indices(struct hfi_kms *hfi_kms, bool vig_pipe, uint32_t p
  * @buffer: Pointer to LUT DMA last command buffer
  * Returns: 0 on success, or error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_set_reg_dma_buffer(struct hfi_kms *hfi_kms, struct sde_reg_dma_buffer *buffer);
+#else
+static inline int hfi_kms_set_reg_dma_buffer(struct hfi_kms *hfi_kms, struct sde_reg_dma_buffer *buffer)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_get_uidle_status - query uidle status from FW via HFI
@@ -332,20 +378,40 @@ int hfi_kms_set_reg_dma_buffer(struct hfi_kms *hfi_kms, struct sde_reg_dma_buffe
  *
  * Returns 0 on success, negative error code on failure.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_get_uidle_status(struct hfi_kms *hfi_kms, bool *uidle_enabled, u32 *uidle_state);
+#else
+static inline int hfi_kms_get_uidle_status(struct hfi_kms *hfi_kms, bool *uidle_enabled, u32 *uidle_state)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_recover_hwfence - Recovers hwfence
  * @hfi_kms: Pointer to hfi_kms structure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 void hfi_kms_recover_hwfence(struct hfi_kms *hfi_kms);
+#else
+static inline void hfi_kms_recover_hwfence(struct hfi_kms *hfi_kms)
+{
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_set_uidle_disable - disable/re-enable uidle feature via HFI
  * @hfi_kms: pointer to hfi_kms
  * @disable: true to disable uidle, false to re-enable
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_set_uidle_disable(struct hfi_kms *hfi_kms, bool disable);
+#else
+static inline int hfi_kms_set_uidle_disable(struct hfi_kms *hfi_kms, bool disable)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_set_uidle_perf_cnt - enable/disable uidle performance counters via HFI
@@ -354,7 +420,14 @@ int hfi_kms_set_uidle_disable(struct hfi_kms *hfi_kms, bool disable);
  *
  * Returns 0 on success, negative error code on failure.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_kms_set_uidle_perf_cnt(struct hfi_kms *hfi_kms, u32 val);
+#else
+static inline int hfi_kms_set_uidle_perf_cnt(struct hfi_kms *hfi_kms, u32 val)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_kms_get_batch_info - populate batch commit state from CRTC state

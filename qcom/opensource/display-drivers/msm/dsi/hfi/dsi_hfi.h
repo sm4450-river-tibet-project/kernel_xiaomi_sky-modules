@@ -317,7 +317,15 @@ struct dsi_hfi_cb {
  *
  * Return: enum hfi_panel_esd_status_mode.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 enum hfi_panel_esd_status_mode dsi_get_esd_status_mode_helper(enum esd_check_status_mode mode);
+#else
+static inline enum hfi_panel_esd_status_mode
+dsi_get_esd_status_mode_helper(enum esd_check_status_mode mode)
+{
+	return 0;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_hfi_process_cmd_buf() - process hfi command buffer
@@ -343,7 +351,14 @@ void dsi_hfi_prop_handler(struct hfi_packet_info *packet_info,
  *
  * Return: error code.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_display_hfi_setup_hfi(struct dsi_display *display, struct hfi_adapter_t *hfi_host);
+#else
+static inline int dsi_display_hfi_setup_hfi(struct dsi_display *display, struct hfi_adapter_t *hfi_host)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_display_hfi_send_cmd_buf() - dsi wrapper for sending hfi cmd buffer
@@ -370,7 +385,18 @@ int dsi_display_hfi_send_cmd_buf(struct dsi_display *display,
  *
  * Return: error code.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_panel_init(struct dsi_display *display, struct dsi_panel *panel);
+#else
+/*
+ * Reachable from the .restore PM op; the panel was already initialised over
+ * HWIO, so there is nothing to re-send to a DCP that is not there.
+ */
+static inline int dsi_hfi_panel_init(struct dsi_display *display, struct dsi_panel *panel)
+{
+	return 0;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_display_hfi_register_pwr_supplies() - register power supplies with hfi
@@ -406,7 +432,15 @@ int dsi_hfi_misr_read(struct dsi_display *display);
  *
  * Return: 0 on success, negative error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd);
+#else
+static inline int dsi_hfi_host_transfer_sub(struct mipi_dsi_host *host,
+		struct dsi_cmd_desc *cmd)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_hfi_add_dsi_cmd_remap() - add DSI command set remapping entries
@@ -431,8 +465,16 @@ int dsi_hfi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *c
  *
  * Return: 0 on success, negative error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_add_dsi_cmd_remap(struct dsi_display *display,
 		u32 *cmd_remap_table, u32 table_size, bool resp_req);
+#else
+static inline int dsi_hfi_add_dsi_cmd_remap(struct dsi_display *display,
+		u32 *cmd_remap_table, u32 table_size, bool resp_req)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_hfi_add_rt_custom_dcs_cmd() - capture runtime custom DCS commands
@@ -460,10 +502,20 @@ int dsi_hfi_add_dsi_cmd_remap(struct dsi_display *display,
  *
  * Return: 0 on success, negative error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_add_rt_custom_dcs_cmd(struct dsi_display *display,
 				      enum dsi_cmd_set_type cmd_type,
 				      const u8 *data, u32 length,
 				      enum dsi_cmd_set_state state);
+#else
+static inline int dsi_hfi_add_rt_custom_dcs_cmd(struct dsi_display *display,
+				      enum dsi_cmd_set_type cmd_type,
+				      const u8 *data, u32 length,
+				      enum dsi_cmd_set_state state)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_hfi_send_dcs_cmd_set_replace_cmd() - send all captured runtime custom DCS command
@@ -485,7 +537,14 @@ int dsi_hfi_add_rt_custom_dcs_cmd(struct dsi_display *display,
  *         -EINVAL  if params invalid
  *         -ENOENT  if no runtime custom DCS commands have been captured
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_send_dcs_cmd_set_replace_cmd(struct dsi_display *display, bool resp_req);
+#else
+static inline int dsi_hfi_send_dcs_cmd_set_replace_cmd(struct dsi_display *display, bool resp_req)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_hfi_exec_dcs_cmd_type() - instruct DCP to immediately execute a DCS command set
@@ -502,7 +561,14 @@ int dsi_hfi_send_dcs_cmd_set_replace_cmd(struct dsi_display *display, bool resp_
  * Return: 0 on success, negative error code on failure
  *         -EINVAL  if params are invalid or cmd_type is out of range
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_exec_dcs_cmd_type(struct dsi_display *display, u32 cmd_type, bool resp_req);
+#else
+static inline int dsi_hfi_exec_dcs_cmd_type(struct dsi_display *display, u32 cmd_type, bool resp_req)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * dsi_hfi_tx_cmd_set() - transfers a set of DSI write commands from host to DCP
@@ -517,6 +583,14 @@ int dsi_hfi_exec_dcs_cmd_type(struct dsi_display *display, u32 cmd_type, bool re
  *
  * Return: 0 on success, negative error code on failure
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int dsi_hfi_tx_cmd_set(struct dsi_display *display, struct dsi_panel_cmd_set *cmd_set);
+#else
+static inline int dsi_hfi_tx_cmd_set(struct dsi_display *display,
+		struct dsi_panel_cmd_set *cmd_set)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 #endif

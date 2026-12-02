@@ -6490,6 +6490,41 @@ static int dsi_display_get_display_node_count(struct dsi_display *display)
  * @data:       Pointer to private data
  * Returns:     Zero on success
  */
+void dsi_display_setup_ops(struct dsi_display *display)
+{
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.display_prepare[MSM_DISP_OP_HFI] = dsi_display_hfi_prepare;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.display_enable[MSM_DISP_OP_HFI] = dsi_display_hfi_enable;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.post_enable[MSM_DISP_OP_HFI] = dsi_display_hfi_post_enable;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.pre_disable[MSM_DISP_OP_HFI] = dsi_display_hfi_pre_disable;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.display_disable[MSM_DISP_OP_HFI] = dsi_display_hfi_disable;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.display_unprepare[MSM_DISP_OP_HFI] = dsi_display_hfi_unprepare;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.misr_setup[MSM_DISP_OP_HFI] = dsi_hfi_misr_setup;
+#endif
+#if IS_ENABLED(CONFIG_MDSS_HFI)
+	display->display_ops.misr_read[MSM_DISP_OP_HFI] = dsi_hfi_misr_read;
+#endif
+
+	display->display_ops.display_prepare[MSM_DISP_OP_HWIO] = dsi_display_prepare;
+	display->display_ops.display_enable[MSM_DISP_OP_HWIO] = dsi_display_enable;
+	display->display_ops.post_enable[MSM_DISP_OP_HWIO] = dsi_display_post_enable;
+	display->display_ops.pre_disable[MSM_DISP_OP_HWIO] = dsi_display_pre_disable;
+	display->display_ops.display_disable[MSM_DISP_OP_HWIO] = dsi_display_disable;
+	display->display_ops.display_unprepare[MSM_DISP_OP_HWIO] = dsi_display_unprepare;
+}
+
 static int dsi_display_bind(struct device *dev,
 		struct device *master,
 		void *data)

@@ -35,6 +35,13 @@ struct sde_format_extended hfi_get_extened_format(u32 hfi_fmt);
  * @sde_fmt: sde format structure
  * Returns: Returns hfi format
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 u32 hfi_catalog_get_hfi_format(struct sde_format_extended *sde_fmt);
+#else
+static inline u32 hfi_catalog_get_hfi_format(struct sde_format_extended *sde_fmt)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 #endif // __HFI_CATALOG_H__

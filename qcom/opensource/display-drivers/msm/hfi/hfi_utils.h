@@ -68,13 +68,27 @@ enum hfi_util_prop_type {
  * hfi_util_kv_helper_alloc - helper function to allocate size for kv pair
  * @count:	Number of kv pair
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 struct hfi_util_kv_helper *hfi_util_kv_helper_alloc(u32 count);
+#else
+static inline struct hfi_util_kv_helper *hfi_util_kv_helper_alloc(u32 count)
+{
+	return NULL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_kv_helper_reset - reset helper function for kv pair
  * @kv_helper:	Pointer to struct hfi_util_kv_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_util_kv_helper_reset(struct hfi_util_kv_helper *kv_helper);
+#else
+static inline int hfi_util_kv_helper_reset(struct hfi_util_kv_helper *kv_helper)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_kv_helper_add - function to add kv pair HFI property
@@ -82,19 +96,40 @@ int hfi_util_kv_helper_reset(struct hfi_util_kv_helper *kv_helper);
  * @key:	u32 packed key
  * @value:	u32 value of kv pair
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_util_kv_helper_add(struct hfi_util_kv_helper *kv_helper, u32 key, u32 *value);
+#else
+static inline int hfi_util_kv_helper_add(struct hfi_util_kv_helper *kv_helper, u32 key, u32 *value)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_kv_helper_get_count - get count of kv pair properties
  * @kv_helper:	Pointer to struct hfi_util_kv_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 u32 hfi_util_kv_helper_get_count(struct hfi_util_kv_helper *kv_helper);
+#else
+static inline u32 hfi_util_kv_helper_get_count(struct hfi_util_kv_helper *kv_helper)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_kv_helper_get_payload_addr - get payload address of kv pair
  * @kv_helper:	Pointer to struct hfi_util_kv_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 void *hfi_util_kv_helper_get_payload_addr(struct hfi_util_kv_helper *kv_helper);
+#else
+static inline void *hfi_util_kv_helper_get_payload_addr(struct hfi_util_kv_helper *kv_helper)
+{
+	return NULL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_kv_helper_dump - helper function to dump the key and value of kv pair
@@ -123,7 +158,14 @@ int hfi_util_kv_parser_get_next(struct hfi_util_kv_parser *kv_parser, u32 move,
  * hfi_util_u32_prop_helper_alloc - helper function to allocate size for kv pair
  * @count:	Number of u32 properties
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 struct hfi_util_u32_prop_helper *hfi_util_u32_prop_helper_alloc(u32 count);
+#else
+static inline struct hfi_util_u32_prop_helper *hfi_util_u32_prop_helper_alloc(u32 count)
+{
+	return NULL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_u32_prop_helper_add_prop - Helper function to add u32 HFI property
@@ -133,8 +175,17 @@ struct hfi_util_u32_prop_helper *hfi_util_u32_prop_helper_alloc(u32 count);
  * @prop_value:	Pointer to the property value.
  * @sz:		Size of the property value.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_util_u32_prop_helper_add_prop(struct hfi_util_u32_prop_helper *prop_helper,
 		u32 prop_id, enum hfi_util_prop_type type, const void *prop_value, u32 sz);
+#else
+static inline int hfi_util_u32_prop_helper_add_prop(
+		struct hfi_util_u32_prop_helper *prop_helper, u32 prop_id,
+		enum hfi_util_prop_type type, const void *prop_value, u32 sz)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_u32_prop_helper_add_prop_by_obj - Helper function to add u32 HFI property
@@ -145,33 +196,70 @@ int hfi_util_u32_prop_helper_add_prop(struct hfi_util_u32_prop_helper *prop_help
  * @prop_value:	Pointer to the property value.
  * @sz:		Size of the property value.
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_util_u32_prop_helper_add_prop_by_obj(struct hfi_util_u32_prop_helper *prop_helper,
 		u32 prop_id, u32 obj_id, enum hfi_util_prop_type type,
 		const void *prop_value, u32 sz);
+#else
+static inline int hfi_util_u32_prop_helper_add_prop_by_obj(struct hfi_util_u32_prop_helper *prop_helper,
+		u32 prop_id, u32 obj_id, enum hfi_util_prop_type type,
+		const void *prop_value, u32 sz)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_u32_prop_helper_reset - reset function for u32 HFI property
  * @prop_helper:	Pointer to struct hfi_util_u32_prop_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 int hfi_util_u32_prop_helper_reset(struct hfi_util_u32_prop_helper *prop_helper);
+#else
+static inline int hfi_util_u32_prop_helper_reset(struct hfi_util_u32_prop_helper *prop_helper)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_u32_prop_helper_prop_count - number of u32 HFI properties
  * @prop_helper:	Pointer to struct hfi_util_u32_prop_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 u32 hfi_util_u32_prop_helper_prop_count(struct hfi_util_u32_prop_helper *prop_helper);
+#else
+static inline u32 hfi_util_u32_prop_helper_prop_count(struct hfi_util_u32_prop_helper *prop_helper)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_u32_prop_helper_get_size - Retrieve the size of u32 HFI properties
  * @prop_helper:	Pointer to struct hfi_util_u32_prop_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 u32 hfi_util_u32_prop_helper_get_size(struct hfi_util_u32_prop_helper *prop_helper);
+#else
+static inline u32 hfi_util_u32_prop_helper_get_size(struct hfi_util_u32_prop_helper *prop_helper)
+{
+	return -EINVAL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 /**
  * hfi_util_u32_prop_helper_prop_count - Get paylaod address
  * @prop_helper:	Pointer to struct hfi_util_u32_prop_helper
  */
+#if IS_ENABLED(CONFIG_MDSS_HFI)
 void *hfi_util_u32_prop_helper_get_payload_addr(struct hfi_util_u32_prop_helper *prop_helper);
+#else
+static inline void *hfi_util_u32_prop_helper_get_payload_addr(struct hfi_util_u32_prop_helper *prop_helper)
+{
+	return NULL;
+}
+#endif /* IS_ENABLED(CONFIG_MDSS_HFI) */
 
 
 #endif  // _HFI_UTILS_H_
