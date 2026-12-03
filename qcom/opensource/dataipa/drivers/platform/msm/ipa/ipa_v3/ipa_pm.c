@@ -2,7 +2,6 @@
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- *
  */
 
 #include <linux/debugfs.h>
@@ -13,18 +12,6 @@
 
 #define IPA_PM_DRV_NAME "ipa_pm"
 
-static struct pm_client_name_lookup client_lookup_table[] = {
-	{"ODL", 1},
-	{"IPA_CLIENT_APPS_LAN_CONS", 2},
-	{"EMB MODEM", 3},
-	{"TETH MODEM", 4},
-	{"rmnet_ipa%d", 5},
-	{"USB", 6},
-	{"USB DPL", 7},
-	{"MODEM (USB RMNET)", 8},
-	{"IPA_CLIENT_APPS_WAN_CONS", 9}
-};
-
 #define IPA_PM_DBG(fmt, args...) \
 	do { \
 		pr_debug(IPA_PM_DRV_NAME " %s:%d " fmt, \
@@ -33,20 +20,13 @@ static struct pm_client_name_lookup client_lookup_table[] = {
 			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, IPA_PM_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 #define IPA_PM_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(IPA_PM_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				IPA_PM_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 #define IPA_PM_ERR(fmt, args...) \
 	do { \
@@ -56,8 +36,6 @@ static struct pm_client_name_lookup client_lookup_table[] = {
 			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPA_PM_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 #define IPA_PM_ERR_RL(fmt, args...) \
 	do { \
@@ -67,13 +45,10 @@ static struct pm_client_name_lookup client_lookup_table[] = {
 			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_PM_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPA_PM_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 #define IPA_PM_DBG_STATE(hdl, name, state) \
 	IPA_PM_DBG_LOW("Client[%d] %s: %s\n", hdl, name, \
-		((state >= IPA_PM_STATE_MAX) ? "Invalid State" :  \
-		client_state_to_str[state]))
+		client_state_to_str[state])
 
 /*
  * struct ipa_pm_exception_list - holds information about an exception
@@ -84,7 +59,7 @@ static struct pm_client_name_lookup client_lookup_table[] = {
 struct ipa_pm_exception_list {
 	char clients[IPA_PM_MAX_EX_CL];
 	int pending;
-	u32 bitmask[IPA_EP_ARR_SIZE];
+	u32 bitmask[IPA5_PIPE_REG_NUM];
 	int threshold[IPA_PM_THRESHOLD_MAX];
 };
 
@@ -105,7 +80,7 @@ struct clk_scaling_db {
 	spinlock_t lock;
 	struct ipa_pm_exception_list exception_list[IPA_PM_EXCEPTION_MAX];
 	struct work_struct work;
-	u32 active_client_bitmask[IPA_EP_ARR_SIZE];
+	u32 active_client_bitmask[IPA5_PIPE_REG_NUM];
 	int threshold_size;
 	int exception_size;
 	int cur_vote;
@@ -195,7 +170,7 @@ struct ipa_pm_client {
  */
 struct ipa_pm_ctx {
 	struct ipa_pm_client *clients[IPA_PM_MAX_CLIENTS];
-	struct ipa_pm_client *clients_by_pipe[IPA7_PIPES_NUM];
+	struct ipa_pm_client *clients_by_pipe[IPA5_PIPES_NUM];
 	struct workqueue_struct *wq;
 	struct clk_scaling_db clk_scaling;
 	struct mutex client_mutex;
@@ -264,30 +239,16 @@ static int calculate_throughput(void)
 {
 	int client_tput[IPA_PM_MAX_CLIENTS] = { 0 };
 	bool group_voted[IPA_PM_GROUP_MAX] = { false };
-	bool exception_voted[IPA_PM_MAX_CLIENTS] = { false };
-	int i, n, k, len;
-	int max, second_max, aggregated_tput = 0;
+	int i, n;
+	int max, second_max, aggregated_tput;
 	struct ipa_pm_client *client;
-	struct ipa_pm_exception_list *exception;
 
 	/* Create a basic array to hold throughputs*/
 	for (i = 1, n = 0; i < IPA_PM_MAX_CLIENTS; i++) {
 		client = ipa_pm_ctx->clients[i];
 		if (client != NULL && IPA_PM_STATE_ACTIVE(client->state)) {
-			/*Adding exception client BW value to aggeragted tput directly*/
-			len = strlen(client->name);
-			for (k = 0; k < ipa_pm_ctx->clk_scaling.exception_size; k++) {
-				exception = &ipa_pm_ctx->clk_scaling.exception_list[k];
-				if (strnstr(exception->clients, client->name, len) &&
-						(strlen(exception->clients) == len)) {
-					aggregated_tput += client->throughput;
-					exception_voted[i] = true;
-				}
-			}
 			/* default case */
-			if (exception_voted[i]) {
-				client_tput[n++] = 0;
-			} else if (client->group == IPA_PM_GROUP_DEFAULT) {
+			if (client->group == IPA_PM_GROUP_DEFAULT) {
 				client_tput[n++] = client->throughput;
 			} else if (!group_voted[client->group]) {
 				client_tput[n++] = ipa_pm_ctx->group_tput
@@ -297,6 +258,8 @@ static int calculate_throughput(void)
 		}
 	}
 	/*the array will only use n+1 spots. n will be the last index used*/
+
+	aggregated_tput = 0;
 
 	/**
 	 * throughput algorithm:
@@ -641,44 +604,6 @@ static int remove_client_from_exception_list(u32 hdl)
 }
 
 /**
- * ipa_pm_v2x_init() - initialize IPA PM Components
- * @ipa_pm_init_params: parameters needed to fill exceptions and thresholds
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa_pm_v2x_init(struct ipa_pm_init_params *params)
-{
-	struct clk_scaling_db *clk_scaling;
-
-	if (params == NULL) {
-		IPA_PM_ERR("Invalid Params\n");
-		return -EINVAL;
-	}
-
-	ipa_pm_ctx = kzalloc(sizeof(*ipa_pm_ctx), GFP_KERNEL);
-	if (!ipa_pm_ctx) {
-		IPA_PM_ERR(":kzalloc err.\n");
-		return -ENOMEM;
-	}
-
-	ipa_pm_ctx->wq = create_singlethread_workqueue("ipa_pm_activate");
-	if (!ipa_pm_ctx->wq) {
-		IPA_PM_ERR("create workqueue failed\n");
-		kfree(ipa_pm_ctx);
-		ipa_pm_ctx = NULL;
-		return -ENOMEM;
-	}
-	mutex_init(&ipa_pm_ctx->client_mutex);
-
-	/* Populate and init locks in clk_scaling_db */
-	clk_scaling = &ipa_pm_ctx->clk_scaling;
-	spin_lock_init(&clk_scaling->lock);
-	INIT_WORK(&clk_scaling->work, clock_scaling_func);
-
-	return 0;
-}
-
-/**
  * ipa_pm_init() - initialize  IPA PM Components
  * @ipa_pm_init_params: parameters needed to fill exceptions and thresholds
  *
@@ -917,17 +842,6 @@ int ipa_pm_deregister(u32 hdl)
 	IPA_PM_DBG("IPA PM deregistering client\n");
 
 	client = ipa_pm_ctx->clients[hdl];
-
-	/*
-	 * Make sure no deferred/delayed deactivation work is in flight (or
-	 * will be scheduled again) before we potentially free this client
-	 * below. Without this, delayed_deferred_deactivate_work_func() can
-	 * still be dereferencing "client" on another CPU right after it
-	 * drops client->state_lock, racing with the kfree() here and causing
-	 * a use-after-free.
-	 */
-	cancel_delayed_work_sync(&client->deactivate_work);
-
 	spin_lock_irqsave(&client->state_lock, flags);
 	if (IPA_PM_STATE_IN_PROGRESS(client->state)) {
 		spin_unlock_irqrestore(&client->state_lock, flags);
@@ -1361,12 +1275,9 @@ int ipa_pm_handle_suspend(u32 pipe_bitmask, u32 pipe_arr_idx)
 	mutex_lock(&ipa_pm_ctx->client_mutex);
 	for (i = 0; i < IPA_EP_PER_REG && (i + pipe_add) < max_pipes; i++) {
 		if (pipe_bitmask & (1 << i)) {
-
-			if(ipa3_ctx->wkup_enable){
-				type = ipa3_get_client_by_pipe(i + pipe_add);
-				IPAERR("%s woke up the system:\n", ipa_clients_strings[type]);
-			}
-
+			type = ipa3_get_client_by_pipe(i + pipe_add);
+			IPA_PM_ERR("Client %s woke up the system\n",
+					ipa_clients_strings[type]);
 			client = ipa_pm_ctx->clients_by_pipe[i + pipe_add];
 			if (client && !client_notified[client->hdl]) {
 				if (client->callback) {

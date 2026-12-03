@@ -17,9 +17,8 @@
 
 #include "ipa_qmi_service.h"
 #include "ipa_mhi_proxy.h"
-#ifdef CONFIG_IPA_IPSEC
-#include "ipa_ipsec.h"
-#endif
+#include "ipa_i.h"
+
 
 #define IPA_Q6_SVC_VERS 1
 #define IPA_A5_SVC_VERS 1
@@ -49,8 +48,6 @@ static bool ipa3_modem_init_cmplt;
 static bool first_time_handshake;
 static bool send_qmi_init_q6;
 static bool nat_move_qmi_disabled;
-static bool cache_max_flag = false;
-static bool cache_filter_max_flag = false;
 struct mutex ipa3_qmi_lock;
 struct ipa_msg_desc {
 	uint16_t msg_id;
@@ -102,10 +99,6 @@ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
 	struct ipa_indication_reg_req_msg_v01 *indication_req;
 	struct ipa_indication_reg_resp_msg_v01 resp;
 	struct ipa_master_driver_init_complt_ind_msg_v01 ind;
-	struct ipa_endp_desc_indication_msg_v01 endp_ind;
-	struct ipa_ep_id_type_v01 *ep_info;
-	struct ipa_rmnet_eth_info_indication_msg_v01 rmnet_eth_ind;
-	int i;
 	int rc;
 
 	indication_req = (struct ipa_indication_reg_req_msg_v01 *)decoded_msg;
@@ -134,7 +127,7 @@ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
 
 	/* check if need sending indication to modem */
 	if (ipa3_qmi_modem_init_fin)	{
-		IPAWANDBG("send init complete indication to modem (%d)\n",
+		IPAWANDBG("send indication to modem (%d)\n",
 		ipa3_qmi_modem_init_fin);
 		memset(&ind, 0, sizeof(struct
 				ipa_master_driver_init_complt_ind_msg_v01));
@@ -153,83 +146,7 @@ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
 			ipa3_qmi_indication_fin = false;
 		}
 	} else {
-		IPAWANDBG("modem init not complete, did not send indication\n");
-	}
-
-	/* check if need to send MHI RSC pipe to modem */
-	if (ipa3_ctx->is_mhi_coal_set) {
-		IPAWANDBG("Sending coalescing pipe indication to Q6\n");
-		ipa_send_mhi_coal_endp_ind_to_modem(false);
-	}
-
-
-	if (ipa3_ctx->eth_pdu_ctx.eth_pdu_tx_ep_id[0] &&
-		ipa3_ctx->eth_pdu_ctx.eth_pdu_rx_ep_id)
-	{
-		/* if eth is connected before qmim need to send QMI for eth endpoint */
-		IPAWANDBG("Sending ETH PDU endpoint QMI\n");
-
-		memset(&endp_ind, 0, sizeof(struct ipa_endp_desc_indication_msg_v01));
-		endp_ind.ep_info_len++;
-		endp_ind.ep_info_valid = true;
-		endp_ind.num_eps_valid = true;
-		endp_ind.num_eps++;
-		ep_info = &endp_ind.ep_info[endp_ind.ep_info_len - 1];
-		ep_info->ep_type = DATA_EP_DESC_TYPE_TETH_CONS_V01;
-		ep_info->ep_id = ipa3_ctx->eth_pdu_ctx.eth_pdu_rx_ep_id;
-		ep_info->ic_type = DATA_IC_TYPE_ETH_V01;
-		ep_info->ep_status = DATA_EP_STATUS_CONNECTED_V01;
-		endp_ind.ep_info_len++;
-		endp_ind.num_eps++;
-		ep_info = &endp_ind.ep_info[endp_ind.ep_info_len - 1];
-		ep_info->ep_type = DATA_EP_DESC_TYPE_TETH_PROD_V01;
-		ep_info->ep_id = ipa3_ctx->eth_pdu_ctx.eth_pdu_tx_ep_id[0];
-		ep_info->ic_type = DATA_IC_TYPE_ETH_V01;
-		ep_info->ep_status = DATA_EP_STATUS_CONNECTED_V01;
-
-		if (ipa3_ctx->eth_pdu_ctx.eth_pdu_tx_ep_id[1]) {
-			endp_ind.ep_info_len++;
-			endp_ind.num_eps++;
-			ep_info = &endp_ind.ep_info[endp_ind.ep_info_len - 1];
-			ep_info->ep_type = DATA_EP_DESC_TYPE_TETH_LL_PROD_V01;
-			ep_info->ep_id =
-				ipa3_ctx->eth_pdu_ctx.eth_pdu_tx_ep_id[1];
-			ep_info->ic_type = DATA_IC_TYPE_ETH_V01;
-			ep_info->ep_status = DATA_EP_STATUS_CONNECTED_V01;
-		}
-
-		if (ipa3_qmi_send_endp_desc_indication(&endp_ind))
-			IPAWANERR("Failed to send eth pipe endp desc QMI\n");
-	}
-	if(ipa3_rmnet_ctx.num_mux_channel_eth &&
-			(ipa3_rmnet_ctx.num_mux_channel_eth < QMI_IPA_MAX_RMNET_ETH_INFO_V01))
-	{
-		/* if rmnet_info comes before qmi, send all the cached info using QMI */
-		IPAWANDBG("Sending Rmnet_eth_info QMI\n");
-
-		memset(&rmnet_eth_ind, 0, sizeof(struct ipa_rmnet_eth_info_indication_msg_v01));
-		rmnet_eth_ind.rmnet_eth_info_valid = true;
-
-		for(i = 0; i < ipa3_rmnet_ctx.num_mux_channel_eth; i++)
-		{
-			rmnet_eth_ind.rmnet_eth_info_len++;
-			memcpy(rmnet_eth_ind.rmnet_eth_info[i].mac_addr,
-				ipa3_rmnet_ctx.mux_channel_eth[i].mac,
-				sizeof(rmnet_eth_ind.rmnet_eth_info[i].mac_addr));
-			rmnet_eth_ind.rmnet_eth_info[i].mux_id = ipa3_rmnet_ctx.mux_channel_eth[i].mux_id;
-
-			IPAWANDBG("mac: %02x:%02x:%02x:%02x:%02x:%02x mux_id=%d\n",
-				rmnet_eth_ind.rmnet_eth_info[i].mac_addr[0],
-				rmnet_eth_ind.rmnet_eth_info[i].mac_addr[1],
-				rmnet_eth_ind.rmnet_eth_info[i].mac_addr[2],
-				rmnet_eth_ind.rmnet_eth_info[i].mac_addr[3],
-				rmnet_eth_ind.rmnet_eth_info[i].mac_addr[4],
-				rmnet_eth_ind.rmnet_eth_info[i].mac_addr[5],
-				rmnet_eth_ind.rmnet_eth_info[i].mux_id);
-		}
-
-		if(ipa3_qmi_send_rmnet_eth_indication(&rmnet_eth_ind))
-			IPAWANERR("Failed to send rmnet_eth_info QMI\n");
+		IPAWANERR("not send indication\n");
 	}
 }
 
@@ -292,11 +209,6 @@ static void ipa3_handle_install_filter_rule_req(struct qmi_handle *qmi_handle,
 		IPAWANERR("install filter rules failed\n");
 	else
 		IPAWANDBG("Replied to install filter request\n");
-
-	if(resp.resp.result == IPA_QMI_RESULT_SUCCESS_V01 && ipa3_ctx->ipa_config_is_rdkb)
-	{
-		rmnet_mux_init();
-	}
 }
 
 static void ipa3_handle_filter_installed_notify_req(
@@ -365,10 +277,6 @@ static void ipa3_handle_modem_init_cmplt_req(struct qmi_handle *qmi_handle,
 {
 	struct ipa_init_modem_driver_cmplt_req_msg_v01 *cmplt_req;
 	struct ipa_init_modem_driver_cmplt_resp_msg_v01 resp;
-#ifdef CONFIG_IPA_IPSEC
-	struct ipa_endp_desc_indication_msg_v01 req;
-	struct ipa_ep_id_type_v01 *ep_info;
-#endif
 	int rc;
 
 	IPAWANDBG("Received QMI_IPA_INIT_MODEM_DRIVER_CMPLT_REQ_V01\n");
@@ -400,26 +308,6 @@ static void ipa3_handle_modem_init_cmplt_req(struct qmi_handle *qmi_handle,
 		IPAWANERR("QMI_IPA_INIT_MODEM_DRIVER_CMPLT_RESP_V01 failed\n");
 	else
 		IPAWANDBG("Sent QMI_IPA_INIT_MODEM_DRIVER_CMPLT_RESP_V01\n");
-
-#ifdef CONFIG_IPA_IPSEC
-	if (ipa_ipsec_enabled()) {
-		memset(&req, 0, sizeof(struct ipa_endp_desc_indication_msg_v01));
-		req.ep_info_len = 1;
-		req.ep_info_valid = true;
-		req.num_eps_valid = true;
-		req.num_eps = 1;
-		ep_info = &req.ep_info[0];
-		ep_info->ep_id = ipa_get_ep_mapping(IPA_CLIENT_IPSEC_ENCAP_PROD);
-		ep_info->ic_type = DATA_IC_TYPE_AP_V01;
-		ep_info->ep_type = DATA_EP_DESC_TYPE_EMB_CONS_V01;
-		ep_info->ep_status = DATA_EP_STATUS_CONNECTED_V01;
-		rc = ipa3_qmi_send_endp_desc_indication(&req);
-		if (!!rc)
-			IPAWANERR("ipa_send_wan_pipe_ind_to_modem for IPsec failed\n");
-		else
-			IPAWANDBG("Sent ipa_send_wan_pipe_ind_to_modem for IPsec\n");
-	}
-#endif
 }
 
 static void ipa3_handle_mhi_alloc_channel_req(struct qmi_handle *qmi_handle,
@@ -667,7 +555,7 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
 
 	mutex_lock(&ipa3_qmi_lock);
 
-	if (!client_handle || client_handle != ipa_q6_clnt ) {
+	if (!client_handle || client_handle != ipa_q6_clnt) {
 		IPADBG("Q6 QMI client pointer already freed\n");
 		mutex_unlock(&ipa3_qmi_lock);
 		return -EINVAL;
@@ -713,9 +601,6 @@ static int ipa3_qmi_init_modem_send_sync_msg(void)
 
 	memset(&req, 0, sizeof(struct ipa_init_modem_driver_req_msg_v01));
 	memset(&resp, 0, sizeof(struct ipa_init_modem_driver_resp_msg_v01));
-
-	IPAWANDBG("QMI INIT MODEM: SRAM base (smem_restr_bytes)=0x%x, ipa_smem_size=0x%x\n",
-		smem_restr_bytes, ipa3_ctx->ipa_smem_size);
 
 	req.platform_type_valid = true;
 	req.platform_type = ipa_wan_platform;
@@ -810,16 +695,10 @@ static int ipa3_qmi_init_modem_send_sync_msg(void)
 
 	req.hw_drop_stats_base_addr_valid = true;
 	req.hw_drop_stats_base_addr =
-		IPA_MEM_PART(q6_stats_drop_ofst) + smem_restr_bytes;
+		IPA_MEM_PART(stats_drop_ofst) + smem_restr_bytes;
 
 	req.hw_drop_stats_table_size_valid = true;
-	req.hw_drop_stats_table_size = IPA_MEM_PART(q6_stats_drop_size);
-
-	if (ipa3_ctx->platform_type != IPA_PLAT_TYPE_APQ) {
-		req.per_stats_smem_info_valid = true;
-		req.per_stats_smem_info.size = IPA_PER_STATS_SMEM_SIZE;
-		req.per_stats_smem_info.block_start_addr = ipa3_ctx->per_stats_smem_pa;
-	}
+	req.hw_drop_stats_table_size = IPA_MEM_PART(stats_drop_size);
 
 	if (ipa3_ctx->platform_type != IPA_PLAT_TYPE_APQ) {
 		req.per_stats_smem_info_valid = true;
@@ -838,85 +717,55 @@ static int ipa3_qmi_init_modem_send_sync_msg(void)
 	req.hw_fiter_stats_info_valid = true;
 	req.hw_filter_stats_info.hw_filter_stats_start_addr =
 		IPA_MEM_PART(stats_fnr_ofst);
-	IPAWANDBG("LAN Stats enabled: %d\n", ipa3_ctx->lan_stats_enabled);
-	if (!ipa3_ctx->lan_stats_enabled) {
-		req.hw_filter_stats_info.hw_filter_stats_size =
-			IPA_Q6_FNR_MAX_STATS_SIZE;
-		req.hw_filter_stats_info.hw_filter_stats_start_index =
-			IPA_Q6_FNR_MAX_START_IDX;
-		req.hw_filter_stats_info.hw_filter_stats_end_index =
-			IPA_Q6_FNR_MAX_END_IDX;
-	} else {
-		req.hw_filter_stats_info.hw_filter_stats_size =
-			IPA_Q6_FNR_STATS_SIZE;
-		req.hw_filter_stats_info.hw_filter_stats_start_index =
-			IPA_Q6_FNR_START_IDX;
-		req.hw_filter_stats_info.hw_filter_stats_end_index =
-			IPA_Q6_FNR_END_IDX;
-	}
-
-	/* Filter id start id information*/
-	req.filter_start_id_valid = 1;
-	req.filter_start_id = ipa3_ctx->filter_start_id;
+	req.hw_filter_stats_info.hw_filter_stats_size = IPA_Q6_FNR_STATS_SIZE;
+	req.hw_filter_stats_info.hw_filter_stats_start_index = IPA_Q6_FNR_START_IDX;
+	req.hw_filter_stats_info.hw_filter_stats_end_index = IPA_Q6_FNR_END_IDX;
 
 	req.smem_info_valid = true;
 	req.smem_info.size = ipa3_ctx->ipa_smem_size;
 
-	IPAWANDBG("filter_start_id_valid %d\n",req.filter_start_id_valid);
-	IPAWANDBG("filter_start_id %d\n",req.filter_start_id);
-	IPAWANDBG("hw_flt stats: hw_filter_start_address = 0x%x", req.hw_filter_stats_info.hw_filter_stats_start_addr);
-	IPAWANDBG("hw_flt stats: hw_filter_stats_size = 0x%x", req.hw_filter_stats_info.hw_filter_stats_size);
+	IPAWANDBG("hw_flt stats: hw_filter_start_address = %u", req.hw_filter_stats_info.hw_filter_stats_start_addr);
+	IPAWANDBG("hw_flt stats: hw_filter_stats_size = %u", req.hw_filter_stats_info.hw_filter_stats_size);
 	IPAWANDBG("hw_flt stats: hw_filter_stats_start_index  = %u", req.hw_filter_stats_info.hw_filter_stats_start_index);
 	IPAWANDBG("platform_type %d\n", req.platform_type);
-	IPAWANDBG("hdr_tbl_info.modem_offset_start 0x%x\n",
+	IPAWANDBG("hdr_tbl_info.modem_offset_start %d\n",
 			req.hdr_tbl_info.modem_offset_start);
-	IPAWANDBG("hdr_tbl_info.modem_offset_end 0x%x\n",
+	IPAWANDBG("hdr_tbl_info.modem_offset_end %d\n",
 			req.hdr_tbl_info.modem_offset_end);
-	IPAWANDBG("v4_route_tbl_info.route_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v4_route_tbl_info.route_tbl_start_addr %d\n",
 			req.v4_route_tbl_info.route_tbl_start_addr);
 	IPAWANDBG("v4_route_tbl_info.num_indices %d\n",
 			req.v4_route_tbl_info.num_indices);
-	IPAWANDBG("v6_route_tbl_info.route_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v6_route_tbl_info.route_tbl_start_addr %d\n",
 			req.v6_route_tbl_info.route_tbl_start_addr);
 	IPAWANDBG("v6_route_tbl_info.num_indices %d\n",
 			req.v6_route_tbl_info.num_indices);
-	IPAWANDBG("v4_filter_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v4_filter_tbl_start_addr %d\n",
 			req.v4_filter_tbl_start_addr);
-	IPAWANDBG("v6_filter_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v6_filter_tbl_start_addr %d\n",
 			req.v6_filter_tbl_start_addr);
-	IPAWANDBG("modem_mem_info.block_start_addr 0x%x\n",
+	IPAWANDBG("modem_mem_info.block_start_addr %d\n",
 			req.modem_mem_info.block_start_addr);
-	IPAWANDBG("modem_mem_info.size 0x%x\n",
+	IPAWANDBG("modem_mem_info.size %d\n",
 			req.modem_mem_info.size);
 	IPAWANDBG("ctrl_comm_dest_end_pt %d\n",
 			req.ctrl_comm_dest_end_pt);
 	IPAWANDBG("is_ssr_bootup %d\n",
 			req.is_ssr_bootup);
-	IPAWANDBG("v4_hash_route_tbl_info.route_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v4_hash_route_tbl_info.route_tbl_start_addr %d\n",
 		req.v4_hash_route_tbl_info.route_tbl_start_addr);
 	IPAWANDBG("v4_hash_route_tbl_info.num_indices %d\n",
 		req.v4_hash_route_tbl_info.num_indices);
-	IPAWANDBG("v6_hash_route_tbl_info.route_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v6_hash_route_tbl_info.route_tbl_start_addr %d\n",
 		req.v6_hash_route_tbl_info.route_tbl_start_addr);
 	IPAWANDBG("v6_hash_route_tbl_info.num_indices %d\n",
 		req.v6_hash_route_tbl_info.num_indices);
-	IPAWANDBG("v4_hash_filter_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v4_hash_filter_tbl_start_addr %d\n",
 		req.v4_hash_filter_tbl_start_addr);
-	IPAWANDBG("v6_hash_filter_tbl_start_addr 0x%x\n",
+	IPAWANDBG("v6_hash_filter_tbl_start_addr %d\n",
 		req.v6_hash_filter_tbl_start_addr);
-	IPAWANDBG("ipa_smem_info.size 0x%x\n",
+	IPAWANDBG("ipa_smem_info.size %d\n",
 			req.smem_info.size);
-	IPAWANDBG("hw_stats_quota: base_addr = 0x%x, size = 0x%x\n",
-			req.hw_stats_quota_base_addr, req.hw_stats_quota_size);
-	IPAWANDBG("hw_drop_stats: base_addr = 0x%x, table_size = 0x%x\n",
-			req.hw_drop_stats_base_addr, req.hw_drop_stats_table_size);
-	IPAWANDBG("hdr_proc_ctx_tbl_info: start=0x%x end=0x%x\n",
-		req.hdr_proc_ctx_tbl_info.modem_offset_start,
-		req.hdr_proc_ctx_tbl_info.modem_offset_end);
-	IPAWANDBG("per_stats_smem: block_start=0x%llx size=0x%x valid=%d\n",
-		(u64)req.per_stats_smem_info.block_start_addr,
-		req.per_stats_smem_info.size,
-		req.per_stats_smem_info_valid);
 
 	req_desc.max_msg_len = QMI_IPA_INIT_MODEM_DRIVER_REQ_MAX_MSG_LEN_V01;
 	req_desc.msg_id = QMI_IPA_INIT_MODEM_DRIVER_REQ_V01;
@@ -941,74 +790,12 @@ static int ipa3_qmi_init_modem_send_sync_msg(void)
 		return rc;
 	}
 
-	IPAWANDBG("QMI_IPA_INIT_MODEM_DRIVER_REQ_V01 response received filter_start_id = %d \n", resp.filter_start_id);
-	if(resp.filter_start_id_valid == 1)
-	{
-		ipa3_ctx->filter_start_id = resp.filter_start_id;
-	}
-	else
-	{
-		ipa3_ctx->filter_start_id = IPA_Q6_FLT_START_ID;
-	}
+	pr_info("QMI_IPA_INIT_MODEM_DRIVER_REQ_V01 response received\n");
 	return ipa3_check_qmi_response(rc,
 		QMI_IPA_INIT_MODEM_DRIVER_REQ_V01, resp.resp.result,
 		resp.resp.error, "ipa_init_modem_driver_resp_msg_v01");
 }
 
-
-/* sending eth backhaul info to modem for dual backhaul*/
-int ipa3_qmi_eth_backhaul_info_send(struct ipa_eth_backhaul_info_req_msg_v01 *req)
-{
-	struct ipa_eth_backhaul_info_resp_msg_v01 resp;
-	struct ipa_msg_desc req_desc, resp_desc;
-	int rc = 0;
-	int pipe = -1;
-
-	/* check if modem up */
-	if (!ipa3_qmi_indication_fin ||
-		!ipa3_qmi_modem_init_fin ||
-		!ipa_q6_clnt) {
-		IPAWANDBG("modem QMI haven't up yet\n");
-		return -EINVAL;
-	}
-
-
-	req_desc.max_msg_len = IPA_ETH_BACKHAUL_INFO_REQ_MSG_V01_MAX_MSG_LEN;
-	req_desc.msg_id =  QMI_IPA_ETH_BACKHAUL_INFO_REQ_V01;
-	req_desc.ei_array = ipa3_eth_backhaul_info_req_msg_v01_ei;
-
-	memset(&resp, 0, sizeof(struct ipa_eth_backhaul_info_resp_msg_v01));
-	resp_desc.max_msg_len =IPA_ETH_BACKHAUL_INFO_RESP_MSG_V01_MAX_MSG_LEN;
-	resp_desc.msg_id = QMI_IPA_ETH_BACKHAUL_INFO_RESP_V01;
-	resp_desc.ei_array = ipa3_eth_backhaul_info_resp_msg_v01_ei;
-	pipe = ipa_get_ep_mapping(req->eth_pipe);
-	if(pipe < 0){
-		IPAWANDBG("Invalid pipe %d\n", req->eth_pipe);
-	}
-	IPAWANDBG("Mapped %d to %d\n", req->eth_pipe,pipe);
-	req->eth_pipe=pipe;
-	IPAWANDBG("Sending ep: %d, ip: %x\n", req->eth_pipe, req->ipv4_addr_eth0[0]);
-
-	if (unlikely(!ipa_q6_clnt))
-		return -ETIMEDOUT;
-
-	rc = ipa3_qmi_send_req_wait(ipa_q6_clnt,
-		&req_desc, req,
-		&resp_desc, &resp,
-		QMI_SEND_REQ_TIMEOUT_MS);
-
-
-	if (rc < 0) {
-		IPAWANERR("QMI send Req %d failed, rc= %d\n",
-			QMI_IPA_ETH_BACKHAUL_INFO_REQ_V01,
-			rc);
-		return rc;
-	}
-
-	return ipa3_check_qmi_response(rc,
-		QMI_IPA_ETH_BACKHAUL_INFO_REQ_V01, resp.resp.result,
-		resp.resp.error, "ipa_eth_backhaul_info");
-}
 
 static int ipa3_qmi_filter_request_ex_calc_length(
 	struct ipa_install_fltr_rule_req_ex_msg_v01 *req)
@@ -1056,6 +843,7 @@ int ipa3_qmi_filter_request_ex_send(
 	struct ipa_msg_desc req_desc, resp_desc;
 	int rc;
 	int i;
+	static bool cache_filter_max_flag = false;
 
 	/* check if modem up */
 	if (!ipa3_qmi_indication_fin ||
@@ -1108,47 +896,15 @@ int ipa3_qmi_filter_request_ex_send(
 			QMI_IPA_IP_TYPE_V4_V01) &&
 			(req->filter_spec_ex_list[i].ip_type !=
 			QMI_IPA_IP_TYPE_V6_V01))
-			{
-				IPAWANDBG("Invalid ip_type i %d %d\n", i, req->filter_spec_ex_list[i].ip_type);
-				return -EINVAL;
-			}
+			return -EINVAL;
 		if (req->filter_spec_ex_list[i].is_mux_id_valid == false)
-			{
-				IPAWANDBG("Invalid is_mux_id_valid i %d %d\n", i, req->filter_spec_ex_list[i].is_mux_id_valid);
-				return -EINVAL;
-			}
+			return -EINVAL;
 		if ((req->filter_spec_ex_list[i].filter_action <=
 			QMI_IPA_FILTER_ACTION_INVALID_V01) ||
 			(req->filter_spec_ex_list[i].filter_action >
 			QMI_IPA_FILTER_ACTION_EXCEPTION_V01))
-			{
-				IPAWANDBG("Invalid filter_action i %d %d\n", i, req->filter_spec_ex_list[i].filter_action);
-				return -EINVAL;
-			}
-
-		if (ipa3_ctx->ipa_tiering_value & IPA_TIERING_DISABLE_NAT) {
-			if ((req->filter_spec_ex_list[i].filter_action == QMI_IPA_FILTER_ACTION_SRC_NAT_V01) ||
-				(req->filter_spec_ex_list[i].filter_action == QMI_IPA_FILTER_ACTION_DST_NAT_V01)) {
-			IPAWANDBG("rules with NAT action are disabled by IPA Tiering\n");
 			return -EINVAL;
-			}
-		}
 	}
-
-#ifdef CONFIG_IPA_IPSEC
-	/*
-	 * Shift the IPACM rules IPA_QMI_IPSEC_FLT_NUM positions to the bottom,
-	 * and insert IKE and IPsec catch all rules (IPAv6.0)
-	 */
-	if (ipa_ipsec_enabled()) {
-		rc = ipa_ipsec_install_qmi_flt(req);
-		if (!!rc) {
-			IPAWANERR("ipa_ipsec_install_qmi_flt failed\n");
-			return rc;
-		}
-	}
-#endif
-
 	mutex_lock(&ipa3_qmi_lock);
 	if (ipa3_qmi_ctx != NULL) {
 		/* cache the qmi_filter_request */
@@ -1160,7 +916,7 @@ int ipa3_qmi_filter_request_ex_send(
 		}
 		if(ipa3_qmi_ctx->ipa_install_fltr_rule_req_ex_msg_cache_ptr
 				[ipa3_qmi_ctx->num_ipa_install_fltr_rule_req_ex_msg] == NULL){
-			IPAWANERR(" Memory Allocation failed \n");
+			IPAWANERR(" Memory Allocation  failed \n");
 		 }
 		else {
 			memcpy((ipa3_qmi_ctx->ipa_install_fltr_rule_req_ex_msg_cache_ptr[
@@ -1265,14 +1021,6 @@ int ipa3_qmi_add_offload_request_send(
 			(req->filter_spec_ex2_list[i].filter_action >
 			QMI_IPA_FILTER_ACTION_EXCEPTION_V01))
 			return -EINVAL;
-
-		if (ipa3_ctx->ipa_tiering_value & IPA_TIERING_DISABLE_NAT) {
-			if ((req->filter_spec_ex2_list[i].filter_action == QMI_IPA_FILTER_ACTION_SRC_NAT_V01) ||
-				(req->filter_spec_ex2_list[i].filter_action == QMI_IPA_FILTER_ACTION_DST_NAT_V01)) {
-			IPAWANDBG("rules with NAT action are disabled by IPA Tiering\n");
-			return -EINVAL;
-			}
-		}
 	}
 
 	req_desc.max_msg_len =
@@ -1477,6 +1225,7 @@ int ipa3_qmi_ul_filter_request_send(
 	struct ipa_configure_ul_firewall_rules_resp_msg_v01 resp;
 	struct ipa_msg_desc req_desc, resp_desc;
 	int rc, i;
+	static bool cache_max_flag = false;
 
 	IPAWANDBG("IPACM pass %u rules to Q6\n",
 		req->firewall_rules_list_len);
@@ -1492,7 +1241,7 @@ int ipa3_qmi_ul_filter_request_send(
 		}
 		if(ipa3_qmi_ctx->ipa_configure_ul_firewall_rules_req_msg_cache_ptr
 			[ipa3_qmi_ctx->num_ipa_configure_ul_firewall_rules_req_msg] == NULL){
-			IPAWANERR(" Memory Allocation  failed \n");
+			IPAWANERR_RL(" Memory Allocation  failed \n");
 		     }
 		else{
 			memcpy(
@@ -1523,7 +1272,7 @@ int ipa3_qmi_ul_filter_request_send(
 		IPAWANDBG("IPACM passed 0 rules to Q6\n");
 
 	if (req->firewall_rules_list_len >= QMI_IPA_MAX_UL_FIREWALL_RULES_V01) {
-		IPAWANERR(
+		IPAWANERR_RL(
 		"Number of rules passed by IPACM, %d, exceed limit %d\n",
 			req->firewall_rules_list_len,
 			QMI_IPA_MAX_UL_FIREWALL_RULES_V01);
@@ -1536,7 +1285,7 @@ int ipa3_qmi_ul_filter_request_send(
 				QMI_IPA_IP_TYPE_V4_V01 &&
 			req->firewall_rules_list[i].ip_type !=
 				QMI_IPA_IP_TYPE_V6_V01) {
-			IPAWANERR("Invalid IP type %d\n",
+			IPAWANERR_RL("Invalid IP type %d\n",
 					req->firewall_rules_list[i].ip_type);
 			return -EINVAL;
 		}
@@ -1560,7 +1309,7 @@ int ipa3_qmi_ul_filter_request_send(
 		&resp_desc, &resp,
 		QMI_SEND_REQ_TIMEOUT_MS);
 	if (rc < 0) {
-		IPAWANERR("send Req %d failed, rc= %d\n",
+		IPAWANERR_RL("send Req %d failed, rc= %d\n",
 			QMI_IPA_INSTALL_UL_FIREWALL_RULES_REQ_V01,
 			rc);
 		return rc;
@@ -1704,35 +1453,29 @@ int ipa3_qmi_filter_notify_send(
 	struct ipa_msg_desc req_desc, resp_desc;
 	int rc = 0;
 
-	/*
-	 * This QMI request is dual-purpose: rule_id_len==0 && rule_id_ex_len==0
-	 * means "delete all UL rules for this pipe", otherwise it's an install
-	 * notification carrying rule_ids. The previous log unconditionally said
-	 * "delete" which was misleading on the install path.
-	 */
-	IPAWANDBG("UL filter %s notify: pipe=%d rule_id_len=%u rule_id_ex_len=%u\n",
-		(req->rule_id_len == 0 && req->rule_id_ex_len == 0) ? "delete" : "install",
-		req->source_pipe_index,
-		req->rule_id_len,
-		req->rule_id_ex_len);
-
 	/* check if the filter rules from IPACM is valid */
-	if (req->rule_id_len > QMI_IPA_MAX_FILTERS_V01) {
+	if (req->rule_id_len == 0) {
+		IPAWANDBG(" delete UL filter rule for pipe %d\n",
+		req->source_pipe_index);
+	} else if (req->rule_id_len > QMI_IPA_MAX_FILTERS_V01) {
 		IPAWANERR(" UL filter rule for pipe %d exceed max (%u)\n",
 		req->source_pipe_index,
 		req->rule_id_len);
 		return -EINVAL;
 	}
 
-	if (req->rule_id_ex_len > QMI_IPA_MAX_FILTERS_EX2_V01) {
-		IPAWANERR(" UL filter rule for pipe %d exceed max (%u)\n",
+	if (req->rule_id_ex_len == 0) {
+		IPAWANDBG(" delete UL filter rule for pipe %d\n",
+		req->source_pipe_index);
+	} else if (req->rule_id_ex_len > QMI_IPA_MAX_FILTERS_EX2_V01) {
+		IPAWANERR_RL(" UL filter rule for pipe %d exceed max (%u)\n",
 		req->source_pipe_index,
 		req->rule_id_ex_len);
 		return -EINVAL;
 	}
 
 	if (req->install_status != IPA_QMI_RESULT_SUCCESS_V01) {
-		IPAWANERR(" UL filter rule for pipe %d install_status = %d\n",
+		IPAWANERR_RL(" UL filter rule for pipe %d install_status = %d\n",
 			req->source_pipe_index, req->install_status);
 		return -EINVAL;
 	} else if ((req->rule_id_valid != 1) &&
@@ -1753,8 +1496,7 @@ int ipa3_qmi_filter_notify_send(
 		IPAWANERR(
 			"IPACM passes embedded pipe and mux valid not valid\n");
 		return -EINVAL;
-	} else if (req->embedded_pipe_index_valid &&
-			req->embedded_pipe_index >= ipa3_ctx_get_num_pipes()) {
+	} else if (req->embedded_pipe_index >= ipa3_ctx_get_num_pipes()) {
 		IPAWANERR("IPACM passes source pipe index not valid ID = %d\n",
 		req->source_pipe_index);
 		return -EINVAL;
@@ -1790,7 +1532,6 @@ int ipa3_qmi_filter_notify_send(
 
 	if (unlikely(!ipa_q6_clnt))
 		return -ETIMEDOUT;
-
 	rc = ipa3_qmi_send_req_wait(ipa_q6_clnt,
 		&req_desc, req,
 		&resp_desc, &resp,
@@ -1943,6 +1684,382 @@ static void ipa3_q6_clnt_bw_change_ind_cb(struct qmi_handle *handle,
 
 }
 
+static void ipa3_handle_ipa_wlan_opt_dp_rsrv_filter_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_rsrv_filter_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_rsrv_filter_complt_ind_msg_v01 ind;
+	struct ipa_wlan_opt_dp_rsrv_filter_req_msg_v01 *req =
+		(struct ipa_wlan_opt_dp_rsrv_filter_req_msg_v01 *)decoded_msg;
+	int rc = 0, rc1 = 0;
+
+	memset(&resp, 0, sizeof(resp));
+	memset(&ind, 0, sizeof(ind));
+
+	IPAWANDBG("rsrv_filter_req: num_fltrs %d, timeout_val %d, rtng_table %d\n",
+		req->num_filters, req->timeout_val_ms, req->q6_rtng_table_index);
+	IPA_EVENT_LOG("rsrv_filter_req: num_fltrs %d, timeout_val %d, rtng_table %d\n",
+		req->num_filters, req->timeout_val_ms, req->q6_rtng_table_index);
+
+	rc = ipa_wdi_opt_dpath_rsrv_filter_req(req, &resp);
+
+	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+		resp.resp.result, resp.resp.error);
+	IPA_EVENT_LOG("qmi_snd_rsp: result %d, err %d\n",
+		resp.resp.result, resp.resp.error);
+
+	rc1 = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_RSRV_FILTER_RESP_V01,
+		IPA_WLAN_OPT_DP_RSRV_FILTER_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_rsrv_filter_resp_msg_data_v01_ei,
+		&resp);
+
+	if (rc1 < 0) {
+		IPAWANERR("Reserve filter rules response failed\n");
+		IPA_EVENT_LOG("Reserve filter rules response failed\n");
+	}
+	else
+		IPAWANDBG("Replied to install filter request\n");
+
+	/* If rsrv filter request, fails, send indication immediately. */
+	if (rc < 0) {
+		ind.rsrv_filter_status = resp.resp;
+		ipa3_qmi_send_wdi_opt_dpath_rsrv_flt_ind(&ind);
+	}
+}
+
+static void ipa3_handle_ipa_wlan_opt_dp_remove_all_filter_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_remove_all_filter_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_remove_all_filter_complt_ind_msg_v01 ind;
+	int rc = 0, rc1 = 0;
+
+	memset(&resp, 0, sizeof(resp));
+	memset(&ind, 0, sizeof(ind));
+
+	IPAWANDBG("remove_all_filter_req:\n");
+
+	rc = ipa_wdi_opt_dpath_remove_all_filter_req(
+		(struct ipa_wlan_opt_dp_remove_all_filter_req_msg_v01 *)decoded_msg, &resp);
+
+	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+		resp.resp.result, resp.resp.error);
+	if (resp.resp.error != IPA_QMI_ERR_NONE_V01)
+		IPA_EVENT_LOG("qmi_snd_rsp: result %d, err %d\n",
+		resp.resp.result, resp.resp.error);
+
+	rc1 = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_ALL_FILTER_RESP_V01,
+		IPA_WLAN_OPT_DP_REMOVE_ALL_FILTER_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_remove_all_filter_resp_msg_data_v01_ei,
+		&resp);
+
+	if (rc1 < 0) {
+		IPAWANERR("Remove all filter rules failed\n");
+		IPA_EVENT_LOG("Remove all filter rules failed\n");
+	}
+	else
+		IPAWANDBG("Replied to remove all filter request\n");
+
+	/* If remove filter request fails, send indication immediately. */
+	if (rc < 0) {
+		ind.filter_removal_all_status = resp.resp;
+		ipa3_qmi_send_wdi_opt_dpath_rmv_all_flt_ind(&ind);
+	}
+
+}
+
+static void ipa3_handle_ipa_wlan_opt_dp_add_filter_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_add_filter_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01 ind;
+	struct ipa_wlan_opt_dp_add_filter_req_msg_v01 *req =
+		(struct ipa_wlan_opt_dp_add_filter_req_msg_v01 *)decoded_msg;
+	int rc = 0 ;
+
+	memset(&resp, 0, sizeof(resp));
+	memset(&ind, 0, sizeof(ind));
+
+	/* cache the client sq */
+	memcpy(&ipa3_qmi_ctx->client_sq, sq, sizeof(*sq));
+
+	rc = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_ADD_FILTER_RESP_V01,
+		IPA_WLAN_OPT_DP_ADD_FILTER_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_add_filter_resp_msg_data_v01_ei,
+		&resp);
+
+	IPAWANDBG("add_filter_req: filter_idx %x, iptype %d\n",
+		req->filter_idx, req->ip_type);
+	IPA_EVENT_LOG("add_filter_req: filter_idx %x, iptype %d\n",
+		req->filter_idx, req->ip_type);
+
+	rc = ipa_wdi_opt_dpath_add_filter_req(
+		req,&ind);
+
+	IPAWANDBG("qmi_snd_rsp: flt_idx %x, flt_hdl%d\n",
+		ind.filter_idx, ind.filter_handle);
+
+	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+		ind.filter_add_status.result, ind.filter_add_status.error);
+
+	IPA_EVENT_LOG("qmi_snd_rsp: flt_idx %x, flt_hdl%d, result %d, err %d\n",
+		ind.filter_idx, ind.filter_handle,
+		ind.filter_add_status.result, ind.filter_add_status.error);
+
+	rc = qmi_send_indication(qmi_handle,
+		&ipa3_qmi_ctx->client_sq,
+		QMI_IPA_WLAN_OPT_DATAPATH_ADD_FILTER_COMPLT_IND_V01,
+		IPA_WLAN_OPT_DP_ADD_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01_ei,
+		&ind);
+
+	if (rc < 0) {
+		IPAWANERR("Add  filter rules failed\n");
+		IPA_EVENT_LOG("Add  filter rules failed\n");
+	}
+	else
+		IPAWANDBG("Replied to add filter request\n");
+}
+
+static void ipa3_handle_ipa_wlan_opt_dp_remove_filter_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_remove_filter_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_remove_filter_complt_ind_msg_v01 ind;
+	struct ipa_wlan_opt_dp_remove_filter_req_msg_v01 *req =
+		(struct ipa_wlan_opt_dp_remove_filter_req_msg_v01 *)decoded_msg;
+	int rc = 0 ;
+
+	memset(&resp, 0, sizeof(resp));
+	memset(&ind, 0, sizeof(ind));
+
+	/* cache the client sq */
+	memcpy(&ipa3_qmi_ctx->client_sq, sq, sizeof(*sq));
+
+	IPAWANDBG("remove_filter_req: filter_idx %x, filter_hdl %d\n",
+		req->filter_idx, req->filter_handle);
+	IPA_EVENT_LOG("remove_filter_req: filter_idx %x, filter_hdl %d\n",
+		req->filter_idx, req->filter_handle);
+
+	rc = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_FILTER_RESP_V01,
+		IPA_WLAN_OPT_DP_REMOVE_FILTER_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_remove_filter_resp_msg_data_v01_ei,
+		&resp);
+
+	rc = ipa_wdi_opt_dpath_remove_filter_req(
+		req,&ind);
+
+	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+		ind.filter_removal_status.result, ind.filter_removal_status.error);
+
+
+	rc = qmi_send_indication(qmi_handle,
+		&ipa3_qmi_ctx->client_sq,
+		QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_FILTER_COMPLT_IND_V01,
+		IPA_WLAN_OPT_DP_REM_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_remove_filter_complt_ind_msg_data_v01_ei,
+		&ind);
+
+	if (rc < 0)
+		IPAWANERR("Remove filter rules failed\n");
+	else
+		IPAWANDBG("Replied to remove filter request\n");
+}
+
+int ipa3_handle_ipa_wlan_opt_dp_set_wlan_ctrl_ready_req (
+	struct ipa_wlan_opt_dp_set_wlan_ctrl_ready_req_msg_v01 *req,
+	uint32_t *q6_rtng_table_index
+)
+{
+	struct ipa_msg_desc req_desc, resp_desc;
+	int rc;
+	struct ipa_wlan_opt_dp_set_wlan_ctrl_ready_resp_msg_v01 resp;
+
+	memset(&resp, 0, sizeof(struct ipa_wlan_opt_dp_set_wlan_per_info_resp_msg_v01));
+
+	req_desc.max_msg_len = IPA_WLAN_OPT_DP_SET_WLAN_CTRL_READY_REQ_MSG_V01_MAX_MSG_LEN;
+	req_desc.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_CTRL_READY_REQ_V01;
+	req_desc.ei_array = ipa_wlan_opt_dp_set_wlan_ctrl_ready_req_msg_data_v01_ei;
+
+	resp_desc.max_msg_len = IPA_WLAN_OPT_DP_SET_WLAN_CTRL_READY_RESP_MSG_V01_MAX_MSG_LEN;
+	resp_desc.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_CTRL_READY_RESP_V01;
+	resp_desc.ei_array = ipa_wlan_opt_dp_set_wlan_ctrl_ready_resp_msg_data_v01_ei;
+
+	IPAWANDBG("Sending QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_CTRL_READY_REQ_V01\n");
+
+	if (unlikely(!ipa_q6_clnt))
+		return -ETIMEDOUT;
+	rc = ipa3_qmi_send_req_wait(ipa_q6_clnt,
+		&req_desc, req,
+		&resp_desc, &resp,
+		QMI_SEND_STATS_REQ_TIMEOUT_MS);
+
+	if (rc < 0) {
+		IPAWANERR("QMI send Req %d failed, rc= %d\n",
+			QMI_IPA_GET_APN_DATA_STATS_REQ_V01,
+			rc);
+		IPA_EVENT_LOG("QMI send Req %d failed, rc= %d\n",
+			QMI_IPA_GET_APN_DATA_STATS_REQ_V01,
+			rc);
+		return rc;
+	}
+
+	IPAWANDBG("QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_CTRL_READY_RESP_V01 received\n");
+
+	if (q6_rtng_table_index != NULL) {
+		*q6_rtng_table_index = resp.q6_rtng_table_index;
+		IPAWANDBG("rt_tbl_idx = %x\n", resp.q6_rtng_table_index);
+		IPA_EVENT_LOG("rt_tbl_idx = %x\n", resp.q6_rtng_table_index);
+	}
+
+	return ipa3_check_qmi_response(rc,
+		QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_CTRL_READY_RESP_V01, resp.resp.result,
+		resp.resp.error, "ipa_wlan_opt_dp_set_wlan_per_info_req_msg_v01");
+}
+EXPORT_SYMBOL(ipa3_handle_ipa_wlan_opt_dp_set_wlan_ctrl_ready_req);
+
+static void ipa3_handle_ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req_msg_v01 *req =
+		(struct ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req_msg_v01 *)decoded_msg;
+	int rc = 0;
+
+	memset(&resp, 0, sizeof(resp));
+
+	/* cache the client sq */
+	memcpy(&ipa3_qmi_ctx->client_sq, sq, sizeof(*sq));
+
+	IPAWANDBG("wlan_opt_dp_wlan_ctrl_pkt_rcvd_req: packet_count %d\n",
+		req->packet_count);
+	IPA_EVENT_LOG("wlan_opt_dp_wlan_ctrl_pkt_rcvd_req: packet_count %d\n",
+		req->packet_count);
+
+	rc = ipa_wdi_opt_dpath_wlan_ctrl_pkt_rcvd_req(
+		req);
+
+	rc = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_WLAN_CTRL_PACKET_RCVD_RESP_V01,
+		IPA_WLAN_OPT_DP_WLAN_CTRL_PACKET_RCVD_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_resp_msg_data_v01_ei,
+		&resp);
+}
+
+static void ipa3_handle_ipa_wlan_opt_dp_add_ctrl_filter_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_add_filter_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01 ind;
+	struct ipa_wlan_opt_dp_add_filter_req_msg_v01 *req =
+		(struct ipa_wlan_opt_dp_add_filter_req_msg_v01 *)decoded_msg;
+	int rc = 0;
+
+	memset(&resp, 0, sizeof(resp));
+	memset(&ind, 0, sizeof(ind));
+
+	/* cache the client sq */
+	memcpy(&ipa3_qmi_ctx->client_sq, sq, sizeof(*sq));
+
+	rc = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_ADD_CTRL_FILTER_RESP_V01,
+		IPA_WLAN_OPT_DP_ADD_FILTER_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_add_filter_resp_msg_data_v01_ei,
+		&resp);
+
+	IPAWANDBG("add_ctrl_filter_req: filter_idx %x, iptype %d\n",
+		req->filter_idx, req->ip_type);
+	IPA_EVENT_LOG("add_ctrl_filter_req: filter_idx %x, iptype %d\n",
+		req->filter_idx, req->ip_type);
+
+	rc = ipa_wdi_opt_dpath_add_ctrl_filter_req(
+			req, &ind);
+
+	IPAWANDBG("qmi_snd_rsp: ctrl_flt_idx %x, ctrl_flt_hdl%d\n",
+		ind.filter_idx, ind.filter_handle);
+
+	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+		ind.filter_add_status.result, ind.filter_add_status.error);
+
+	IPA_EVENT_LOG("qmi_snd_rsp: ctrl_flt_idx %x, ctrl_flt_hdl %d, result %d, err %d\n",
+		ind.filter_idx, ind.filter_handle,
+		ind.filter_add_status.result, ind.filter_add_status.error);
+
+	rc = qmi_send_indication(qmi_handle,
+		&ipa3_qmi_ctx->client_sq,
+		QMI_IPA_WLAN_OPT_DATAPATH_ADD_CTRL_FILTER_COMPLT_IND_V01,
+		IPA_WLAN_OPT_DP_ADD_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01_ei,
+		&ind);
+
+	if (rc < 0) {
+		IPAWANERR("Add  filter rules failed\n");
+		IPA_EVENT_LOG("Add  filter rules failed\n");
+	}
+	else
+		IPAWANDBG("Replied to add filter request\n");
+}
+
+static void ipa3_handle_ipa_wlan_opt_dp_remove_ctrl_filter_req(struct qmi_handle *qmi_handle,
+	struct sockaddr_qrtr *sq,
+	struct qmi_txn *txn,
+	const void *decoded_msg)
+{
+	struct ipa_wlan_opt_dp_remove_filter_resp_msg_v01 resp;
+	struct ipa_wlan_opt_dp_remove_filter_complt_ind_msg_v01 ind;
+	struct ipa_wlan_opt_dp_remove_filter_req_msg_v01 *req =
+		(struct ipa_wlan_opt_dp_remove_filter_req_msg_v01 *)decoded_msg;
+	int rc = 0;
+
+	memset(&resp, 0, sizeof(resp));
+	memset(&ind, 0, sizeof(ind));
+
+	/* cache the client sq */
+	memcpy(&ipa3_qmi_ctx->client_sq, sq, sizeof(*sq));
+
+	IPAWANDBG("remove_filter_req: filter_idx %x, filter_hdl %d\n",
+		req->filter_idx, req->filter_handle);
+	IPA_EVENT_LOG("remove_filter_req: filter_idx %x, filter_hdl %d\n",
+		req->filter_idx, req->filter_handle);
+
+	rc = qmi_send_response(qmi_handle, sq, txn,
+		QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_CTRL_FILTER_RESP_V01,
+		IPA_WLAN_OPT_DP_REMOVE_FILTER_RESP_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_remove_filter_resp_msg_data_v01_ei,
+		&resp);
+
+	rc = ipa_wdi_opt_dpath_remove_ctrl_filter_req(
+		req, &ind);
+
+	if (rc < 0) {
+		IPAWANERR("Remove filter rules failed\n");
+		IPA_EVENT_LOG("Remove filter rules failed\n");
+		qmi_send_indication(ipa3_svc_handle,
+			&ipa3_qmi_ctx->client_sq,
+			QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_CTRL_FILTER_COMPLT_IND_V01,
+			IPA_WLAN_OPT_DP_REM_CTRL_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+			ipa_wlan_opt_dp_remove_ctrl_filter_complt_ind_msg_data_v01_ei,
+			&ind);
+	} else
+		IPAWANDBG("Replied to remove filter request\n");
+}
+
 static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
 {
 	int rc;
@@ -1979,7 +2096,7 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
 	rc = ipa3_qmi_init_modem_send_sync_msg();
 	IPAWANERR("send ipa3_qmi_init_modem_send_sync_msg to modem rc:%d\n", rc);
 	if ((rc == -ENETRESET) || (rc == -ENODEV) || (rc == -ECONNRESET) ||
-		((rc != 0) && (atomic_read(&ipa3_ctx->is_ssr)))) {
+		(rc == -EIO) ||  ((rc != 0) && (atomic_read(&ipa3_ctx->is_ssr)))) {
 		IPAWANERR(
 		"ipa3_qmi_init_modem_send_sync_msg failed due to SSR!\n");
 		/* Cleanup when ipa3_wwan_remove is called */
@@ -2146,14 +2263,6 @@ static struct qmi_msg_handler server_handlers[] = {
 	},
 	{
 		.type = QMI_REQUEST,
-		.msg_id = QMI_IPA_INIT_MODEM_DRIVER_CMPLT_REQ_V01,
-		.ei = ipa3_init_modem_driver_cmplt_req_msg_data_v01_ei,
-		.decoded_size = sizeof(
-			struct ipa_init_modem_driver_cmplt_req_msg_v01),
-		.fn = ipa3_handle_modem_init_cmplt_req,
-	},
-	{
-		.type = QMI_REQUEST,
 		.msg_id = QMI_IPA_MHI_ALLOC_CHANNEL_REQ_V01,
 		.ei = ipa_mhi_alloc_channel_req_msg_v01_ei,
 		.decoded_size = sizeof(
@@ -2173,6 +2282,55 @@ static struct qmi_msg_handler server_handlers[] = {
 		.ei = ipa_move_nat_req_msg_v01_ei,
 		.decoded_size = sizeof(struct ipa_move_nat_req_msg_v01),
 		.fn = ipa3_handle_move_nat_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_RSRV_FILTER_REQ_V01,
+		.ei = ipa_wlan_opt_dp_rsrv_filter_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_rsrv_filter_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_rsrv_filter_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_ADD_FILTER_REQ_V01,
+		.ei = ipa_wlan_opt_dp_add_filter_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_add_filter_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_add_filter_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_FILTER_REQ_V01,
+		.ei = ipa_wlan_opt_dp_remove_filter_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_remove_filter_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_remove_filter_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_ALL_FILTER_REQ_V01,
+		.ei = ipa_wlan_opt_dp_remove_all_filter_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_remove_all_filter_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_remove_all_filter_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_WLAN_CTRL_PACKET_RCVD_REQ_V01,
+		.ei = ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_ADD_CTRL_FILTER_REQ_V01,
+		.ei = ipa_wlan_opt_dp_add_filter_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_add_filter_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_add_ctrl_filter_req,
+	},
+	{
+		.type = QMI_REQUEST,
+		.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_CTRL_FILTER_REQ_V01,
+		.ei = ipa_wlan_opt_dp_remove_filter_req_msg_data_v01_ei,
+		.decoded_size = sizeof(struct ipa_wlan_opt_dp_remove_filter_req_msg_v01),
+		.fn = ipa3_handle_ipa_wlan_opt_dp_remove_ctrl_filter_req,
 	},
 	{},
 
@@ -2315,10 +2473,8 @@ destroy_qmi_handle:
 	vfree(ipa3_qmi_ctx);
 destroy_ipa_A7_svc_wq:
 	if (!ipa3_is_apq()) {
-		if (ipa3_svc_handle != NULL) {
-			vfree(ipa3_svc_handle);
-			ipa3_svc_handle = NULL;
-		}
+		vfree(ipa3_svc_handle);
+		ipa3_svc_handle = NULL;
 	}
 	ipa3_qmi_ctx = NULL;
 }
@@ -2343,7 +2499,6 @@ int ipa3_qmi_service_init(uint32_t wan_platform_type)
 void ipa3_qmi_service_exit(void)
 {
 
-	int i;
 	workqueues_stopped = true;
 
 	IPADBG("Entry\n");
@@ -2370,27 +2525,6 @@ void ipa3_qmi_service_exit(void)
 
 	/* clean the QMI msg cache */
 	if (ipa3_qmi_ctx != NULL) {
-		for (i=0;i<MAX_NUM_QMI_RULE_CACHE;i++){
-			if(ipa3_qmi_ctx->ipa_install_fltr_rule_req_ex_msg_cache_ptr
-				[i] != NULL){
-				vfree(ipa3_qmi_ctx->ipa_install_fltr_rule_req_ex_msg_cache_ptr
-					[i]);
-				ipa3_qmi_ctx->ipa_install_fltr_rule_req_ex_msg_cache_ptr
-					[i] = NULL;
-			}
-		}
-		for (i=0;i<MAX_NUM_QMI_RULE_CACHE;i++)
-		{
-			if(ipa3_qmi_ctx->ipa_configure_ul_firewall_rules_req_msg_cache_ptr
-				[i] != NULL){
-				vfree(ipa3_qmi_ctx->ipa_configure_ul_firewall_rules_req_msg_cache_ptr
-					[i]);
-				ipa3_qmi_ctx->ipa_configure_ul_firewall_rules_req_msg_cache_ptr
-				[i] = NULL;
-			}
-		}
-		cache_filter_max_flag = false;
-		cache_max_flag = false;
 		vfree(ipa3_qmi_ctx);
 		ipa3_qmi_ctx = NULL;
 	}
@@ -2787,6 +2921,133 @@ int ipa3_qmi_send_mhi_ready_indication(
 		req);
 }
 
+int ipa3_qmi_send_wdi_opt_dpath_rsrv_flt_ind(
+	struct ipa_wlan_opt_dp_rsrv_filter_complt_ind_msg_v01 *ind)
+{
+	IPAWANDBG("Sending QMI_IPA_WLAN_OPT_DATAPATH_RSRV_FILTER_COMPLT_IND_V01 \n");
+
+	if (unlikely(!ipa3_svc_handle))
+		return -ETIMEDOUT;
+
+	IPAWANDBG("wdi_opt_dpath_rsrv_flt_ind: result %d, err %d\n",
+		ind->rsrv_filter_status.result,
+		ind->rsrv_filter_status.error);
+
+	IPA_EVENT_LOG("wdi_opt_dpath_rsrv_flt_ind: result %d, err %d\n",
+		ind->rsrv_filter_status.result,
+		ind->rsrv_filter_status.error);
+
+	return qmi_send_indication(ipa3_svc_handle,
+		&ipa3_qmi_ctx->client_sq,
+		QMI_IPA_WLAN_OPT_DATAPATH_RSRV_FILTER_COMPLT_IND_V01,
+		IPA_WLAN_OPT_DP_RSRV_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_rsrv_filter_complt_ind_msg_data_v01_ei,
+		ind);
+}
+EXPORT_SYMBOL(ipa3_qmi_send_wdi_opt_dpath_rsrv_flt_ind);
+
+int ipa3_qmi_send_wdi_opt_dpath_rmv_all_flt_ind(
+	struct ipa_wlan_opt_dp_remove_all_filter_complt_ind_msg_v01 *ind)
+{
+	IPAWANDBG("Sending QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_ALL_FILTER_COMPLT_IND_V01\n");
+
+	if (unlikely(!ipa3_svc_handle))
+		return -ETIMEDOUT;
+
+	if (atomic_read(&ipa3_ctx->is_ssr)) {
+		IPAWANDBG("SSR in progress , no need to send ind\n");
+		return 0;
+	}
+
+	IPAWANDBG("wdi_opt_dpath_rmv_all_flt_ind: result %d, err %d\n",
+		ind->filter_removal_all_status.result,
+		ind->filter_removal_all_status.error);
+	IPA_EVENT_LOG("wdi_opt_dpath_rmv_all_flt_ind: result %d, err %d\n",
+		ind->filter_removal_all_status.result,
+		ind->filter_removal_all_status.error);
+
+	return qmi_send_indication(ipa3_svc_handle,
+		&ipa3_qmi_ctx->client_sq,
+		QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_ALL_FILTER_COMPLT_IND_V01,
+		IPA_WLAN_OPT_DP_REM_ALL_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_remove_all_filter_complt_ind_msg_data_v01_ei,
+		ind);
+}
+EXPORT_SYMBOL(ipa3_qmi_send_wdi_opt_dpath_rmv_all_flt_ind);
+
+int ipa3_qmi_send_wdi_opt_dpath_rmv_ctrl_flt_ind(
+	struct ipa_wlan_opt_dp_remove_ctrl_filter_complt_ind_msg_v01 *ind)
+{
+	IPAWANDBG("Sending QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_CTRL_FILTER_COMPLT_IND_V01\n");
+
+	if (unlikely(!ipa3_svc_handle))
+		return -ETIMEDOUT;
+
+	if (atomic_read(&ipa3_ctx->is_ssr)) {
+		IPAWANDBG("SSR in progress , no need to send ind\n");
+		return 0;
+	}
+
+	IPAWANDBG("wdi_opt_dpath_rmv_all_flt_ind: result %d, err %d\n",
+		ind->ctrl_filter_removal_status.result,
+		ind->ctrl_filter_removal_status.error);
+	IPA_EVENT_LOG("wdi_opt_dpath_rmv_all_flt_ind: result %d, err %d\n",
+		ind->ctrl_filter_removal_status.result,
+		ind->ctrl_filter_removal_status.error);
+
+	return qmi_send_indication(ipa3_svc_handle,
+		&ipa3_qmi_ctx->client_sq,
+		QMI_IPA_WLAN_OPT_DATAPATH_REMOVE_CTRL_FILTER_COMPLT_IND_V01,
+		IPA_WLAN_OPT_DP_REM_CTRL_FILTER_COMPLT_IND_MSG_V01_MAX_MSG_LEN,
+		ipa_wlan_opt_dp_remove_ctrl_filter_complt_ind_msg_data_v01_ei,
+		ind);
+}
+EXPORT_SYMBOL(ipa3_qmi_send_wdi_opt_dpath_rmv_ctrl_flt_ind);
+
+int ipa3_qmi_send_wdi_opt_dpath_ep_info(
+	struct ipa_wlan_opt_dp_set_wlan_per_info_req_msg_v01 *req)
+{
+	struct ipa_msg_desc req_desc, resp_desc;
+	int rc;
+	struct ipa_wlan_opt_dp_set_wlan_per_info_resp_msg_v01 resp;
+
+	memset(&resp, 0, sizeof(struct ipa_wlan_opt_dp_set_wlan_per_info_resp_msg_v01));
+
+	req_desc.max_msg_len = IPA_WLAN_OPT_DP_SET_WLAN_PER_INFO_REQ_MSG_V1_MAX_MSG_LEN;
+	req_desc.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_PER_INFO_REQ_V01;
+	req_desc.ei_array = ipa_wlan_opt_dp_set_wlan_per_info_req_msg_data_v01_ei;
+
+	resp_desc.max_msg_len = IPA_WLAN_OPT_DP_SET_WLAN_PER_INFO_RESP_MSG_V1_MAX_MSG_LEN;
+	resp_desc.msg_id = QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_PER_INFO_RESP_V01;
+	resp_desc.ei_array = ipa_wlan_opt_dp_set_wlan_per_info_resp_msg_data_v01_ei;
+
+	IPAWANDBG("Sending QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_PER_INFO_REQ_V01\n");
+
+	if (unlikely(!ipa_q6_clnt))
+		return -ETIMEDOUT;
+	rc = ipa3_qmi_send_req_wait(ipa_q6_clnt,
+		&req_desc, req,
+		&resp_desc, &resp,
+		QMI_SEND_STATS_REQ_TIMEOUT_MS);
+
+	if (rc < 0) {
+		IPAWANERR("QMI send Req %d failed, rc= %d\n",
+			QMI_IPA_GET_APN_DATA_STATS_REQ_V01,
+			rc);
+		IPA_EVENT_LOG("QMI send Req %d failed, rc= %d\n",
+			QMI_IPA_GET_APN_DATA_STATS_REQ_V01,
+			rc);
+		return rc;
+	}
+
+	IPAWANDBG("QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_PER_INFO_RESP_V01 received\n");
+
+	return ipa3_check_qmi_response(rc,
+		QMI_IPA_WLAN_OPT_DATAPATH_SET_WLAN_PER_INFO_REQ_V01, resp.resp.result,
+		resp.resp.error, "ipa_wlan_opt_dp_set_wlan_per_info_req_msg_v01");
+}
+EXPORT_SYMBOL(ipa3_qmi_send_wdi_opt_dpath_ep_info);
+
 int ipa3_qmi_send_mhi_cleanup_request(struct ipa_mhi_cleanup_req_msg_v01 *req)
 {
 
@@ -2837,23 +3098,6 @@ int ipa3_qmi_send_endp_desc_indication(
 		ipa_endp_desc_indication_msg_v01_ei,
 		req);
 }
-EXPORT_SYMBOL(ipa3_qmi_send_endp_desc_indication);
-
-int ipa3_qmi_send_rmnet_eth_indication(
-	struct ipa_rmnet_eth_info_indication_msg_v01 *req)
-{
-	IPAWANDBG("Sending QMI_IPA_RMNET_ETH_INFO_INDICATION_V01\n");
-
-	if (unlikely(!ipa3_svc_handle))
-		return -ETIMEDOUT;
-
-	return qmi_send_indication(ipa3_svc_handle,
-		&ipa3_qmi_ctx->client_sq,
-		QMI_IPA_RMNET_ETH_INFO_INDICATION_V01,
-		IPA_RMNET_ETH_INFO_INDICATION_MSG_V01_MAX_MSG_LEN,
-		ipa_rmnet_eth_info_indication_msg_v01_ei,
-		req);
-}
 
 void ipa3_qmi_init(void)
 {
@@ -2865,4 +3109,3 @@ void ipa3_qmi_cleanup(void)
 {
 	mutex_destroy(&ipa3_qmi_lock);
 }
-

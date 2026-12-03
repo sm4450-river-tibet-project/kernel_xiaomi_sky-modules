@@ -7,15 +7,12 @@ def define_modules(target, variant):
     include_base = "../../../{}".format(native.package_name())
 
     #The below will take care of the defconfig
-    if target == "sdxkova.512":
-         include_defconfig = ":{}_defconfig".format(variant)
-    else:
-         include_defconfig = ":ipsec_{}_defconfig".format(variant)
+    include_defconfig = ":{}_defconfig".format(variant)
 
     mod_list = []
 
     ddk_module(
-        name = "{}-defconfig_gsim".format(kernel_build_variant),
+        name = "{}_gsim".format(kernel_build_variant),
         out = "gsim.ko",
         srcs = [
             "drivers/platform/msm/gsi/gsi.c",
@@ -24,7 +21,6 @@ def define_modules(target, variant):
             "drivers/platform/msm/gsi/gsi_emulation.h",
             "drivers/platform/msm/gsi/gsi_emulation_stubs.h",
             "drivers/platform/msm/gsi/gsi_trace.h",
-            "drivers/platform/msm/gsi/gsi_sysfs.c",
             "drivers/platform/msm/gsi/gsihal/gsihal.c",
             "drivers/platform/msm/gsi/gsihal/gsihal.h",
             "drivers/platform/msm/gsi/gsihal/gsihal_i.h",
@@ -44,22 +40,23 @@ def define_modules(target, variant):
         local_defines = [
             "GSI_TRACE_INCLUDE_PATH={}/drivers/platform/msm/gsi".format(include_base),
         ],
-        kernel_build = "//msm-kernel:{}-defconfig".format(kernel_build_variant),
+        kernel_build = "//msm-kernel:{}".format(kernel_build_variant),
         deps = [
             ":gsi_headers",
             ":include_headers",
             "//msm-kernel:all_headers",
         ],
     )
-    mod_list.append("{}-defconfig_gsim".format(kernel_build_variant))
+    mod_list.append("{}_gsim".format(kernel_build_variant))
 
     ddk_module(
-        name = "{}-defconfig_ipam".format(kernel_build_variant),
+        name = "{}_ipam".format(kernel_build_variant),
         out = "ipam.ko",
         srcs = [
             "drivers/platform/msm/ipa/ipa_v3/ipa.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_client.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_debugfs.c",
+            "drivers/platform/msm/ipa/ipa_v3/ipa_elf_dump.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_defs.h",
             "drivers/platform/msm/ipa/ipa_v3/ipa_dma.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_dp.c",
@@ -69,12 +66,15 @@ def define_modules(target, variant):
             "drivers/platform/msm/ipa/ipa_v3/ipa_hdr.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_i.h",
+            "drivers/platform/msm/ipa/ipa_v3/ipa_elf_dump.h",
             "drivers/platform/msm/ipa/ipa_v3/ipa_interrupts.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_intf.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_mhi.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_nat.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_odl.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_odl.h",
+            "drivers/platform/msm/ipa/ipa_v3/ipa_opt_log.c",
+            "drivers/platform/msm/ipa/ipa_v3/ipa_opt_log.h",
             "drivers/platform/msm/ipa/ipa_v3/ipa_pm.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_pm.h",
             "drivers/platform/msm/ipa/ipa_v3/ipa_qdss.c",
@@ -84,11 +84,6 @@ def define_modules(target, variant):
             "drivers/platform/msm/ipa/ipa_v3/ipa_rt.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_stats.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_stats.h",
-            "drivers/platform/msm/ipa/ipa_v3/ipa_sysfs.c",
-            "drivers/platform/msm/ipa/ipa_v3/ipa_sysfs.h",
-            "drivers/platform/msm/ipa/ipa_v3/ipa_rc.c",
-            "drivers/platform/msm/ipa/ipa_v3/ipa_rc.h",
-            "drivers/platform/msm/ipa/test/ipa_rc_test.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_trace.h",
             "drivers/platform/msm/ipa/ipa_v3/ipa_uc.c",
             "drivers/platform/msm/ipa/ipa_v3/ipa_uc_holb_monitor.c",
@@ -153,50 +148,10 @@ def define_modules(target, variant):
             "drivers/platform/msm/ipa/ipa_rm_resource.c",
             "drivers/platform/msm/ipa/ipa_rm_resource.h",
             "drivers/platform/msm/ipa/ipa_uc_offload_common_i.h",
-            "exports/ipa_api.h",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be.h",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be_clientdb.h",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be_flt_mgmt.h",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be.c",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be_clientdb.c",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be_flt_mgmt.c",
-	    "drivers/platform/msm/ipa/ipa_v3/ipa_ini_parse.h",
-	    "drivers/platform/msm/ipa/ipa_v3/ipa_ini_parse.c",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be_nat_mgmt.h",
-	    "drivers/platform/msm/ipa/ipa_backend/ipa_be_nat_mgmt.c",
         ],
-        hdrs = [
-                "exports/ipa_api.h",
-        ],
-        includes = [
-                ".",
-                "exports",
-				"ipanat/inc",
-	],
         kconfig = "config/Kconfig",
         defconfig = include_defconfig,
         conditional_srcs = {
-             "CONFIG_ECM_CONVERGENCE": {
-                True: [
-                      "ipanat/inc/ipa_mem_descriptor.h",
-                        "ipanat/inc/ipa_nat_drv.h",
-                        "ipanat/inc/ipa_nat_drvi.h",
-                        "ipanat/inc/ipa_nat_statemach.h",
-                        "ipanat/inc/ipa_nat_utils.h",
-                        "ipanat/inc/ipa_table.h",
-                        "ipanat/inc/ipa_ct_statemach.h",
-                        "ipanat/src/ipa_ct_statemach.c",
-                        "ipanat/inc/ipa_ipv6ct.h",
-                        "ipanat/src/ipa_ipv6ct.c",
-                        "ipanat/inc/ipa_ipv6cti.h",
-                        "ipanat/src/ipa_mem_descriptor.c",
-                        "ipanat/src/ipa_nat_drv.c",
-                        "ipanat/src/ipa_nat_drvi.c",
-                        "ipanat/src/ipa_nat_statemach.c",
-                        "ipanat/src/ipa_nat_utils.c",
-                        "ipanat/src/ipa_table.c",
-                ],
-            },
             "CONFIG_IPA3_MHI_PRIME_MANAGER": {
                 True: [
                     "drivers/platform/msm/ipa/ipa_v3/ipa_mpm.c",
@@ -212,11 +167,6 @@ def define_modules(target, variant):
                 True: [
                     "drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal_tsp.c",
                     "drivers/platform/msm/ipa/ipa_v3/ipa_tsp.c",
-                ],
-            },
-            "CONFIG_IPA_IPSEC": {
-                True: [
-                    "drivers/platform/msm/ipa/ipa_v3/ipa_ipsec.c",
                 ],
             },
             "CONFIG_ECM_IPA": {
@@ -250,7 +200,7 @@ def define_modules(target, variant):
             "IPA_TRACE_INCLUDE_PATH={}/drivers/platform/msm/ipa/ipa_v3".format(include_base),
             "RNDIS_TRACE_INCLUDE_PATH={}/drivers/platform/msm/ipa/ipa_clients".format(include_base),
         ],
-        kernel_build = "//msm-kernel:{}-defconfig".format(kernel_build_variant),
+        kernel_build = "//msm-kernel:{}".format(kernel_build_variant),
         deps = [
             ":{}_config_headers".format(variant),
             ":gsi_headers",
@@ -258,26 +208,27 @@ def define_modules(target, variant):
             ":ipa_headers",
             ":ipa_clients",
             "//msm-kernel:all_headers",
-            ":{}-defconfig_gsim".format(kernel_build_variant),
+            ":{}_gsim".format(kernel_build_variant),
+            "//vendor/qcom/opensource/datarmnet-ext/mem:{}_rmnet_mem".format(kernel_build_variant),
         ],
     )
-    mod_list.append("{}-defconfig_ipam".format(kernel_build_variant))
+    mod_list.append("{}_ipam".format(kernel_build_variant))
 
     ddk_module(
-        name = "{}-defconfig_ipanetm".format(kernel_build_variant),
+        name = "{}_ipanetm".format(kernel_build_variant),
         out = "ipanetm.ko",
         srcs = [
             "drivers/platform/msm/ipa/ipa_v3/ipa_net.c",
         ],
         kconfig = "config/Kconfig",
         defconfig = include_defconfig,
-        kernel_build = "//msm-kernel:{}-defconfig".format(kernel_build_variant),
+        kernel_build = "//msm-kernel:{}".format(kernel_build_variant),
         local_defines = [
             "RNDIS_TRACE_INCLUDE_PATH={}/drivers/platform/msm/ipa/ipa_clients".format(include_base),
         ],
         deps = [
             ":{}_config_headers".format(variant),
-            ":{}-defconfig_ipam".format(kernel_build_variant),
+            ":{}_ipam".format(kernel_build_variant),
             ":gsi_headers",
             ":include_headers",
             ":ipa_headers",
@@ -285,11 +236,11 @@ def define_modules(target, variant):
             "//msm-kernel:all_headers",
         ],
     )
-    mod_list.append("{}-defconfig_ipanetm".format(kernel_build_variant))
+    mod_list.append("{}_ipanetm".format(kernel_build_variant))
 
-    if variant == "debug":
+    if variant == "consolidate":
         ddk_module(
-            name = "{}-defconfig_ipatestm".format(kernel_build_variant),
+            name = "{}_ipatestm".format(kernel_build_variant),
             out = "ipatestm.ko",
             srcs = [
                 "drivers/platform/msm/ipa/ipa_test_module/ipa_rm_ut.c",
@@ -300,22 +251,22 @@ def define_modules(target, variant):
             ],
             kconfig = "config/Kconfig",
             defconfig = include_defconfig,
-            kernel_build = "//msm-kernel:{}-defconfig".format(kernel_build_variant),
+            kernel_build = "//msm-kernel:{}".format(kernel_build_variant),
             deps = [
-                ":debug_config_headers",
-                ":{}-defconfig_ipam".format(kernel_build_variant),
+                ":consolidate_config_headers",
+                ":{}_ipam".format(kernel_build_variant),
                 ":gsi_headers",
                 ":include_headers",
                 ":ipa_headers",
                 ":ipa_clients",
                 "//msm-kernel:all_headers",
-                ":{}-defconfig_gsim".format(kernel_build_variant),
+                ":{}_gsim".format(kernel_build_variant),
             ],
         )
-        mod_list.append("{}-defconfig_ipatestm".format(kernel_build_variant))
+        mod_list.append("{}_ipatestm".format(kernel_build_variant))
 
     copy_to_dist_dir(
-        name = "{}-defconfig_dataipa_dist".format(kernel_build_variant),
+        name = "{}_modules_dist".format(kernel_build_variant),
         data = mod_list,
         dist_dir = "out/target/product/{}/dlkm/lib/modules/".format(target),
         flat = True,

@@ -33,10 +33,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-#define VLAN_ID_VAL 3
-#define PCP_VAL     1
-#define DSCP_VAL    8
-
 #define PRE_PHASE_ZERO_TEST_CONFIGURATION 0
 /*----------------------------------------------------------------------
  *Configuration 1 (see configure_system_1 )
@@ -159,12 +155,6 @@
  *----------------------------------------------------------------------
  */
 
-/*
- * Configuration 21 Configuration used for Header Insertion IPAv6.0 Tests.
- * Test for the new headers extension section in SRAM (HDR_TBL_LCL_EXT)
- */
- #define PHASE_TWENTY_ONE_TEST_CONFIGURATION	  21
-
 enum IPATestConfiguration {
 	IPA_TEST_CONFIFURATION_0 = PRE_PHASE_ZERO_TEST_CONFIGURATION,
 	IPA_TEST_CONFIFURATION_1 = PHASE_ZERO_TEST_CONFIGURATION,
@@ -182,7 +172,6 @@ enum IPATestConfiguration {
 	IPA_TEST_CONFIGURATION_18 = PHASE_EIGHTEEN_TEST_CONFIGURATION,
 	IPA_TEST_CONFIGURATION_19 = PHASE_NINETEEN_TEST_CONFIGURATION,
 	IPA_TEST_CONFIGURATION_20 = PHASE_NINETEEN_TEST_CONFIGURATION,
-	IPA_TEST_CONFIGURATION_21 = PHASE_TWENTY_ONE_TEST_CONFIGURATION,
 };
 #define CONFIGURATION_NODE_PATH "/dev/ipa_test"
 

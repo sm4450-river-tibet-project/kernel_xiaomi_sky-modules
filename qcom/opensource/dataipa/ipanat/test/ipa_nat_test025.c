@@ -25,11 +25,6 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- *
  */
 
 /*=========================================================================*/
@@ -145,29 +140,29 @@ int ipa_nat_test025(
 			 * NAT table stats...
 			 */
 			IPAINFO("Able to add (%u) records to %s "
-					"NAT table of size (%u) or (%d) percent\n",
+					"NAT table of size (%u) or (%f) percent\n",
 					tot,
 					mem_type,
 					last_nstats.tot_ents,
-					(tot / last_nstats.tot_ents) * 100.0);
+					((float) tot / (float) last_nstats.tot_ents) * 100.0);
 
 			IPAINFO("Able to add (%u) records to %s "
-					"NAT BASE table of size (%u) or (%d) percent\n",
+					"NAT BASE table of size (%u) or (%f) percent\n",
 					last_nstats.tot_base_ents_filled,
 					mem_type,
 					last_nstats.tot_base_ents,
-					(last_nstats.tot_base_ents_filled /
-					 last_nstats.tot_base_ents) * 100.0);
+					((float) last_nstats.tot_base_ents_filled /
+					 (float) last_nstats.tot_base_ents) * 100.0);
 
 			IPAINFO("Able to add (%u) records to %s "
-					"NAT EXPN table of size (%u) or (%d) percent\n",
+					"NAT EXPN table of size (%u) or (%f) percent\n",
 					last_nstats.tot_expn_ents_filled,
 					mem_type,
 					last_nstats.tot_expn_ents,
-					(last_nstats.tot_expn_ents_filled /
-					 last_nstats.tot_expn_ents) * 100.0);
+					((float) last_nstats.tot_expn_ents_filled /
+					 (float) last_nstats.tot_expn_ents) * 100.0);
 
-			IPAINFO("%s NAT table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%d)\n",
+			IPAINFO("%s NAT table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%f)\n",
 					mem_type,
 					last_nstats.tot_chains,
 					last_nstats.min_chain_len,
@@ -178,29 +173,29 @@ int ipa_nat_test025(
 			 * INDEX table stats...
 			 */
 			IPAINFO("Able to add (%u) records to %s "
-					"IDX table of size (%u) or (%d) percent\n",
+					"IDX table of size (%u) or (%f) percent\n",
 					tot,
 					mem_type,
 					last_istats.tot_ents,
-					(tot /  last_istats.tot_ents) * 100.0);
+					((float) tot / (float) last_istats.tot_ents) * 100.0);
 
 			IPAINFO("Able to add (%u) records to %s "
-					"IDX BASE table of size (%u) or (%d) percent\n",
+					"IDX BASE table of size (%u) or (%f) percent\n",
 					last_istats.tot_base_ents_filled,
 					mem_type,
 					last_istats.tot_base_ents,
-					(last_istats.tot_base_ents_filled /
-					 last_istats.tot_base_ents) * 100.0);
+					((float) last_istats.tot_base_ents_filled /
+					 (float) last_istats.tot_base_ents) * 100.0);
 
 			IPAINFO("Able to add (%u) records to %s "
-					"IDX EXPN table of size (%u) or (%d) percent\n",
+					"IDX EXPN table of size (%u) or (%f) percent\n",
 					last_istats.tot_expn_ents_filled,
 					mem_type,
 					last_istats.tot_expn_ents,
-					(last_istats.tot_expn_ents_filled /
-					 last_istats.tot_expn_ents) * 100.0);
+					((float) last_istats.tot_expn_ents_filled /
+					 (float) last_istats.tot_expn_ents) * 100.0);
 
-			IPAINFO("%s IDX table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%)\n",
+			IPAINFO("%s IDX table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%f)\n",
 					mem_type,
 					last_istats.tot_chains,
 					last_istats.min_chain_len,
@@ -278,29 +273,29 @@ int ipa_nat_test025(
 	 * NAT table stats...
 	 */
 	IPAINFO("Able to add (%u) records to %s "
-			"NAT table of size (%u) or (%d) percent\n",
+			"NAT table of size (%u) or (%f) percent\n",
 			tot,
 			mem_type,
 			nstats.tot_ents,
-			(tot / nstats.tot_ents) * 100.0);
+			((float) tot / (float) nstats.tot_ents) * 100.0);
 
 	IPAINFO("Able to add (%u) records to %s "
-			"NAT BASE table of size (%u) or (%d) percent\n",
+			"NAT BASE table of size (%u) or (%f) percent\n",
 			nstats.tot_base_ents_filled,
 			mem_type,
 			nstats.tot_base_ents,
-			(nstats.tot_base_ents_filled /
-			 nstats.tot_base_ents) * 100.0);
+			((float) nstats.tot_base_ents_filled /
+			 (float) nstats.tot_base_ents) * 100.0);
 
 	IPAINFO("Able to add (%u) records to %s "
-			"NAT EXPN table of size (%u) or (%d) percent\n",
+			"NAT EXPN table of size (%u) or (%f) percent\n",
 			nstats.tot_expn_ents_filled,
 			mem_type,
 			nstats.tot_expn_ents,
-			(nstats.tot_expn_ents_filled /
-			 nstats.tot_expn_ents) * 100.0);
+			((float) nstats.tot_expn_ents_filled /
+			 (float) nstats.tot_expn_ents) * 100.0);
 
-	IPAINFO("%s NAT table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%d)\n",
+	IPAINFO("%s NAT table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%f)\n",
 			mem_type,
 			nstats.tot_chains,
 			nstats.min_chain_len,
@@ -311,29 +306,29 @@ int ipa_nat_test025(
 	 * INDEX table stats...
 	 */
 	IPAINFO("Able to add (%u) records to %s "
-			"IDX table of size (%u) or (%d) percent\n",
+			"IDX table of size (%u) or (%f) percent\n",
 			tot,
 			mem_type,
 			istats.tot_ents,
-			(tot / istats.tot_ents) * 100.0);
+			((float) tot / (float) istats.tot_ents) * 100.0);
 
 	IPAINFO("Able to add (%u) records to %s "
-			"IDX BASE table of size (%u) or (%d) percent\n",
+			"IDX BASE table of size (%u) or (%f) percent\n",
 			istats.tot_base_ents_filled,
 			mem_type,
 			istats.tot_base_ents,
-			(istats.tot_base_ents_filled /
-			 istats.tot_base_ents) * 100.0);
+			((float) istats.tot_base_ents_filled /
+			 (float) istats.tot_base_ents) * 100.0);
 
 	IPAINFO("Able to add (%u) records to %s "
-			"IDX EXPN table of size (%u) or (%d) percent\n",
+			"IDX EXPN table of size (%u) or (%f) percent\n",
 			istats.tot_expn_ents_filled,
 			mem_type,
 			istats.tot_expn_ents,
-			(istats.tot_expn_ents_filled /
-			 istats.tot_expn_ents) * 100.0);
+			((float) istats.tot_expn_ents_filled /
+			 (float) istats.tot_expn_ents) * 100.0);
 
-	IPAINFO("%s IDX table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%d)\n",
+	IPAINFO("%s IDX table chains: tot_chains(%u) min_len(%u) max_len(%u) avg_len(%f)\n",
 			mem_type,
 			istats.tot_chains,
 			istats.min_chain_len,

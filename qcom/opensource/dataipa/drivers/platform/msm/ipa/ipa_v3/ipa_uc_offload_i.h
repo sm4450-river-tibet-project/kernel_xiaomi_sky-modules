@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- *
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _IPA_UC_OFFLOAD_I_H_
@@ -30,7 +28,7 @@
 #define MAX_NTN_CHANNELS 2
 #define MAX_11AD_CHANNELS 5
 #define MAX_WDI2_CHANNELS 2
-#define MAX_WDI3_CHANNELS 6
+#define MAX_WDI3_CHANNELS 3
 #define MAX_MHIP_CHANNELS 4
 #define MAX_USB_CHANNELS 2
 
@@ -85,9 +83,8 @@ enum ipa3_hw_features {
  * @IPA_HW_PROTOCOL_ETH : protocol related to ETH operation in IPA HW
  * @IPA_HW_PROTOCOL_MHIP: protocol related to MHIP operation in IPA HW
  * @IPA_HW_PROTOCOL_USB : protocol related to USB operation in IPA HW
- * @IPA_HW_PROTOCOL_RTK : protocol related to RTK8125B operation in IPA HW
+ * @IPA_HW_PROTOCOL_RTK : protocol related to RTK operation in IPA HW
  * @IPA_HW_PROTOCOL_NTN3 : protocol related to NTN3 operation in IPA HW
- * @IPA_HW_PROTOCOL_RTK3 : protocol related to RTK111K operation in IPA HW
  */
 enum ipa4_hw_protocol {
 	IPA_HW_PROTOCOL_COMMON = 0x0,
@@ -98,10 +95,8 @@ enum ipa4_hw_protocol {
 	IPA_HW_PROTOCOL_ETH = 0x5,
 	IPA_HW_PROTOCOL_MHIP = 0x6,
 	IPA_HW_PROTOCOL_USB = 0x7,
-	IPA_HW_PROTOCOL_IEMAC = 0x8,
 	IPA_HW_PROTOCOL_RTK = 0x9,
 	IPA_HW_PROTOCOL_NTN3 = 0xA,
-	IPA_HW_PROTOCOL_RTK3 = 0x11,
 	IPA_HW_PROTOCOL_MAX
 };
 
@@ -158,17 +153,7 @@ enum ipa3_hw_errors {
 	IPA_HW_CONS_STOP_FAILURE =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 9),
 	IPA_HW_PROD_STOP_FAILURE =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 10),
-	IPA_HW_INVALID_QUEUE_OVERFLOW  =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 11),
-	IPA_HW_DMA_COMP_ERROR      =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 12),
-	IPA_HW_DMA_SYNC_PENDING_ERROR  =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 13),
-	IPA_HW_DMA_INVALID_PARAMS      =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 14),
-	IPA_HW_POLLING_PERIOD_NOT_SET  =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 15)
+		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 10)
 };
 
 /**
@@ -601,19 +586,6 @@ struct uc_channel_teardown_cmd_hw_11ad {
 	u16 reserved_1;
 } __packed;
 
-
-/**
- * IEMAC cahnnel tear down command data
- * @gsi_channel: GSI channel index
- * @reserved_0: Padding
- * @reserved_1: Padding
- */
-struct uc_channel_teardown_cmd_hw_iemac {
-	u8 gsi_channel;
-	u8 reserved_0;
-	u16 reserved_1;
-} __packed;
-
 /**
  * struct IpaHw11adInitCmdData_t - 11ad peripheral init command data
  * @periph_baddr_lsb: Peripheral Base Address LSB (pa/IOVA)
@@ -705,41 +677,6 @@ struct uc_channel_teardown_cmd_hw_aqc {
 } __packed;
 
 /**
- * IEMAC cahnnel setup command data
- * @direction: tx/rx
- * @gsi_channel: GSI channel index
- * @port_id: EMAC port number
- * @priority: relative priority of the channel
- *
- */
-struct uc_channel_setup_cmd_hw_iemac {
-	u8 direction;
-	u8 gsi_channel;
-	u8 port_id;
-	u8 priority;
-} __packed;
-
-#define IPA_IEMAC_MAX_STATS_CHANNELS	6  /* 3 Rx/Tx pairs */
-
-/**
- * struct IpaHwIemacStatsData_t - per-channel uC-maintained IEMAC ring stats
- * Written by IPA uC into IPA SRAM at the offset returned by the
- * IPA_CPU_2_HW_CMD_OFFLOAD_STATS_ALLOC response, one entry per channel.
- * @ring: common GSI ring utilisation counters (20 bytes)
- * @dbCount: doorbell count
- */
-struct IpaHwIemacStatsData_t {
-	struct IpaHwRingStats_t ring;
-	u32 dbCount;
-} __packed;
-
-/* Byte offsets within struct IpaHwIemacStatsData_t */
-#define IPA_IEMAC_STATS_DBCOUNT_OFF \
-	offsetof(struct IpaHwIemacStatsData_t, dbCount)
-/* Per-channel stride in the SRAM stats block */
-#define IPA_IEMAC_STATS_CH_STRIDE	sizeof(struct IpaHwIemacStatsData_t)
-
-/**
  * struct uc_channel_setup_cmd_hw  - Structure holding the
  * parameters for IPA_CPU_2_HW_CMD_OFFLOAD_CHANNEL_SET_UP
  *
@@ -750,7 +687,6 @@ union uc_channel_setup_cmd_hw {
 	struct uc_channel_setup_cmd_hw_aqc aqc_params;
 	struct uc_channel_setup_cmd_hw_11ad w11ad_params;
 	struct uc_channel_setup_cmd_hw_rtk rtk_params;
-	struct uc_channel_setup_cmd_hw_iemac iemac_params;
 } __packed;
 
 struct IpaHwOffloadSetUpCmdData_t {
@@ -816,7 +752,6 @@ union uc_channel_teardown_cmd_hw {
 	struct uc_channel_teardown_cmd_hw_aqc aqc_params;
 	struct uc_channel_teardown_cmd_hw_rtk rtk_params;
 	struct uc_channel_teardown_cmd_hw_11ad w11ad_params;
-	struct uc_channel_teardown_cmd_hw_iemac iemac_params;
 } __packed;
 
 struct IpaHwOffloadCommonChCmdData_t {
@@ -828,10 +763,7 @@ enum EVENT_2_CPU_OPCODE {
 	BW_NOTIFY = 0x0,
 	QUOTA_NOTIFY = 0x1,
 	IPA_HOLB_BAD_PERIPHERAL_EVENT = 0x2,
-	IPA_HOLB_PERIPHERAL_RECOVERED_EVENT = 0x3,
-	IPSEC_THRESH_NOTIFY = 0x4,
-	IPSEC_NEXT_IV_READY_NOTIFY = 0x5,
-	EVENT_2_CPU_OPCODE_MAX,
+	IPA_HOLB_PERIPHERAL_RECOVERED_EVENT = 0x3
 };
 
 struct EventStructureBwMonitoring_t {
@@ -862,28 +794,10 @@ struct EventStructureHolbMonitoring_t {
 	uint32_t qTimerMSB;
 } __packed;
 
-/**
- * struct EventStructureIpsecThreshold_t  - Structure holding the
- * parameters for IPSEC_THRESH_NOTIFY
- * @sa_idx: SA index
- * @sa_action: SA action (1 - encap, 2 - decap)
- * @type: Threshold type (0 - soft, 1 - hard)
- */
-struct EventStructureIpsecThreshold_t {
-	uint32_t sa_idx		:8;
-	uint32_t sa_action	:2;
-	uint32_t type		:1;
-	uint32_t reserved1	:21;
-
-	uint32_t reserved2;
-	uint32_t reserved3;
-} __packed;
-
 union EventParamFormat_t {
 	struct EventStructureBwMonitoring_t bw_param;
 	struct EventStructureQuotaMonitoring_t quota_param;
 	struct EventStructureHolbMonitoring_t holb_notify_param;
-	struct EventStructureIpsecThreshold_t ipsec_threshold_param;
 } __packed;
 
 /* EVT RING STRUCTURE
@@ -941,34 +855,5 @@ struct IpaHwPeripheralDeinitCmdData_t {
 	union IpaHwPeripheralDeinitCmd PeripheralDeinit_params;
 
 } __packed;
-
-/**
- * struct IpaMhiCh_t - Structure holding the parameters for
- * IPA_CPU_2_HW_CMD_MHI_CESTA_CHANNEL_LIST.
- * @params
- * chDir - indicates whether the ch is INBOUND or OUTBOUND.
- * pipeNum - end point num that uC needs to suspend/resume.
- * chNo - channel num that uC needs to suspend/resume.
- * monitored - indicates whether the channel is enabled or not.
- */
-
-struct IpaMhiChInfo_t
-{
-	u32 chDir: 5;
-	u32 reserved0: 3;
-	u32 pipeNum: 8;
-	u32 chNo: 8;
-	u32 monitored: 1;
-	u32 reserved1: 7;
-}__packed;
-
-enum mhi_chan_type {
-	MHI_CHTYPE_INVALID =  0,
-	MHI_CHTYPE_OUTBOUND =  1, /* host to device */
-	MHI_CHTYPE_INBOUND =  2, /* device to host */
-	MHI_CHTYPE_INBOUND_COALESCED =  3, /* coalesced device to host */
-	MHI_CHTYPE_OUTBOUND_PRIME =  4, /* host to device */
-	MHI_CHTYPE_INBOUND_PRIME =  5, /* device to host */
-};
 
 #endif /* _IPA_UC_OFFLOAD_I_H_ */

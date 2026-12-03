@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2014-2019, The Linux Foundation. All rights reserved.
- *
- * Copyright (c) 2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/interrupt.h>
@@ -69,10 +67,10 @@ static int ipa3_irq_mapping[IPA_IRQ_MAX] = {
 	[IPA_DRBIP_PKT_EXCEED_MAX_SIZE_IRQ]	= 27,
 	[IPA_DRBIP_DATA_SCTR_CFG_ERROR_IRQ]	= 28,
 	[IPA_DRBIP_IMM_CMD_NO_FLSH_HZRD_IRQ]	= 29,
-	[IPA_ERROR_FATAL_IRQ]			= 31,
 };
 
-static irqreturn_t ipa_irq_thread_handler(int , void*);
+static void ipa3_interrupt_defer(struct work_struct *work);
+static DECLARE_WORK(ipa3_interrupt_defer_work, ipa3_interrupt_defer);
 
 static void ipa3_deferred_interrupt_work(struct work_struct *work)
 {
@@ -385,18 +383,17 @@ static void ipa3_process_interrupts(bool isr_context)
 	IPADBG_LOW("Exit\n");
 }
 
-static irqreturn_t ipa_irq_thread_handler(int irq, void* devid)
+static void ipa3_interrupt_defer(struct work_struct *work)
 {
 	struct ipa_active_client_logging_info log_info;
 
-	IPADBG("processing interrupts in threaded IRQ context\n");
+	IPADBG("processing interrupts in wq\n");
 	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-	ipa3_process_interrupts(true);
+	ipa3_process_interrupts(false);
 	IPA_ACTIVE_CLIENTS_PREP_SIMPLE(log_info);
 	/* Delay the devote process to have time to get gsi ieob irq */
 	ipa3_dec_client_disable_clks_delay_wq(&log_info, IPA_AGG_BUSY_TIMEOUT);
 	IPADBG("Done\n");
-	return IRQ_HANDLED;
 }
 
 static irqreturn_t ipa3_isr(int irq, void *ctxt)
@@ -407,8 +404,9 @@ static irqreturn_t ipa3_isr(int irq, void *ctxt)
 	IPADBG_LOW("Enter\n");
 	/* defer interrupt handling in case IPA is not clocked on */
 	if (ipa3_inc_client_enable_clks_no_block(&log_info)) {
-		IPADBG("defer interrupt processing in thread context with interrupt disabled\n");
-		return IRQ_WAKE_THREAD;
+		IPADBG("defer interrupt processing\n");
+		queue_work(ipa3_ctx->power_mgmt_wq, &ipa3_interrupt_defer_work);
+		return IRQ_HANDLED;
 	}
 
 	ipa3_process_interrupts(true);
@@ -475,23 +473,6 @@ int ipa_add_interrupt_handler(enum ipa_irq_type interrupt,
 		ipahal_write_reg_n(IPA_IRQ_EN_EE_n, ipa_ee, val);
 	IPADBG("wrote IPA_IRQ_EN_EE_n register. reg = %d\n", val);
 
-	/* register IPA_IRQ_EN_EE_ERROR_FATAL_n for IPA_ERROR_FATAL_IRQ interrupt*/
-	if (interrupt == IPA_ERROR_FATAL_IRQ) {
-		val = ipahal_read_reg_n(IPA_IRQ_EN_EE_ERROR_FATAL_n, ipa_ee);
-		IPADBG("read IPA_IRQ_EN_EE_ERROR_FATAL_n register. reg = %d\n", val);
-		/* Bit 0 corresponds to BAD_SNOC_ACCESS_IRQ_EN; set it to allow
-		 * the hardware to assert the fatal-error interrupt on bad SNOC
-		 * accesses detected by IPA.
-		 */
-		bmsk = 0x1; /* BAD_SNOC_ACCESS_IRQ_EN */
-		val |= bmsk;
-		if (ipa3_ctx->apply_rg10_wa)
-			ipa3_uc_rg10_write_reg(IPA_IRQ_EN_EE_ERROR_FATAL_n, ipa_ee, val);
-		else
-			ipahal_write_reg_n(IPA_IRQ_EN_EE_ERROR_FATAL_n, ipa_ee, val);
-		IPADBG("wrote IPA_IRQ_EN_EE_ERROR_FATAL_n register. reg = %d\n", val);
-	}
-
 	/* register SUSPEND_IRQ_EN_EE_n_ADDR for L2 interrupt*/
 	if ((interrupt == IPA_TX_SUSPEND_IRQ) &&
 		(ipa3_ctx->ipa_hw_type >= IPA_HW_v3_1)) {
@@ -500,13 +481,9 @@ int ipa_add_interrupt_handler(enum ipa_irq_type interrupt,
 				client_idx < IPA_CLIENT_MAX;
 				client_idx++) {
 				ep_idx = ipa_get_ep_mapping(client_idx);
-			/* In case of CESTA enable mode, don't register TX_SUSPEND_IRQ,
-			* for MHI clients as it is taken care by IPA uC. */
 				if ((ep_idx != IPA_EP_NOT_ALLOCATED) &&
 					!(IPA_CLIENT_IS_Q6_CONS(client_idx) ||
-					IPA_CLIENT_IS_Q6_PROD(client_idx)) &&
-					!(ipa3_ctx->cesta_enable &&
-					IPA_CLIENT_IS_MHI(client_idx))) {
+					IPA_CLIENT_IS_Q6_PROD(client_idx))) {
 				pipe_bmsk[ipahal_get_ep_reg_idx(ep_idx)] |=
 					ipahal_get_ep_bit(ep_idx);
 				}
@@ -608,15 +585,21 @@ int ipa3_remove_interrupt_handler(enum ipa_irq_type interrupt)
 }
 
 /**
- * ipa3_interrupts_pre_init() - Initialize the IPA interrupts framework
+ * ipa3_interrupts_init() - Initialize the IPA interrupts framework
+ * @ipa_irq:	The interrupt number to allocate
  * @ee:		Execution environment
+ * @ipa_dev:	The basic device structure representing the IPA driver
  *
  * - Initialize the ipa_interrupt_to_cb array
  * - Clear interrupts status
+ * - Register the ipa interrupt handler - ipa3_isr
+ * - Enable apps processor wakeup by IPA interrupts
  */
-int ipa3_interrupts_pre_init(u32 ee)
+int ipa3_interrupts_init(u32 ipa_irq, u32 ee, struct device *ipa_dev)
 {
 	int idx;
+	int res = 0;
+
 	ipa_ee = ee;
 	for (idx = 0; idx < IPA_IRQ_NUM_MAX; idx++) {
 		ipa_interrupt_to_cb[idx].deferred_flag = false;
@@ -624,21 +607,6 @@ int ipa3_interrupts_pre_init(u32 ee)
 		ipa_interrupt_to_cb[idx].private_data = NULL;
 		ipa_interrupt_to_cb[idx].interrupt = -1;
 	}
-
-	spin_lock_init(&suspend_wa_lock);
-	return 0;
-}
-/**
- * ipa3_interrupts_init() - Initialize the IPA interrupts framework
- * @ipa_irq:	The interrupt number to allocate
- * @ipa_dev:	The basic device structure representing the IPA driver
- *
- * - Register the ipa interrupt handler - ipa3_isr
- * - Enable apps processor wakeup by IPA interrupts
- */
-int ipa3_interrupts_init(u32 ipa_irq, struct device *ipa_dev)
-{
-	int res = 0;
 
 	ipa_interrupt_wq = create_singlethread_workqueue(
 			INTERRUPT_WORKQUEUE_NAME);
@@ -659,13 +627,8 @@ int ipa3_interrupts_init(u32 ipa_irq, struct device *ipa_dev)
 	 *  emulator interrupts are handled...
 	 */
 	if (ipa3_ctx->ipa3_hw_mode != IPA_HW_MODE_EMULATION) {
-		/* If clocks are not enabled threaded irq handler make sure
-		 * interrupt will be masked till the time clock enable is in
-		 * process and once clock enable is done IRQ handler will
-		 * run in WQ context
-		 */
-		res = request_threaded_irq(ipa_irq, (irq_handler_t) ipa3_isr,
-					(irq_handler_t)ipa_irq_thread_handler, IRQF_TRIGGER_NONE|IRQF_ONESHOT, "ipa", ipa_dev);
+		res = request_irq(ipa_irq, (irq_handler_t) ipa3_isr,
+					IRQF_TRIGGER_RISING, "ipa", ipa_dev);
 		if (res) {
 			IPAERR(
 			    "fail to register IPA IRQ handler irq=%d\n",
@@ -683,6 +646,7 @@ int ipa3_interrupts_init(u32 ipa_irq, struct device *ipa_dev)
 		else
 			IPADBG("IPA IRQ wakeup enabled irq=%d\n", ipa_irq);
 	}
+	spin_lock_init(&suspend_wa_lock);
 	return 0;
 }
 

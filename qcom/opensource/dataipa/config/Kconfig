@@ -27,10 +27,10 @@ config IPA3_REGDUMP
         help
           Long description of export IPA3_REGDUMP
 
-config IPA3_REGDUMP_IPA_6_0
-        bool "Short description of export IPA3_REGDUMP_IPA_6_0"
+config IPA3_REGDUMP_IPA_5_5
+        bool "Short description of export IPA3_REGDUMP_IPA_5_5"
         help
-          Long description of export IPA3_REGDUMP_IPA_6_0
+          Long description of export IPA3_REGDUMP_IPA_5_5
 
 config IPA_KERNEL_TESTS_MODULE
         tristate "Short description of export IPA_KERNEL_TESTS_MODULE"
@@ -47,18 +47,8 @@ config IPA_TSP
         help
           Long description of export IPA_TSP
 
-config IPA_IPSEC
-        bool "Short description of export IPA_IPSEC"
-        help
-          Long description of export IPA_IPSEC
-
-config IPA_IPSEC_NEXTIV_WA
-        bool "Short description of export IPA_IPSEC_NEXTIV_WA"
-        help
-          Long description of export IPA_IPSEC_NEXTIV_WA
-
 config ECM_IPA
-        tristate "Short description of export CONFIG_ECM_IPA"
+        bool "Short description of export CONFIG_ECM_IPA"
         help
           Long description of export CONFIG_ECM_IPA
 
@@ -81,8 +71,3 @@ config IPA3
         tristate "Short description of export IPA3"
         help
           Long description of export IPA3
-
-config ECM_CONVERGENCE
-        bool "Short description of export ECM_CONVERGENCE"
-        help
-          Long description of export ECM_CONVERGENCE

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2019, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include "ipa_reg_dump.h"
 #include "ipa_access_control.h"
@@ -1934,7 +1933,7 @@ int ipa_reg_save_init(u32 value)
 	/*Adding ipa_reg_save pointer to minidump list*/
 	mini_dump = (struct ipa_minidump_data *)kzalloc(sizeof(struct ipa_minidump_data), GFP_KERNEL);
 	if (mini_dump != NULL) {
-		strscpy(mini_dump->data.owner, "ipa_reg_save", sizeof(mini_dump->data.owner));
+		strlcpy(mini_dump->data.owner, "ipa_reg_save", sizeof(mini_dump->data.owner));
 		mini_dump->data.vaddr = (unsigned long)&ipa_reg_save;
 		mini_dump->data.size = sizeof(ipa_reg_save);
 		list_add(&mini_dump->entry, &ipa3_ctx->minidump_list_head);

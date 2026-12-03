@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/msm_ipa.h>
@@ -18,8 +17,6 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_QDSS_ERR(fmt, args...) \
@@ -30,8 +27,6 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 static void ipa3_qdss_gsi_chan_err_cb(struct gsi_chan_err_notify *notify)
@@ -87,7 +82,7 @@ int ipa_qdss_conn_pipes(struct ipa_qdss_conn_in_params *in,
 
 	ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_QDSS_PROD);
 	if ((ipa_ep_idx_rx == -1) ||
-		(ipa_ep_idx_rx >= IPA_MAX_NUM_PIPES)) {
+		(ipa_ep_idx_rx >= IPA3_MAX_NUM_PIPES)) {
 		IPA_QDSS_ERR("out of range ipa_ep_idx_rx = %d\n",
 			ipa_ep_idx_rx);
 		return -IPA_QDSS_PIPE_CONN_FAILURE;
@@ -114,7 +109,7 @@ int ipa_qdss_conn_pipes(struct ipa_qdss_conn_in_params *in,
 	/* setup channel ring */
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
 	gsi_channel_props.prot = GSI_CHAN_PROT_QDSS;
-	gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
+	gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 
 	gsi_ep_info = ipa_get_gsi_ep_info(ep_rx->client);
 	if (!gsi_ep_info) {
@@ -221,7 +216,7 @@ int ipa_qdss_disconn_pipes(void)
 		return -IPA_QDSS_PIPE_DISCONN_FAILURE;
 	}
 
-	if (ipa_ep_idx_rx >= IPA_MAX_NUM_PIPES) {
+	if (ipa_ep_idx_rx >= IPA3_MAX_NUM_PIPES) {
 		IPA_QDSS_ERR("ep out of range.\n");
 		return -IPA_QDSS_PIPE_DISCONN_FAILURE;
 	}
@@ -265,20 +260,3 @@ fail:
 	return -IPA_QDSS_PIPE_DISCONN_FAILURE;
 }
 EXPORT_SYMBOL(ipa_qdss_disconn_pipes);
-
-static struct ipa_qdss_ops qdss_ops = {
-	ipa_qdss_conn_pipes,
-	ipa_qdss_disconn_pipes,
-};
-
-int ipa3_qdss_init(void)
-{
-	int res;
-	res = ipa_register_ipa_ready_cb(ipa_qdss_ready_callback, (void *)&qdss_ops);
-	if (res < 0) {
-		IPA_QDSS_ERR("failed to register QDSS ops CB\n");
-		return res;
-	}
-	IPA_QDSS_DBG("ipa_qdss_ready_callback registered\n");
-	return 0;
-}

@@ -2,13 +2,10 @@
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
  *
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_i.h"
-#if defined(CONFIG_IPA_IPSEC)
-#include "ipa_ipsec.h"
-#endif
 #include <linux/delay.h>
 
 #define IPA_HW_INTERFACE_VERSION     0x2000
@@ -18,20 +15,6 @@
 
 #define IPA_UC_DBG_STATS_GET_PROT_ID(x) (0xff & ((x) >> 24))
 #define IPA_UC_DBG_STATS_GET_OFFSET(x) (0x00ffffff & (x))
-/*
- * Largest per-channel stats struct across all offload protocols.
- * Covers: WDI (IpaHwStatsWDIRxInfoData_t), RTK (ipa_uc_dbg_rtk_ring_stats),
- *         NTN3 (NTN3RxInfoData_t), IEMAC (IpaHwIemacStatsData_t).
- * When adding a new per-channel stats struct, extend this max() chain.
- */
-#define IPA_UC_DBG_STATS_MAX_PER_CH_SIZE \
-	max(sizeof(struct IpaHwStatsWDIRxInfoData_t), \
-	    max(sizeof(struct ipa_uc_dbg_rtk_ring_stats), \
-	        max(sizeof(struct NTN3RxInfoData_t), \
-	            sizeof(struct IpaHwIemacStatsData_t))))
-/* Upper bound: max channels per protocol × largest per-channel stats struct */
-#define IPA_UC_DBG_STATS_MAX_SIZE \
-	(IPA_MAX_CH_STATS_SUPPORTED * IPA_UC_DBG_STATS_MAX_PER_CH_SIZE)
 #define IPA_UC_EVENT_RING_SIZE 10
 /**
  * Mailbox register to Interrupt HWP for CPU cmd
@@ -47,9 +30,7 @@
 #define IPA_UC_ERING_n_w 0
 #define IPA_UC_MON_INTERVAL 5
 #define IPA_UC_HOLB_WORKQUEUE_NAME "ipa_uc_holb_wq"
-#if defined(CONFIG_IPA_IPSEC)
-DECLARE_WORK(ipa3_ipsec_enabled_work, ipa_ipsec_ep_init_cons);
-#endif
+
 /**
  * enum ipa3_cpu_2_hw_commands - Values that represent the commands from the CPU
  * IPA_CPU_2_HW_CMD_NO_OP : No operation is required.
@@ -77,68 +58,50 @@ DECLARE_WORK(ipa3_ipsec_enabled_work, ipa_ipsec_ep_init_cons);
  *                                 monitor.
  * IPA_CPU_2_HW_CMD_DISABLE_HOLB_MONITOR: Command to disable HOLB monitoring.
  * IPA_CPU_2_HW_CMD_ADD_EOGRE_MAPPING: Command to create/update GRE mapping
- * IPA_CPU_2_HW_CMD_MHI_CESTA_CHANNEL_LIST: Command to update channel info to uC to
- *			offload suspend/resume functionality in cesta mode.
- * IPA_CPU_2_HW_CMD_ADD_DSCP_PCP_MAPPING: Command to Add DSCP PCP mapping for
- *                                  easymesh service prioritization.
- * IPA_CPU_2_HW_CMD_DEL_DSCP_PCP_MAPPING: Command to Delete DSCP PCP mapping for
- *                                  easymesh service prioritization.
- * IPA_CPU_2_HW_CMD_TSN_ENABLE: command to notify uc of enablement of tsn mode
- * IPA_CPU_2_HW_CMD_ADD_PDN_DSCP_MAPPING: Command to Add PDN DSCP mapping for
- *                                  DL traffic prioritization.
- * IPA_CPU_2_HW_CMD_DEL_PDN_DSCP_MAPPING: Command to Delete PDN DSCP mapping for
- *                                  DL traffic prioritization.
  */
 enum ipa3_cpu_2_hw_commands {
-	IPA_CPU_2_HW_CMD_NO_OP = FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 0),
-	IPA_CPU_2_HW_CMD_UPDATE_FLAGS =
+	IPA_CPU_2_HW_CMD_NO_OP                     =
+		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 0),
+	IPA_CPU_2_HW_CMD_UPDATE_FLAGS              =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 1),
-	IPA_CPU_2_HW_CMD_DEBUG_RUN_TEST =
+	IPA_CPU_2_HW_CMD_DEBUG_RUN_TEST            =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 2),
-	IPA_CPU_2_HW_CMD_DEBUG_GET_INFO =
+	IPA_CPU_2_HW_CMD_DEBUG_GET_INFO            =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 3),
-	IPA_CPU_2_HW_CMD_ERR_FATAL = FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 4),
-	IPA_CPU_2_HW_CMD_CLK_GATE = FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 5),
-	IPA_CPU_2_HW_CMD_CLK_UNGATE =
+	IPA_CPU_2_HW_CMD_ERR_FATAL                 =
+		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 4),
+	IPA_CPU_2_HW_CMD_CLK_GATE                  =
+		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 5),
+	IPA_CPU_2_HW_CMD_CLK_UNGATE                =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 6),
-	IPA_CPU_2_HW_CMD_MEMCPY = FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 7),
-	IPA_CPU_2_HW_CMD_RESET_PIPE =
+	IPA_CPU_2_HW_CMD_MEMCPY                    =
+		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 7),
+	IPA_CPU_2_HW_CMD_RESET_PIPE                =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 8),
-	IPA_CPU_2_HW_CMD_REG_WRITE = FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 9),
-	IPA_CPU_2_HW_CMD_GSI_CH_EMPTY =
+	IPA_CPU_2_HW_CMD_REG_WRITE                 =
+		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 9),
+	IPA_CPU_2_HW_CMD_GSI_CH_EMPTY              =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 10),
-	IPA_CPU_2_HW_CMD_REMOTE_IPA_INFO =
+	IPA_CPU_2_HW_CMD_REMOTE_IPA_INFO           =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 11),
-	IPA_CPU_2_HW_CMD_SETUP_EVENT_RING =
+	IPA_CPU_2_HW_CMD_SETUP_EVENT_RING          =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 12),
-	IPA_CPU_2_HW_CMD_ENABLE_FLOW_CTL_MONITOR =
+	IPA_CPU_2_HW_CMD_ENABLE_FLOW_CTL_MONITOR   =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 13),
-	IPA_CPU_2_HW_CMD_UPDATE_FLOW_CTL_MONITOR =
+	IPA_CPU_2_HW_CMD_UPDATE_FLOW_CTL_MONITOR   =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 14),
-	IPA_CPU_2_HW_CMD_DISABLE_FLOW_CTL_MONITOR =
+	IPA_CPU_2_HW_CMD_DISABLE_FLOW_CTL_MONITOR  =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 15),
-	IPA_CPU_2_HW_CMD_ENABLE_HOLB_MONITOR =
+	IPA_CPU_2_HW_CMD_ENABLE_HOLB_MONITOR       =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 17),
-	IPA_CPU_2_HW_CMD_ADD_HOLB_MONITOR =
+	IPA_CPU_2_HW_CMD_ADD_HOLB_MONITOR          =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 18),
-	IPA_CPU_2_HW_CMD_DEL_HOLB_MONITOR =
+	IPA_CPU_2_HW_CMD_DEL_HOLB_MONITOR          =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 19),
-	IPA_CPU_2_HW_CMD_DISABLE_HOLB_MONITOR =
+	IPA_CPU_2_HW_CMD_DISABLE_HOLB_MONITOR       =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 20),
-	IPA_CPU_2_HW_CMD_ADD_EOGRE_MAPPING =
+	IPA_CPU_2_HW_CMD_ADD_EOGRE_MAPPING             =
 		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 21),
-	IPA_CPU_2_HW_CMD_ADD_DSCP_PCP_MAPPING =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 22),
-	IPA_CPU_2_HW_CMD_DEL_DSCP_PCP_MAPPING =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 23),
-	IPA_CPU_2_HW_CMD_MHI_CESTA_CHANNEL_LIST =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 24),
-	IPA_CPU_2_HW_CMD_TSN_ENABLE =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 25),
-	IPA_CPU_2_HW_CMD_ADD_PDN_DSCP_MAPPING =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 26),
-	IPA_CPU_2_HW_CMD_DEL_PDN_DSCP_MAPPING =
-		FEATURE_ENUM_VAL(IPA_HW_FEATURE_COMMON, 27),
 };
 
 /**
@@ -262,28 +225,6 @@ union IpaSetupEventRingCmdData_t {
 struct IpaHwDbAddrInfo_t {
 	u32 remoteIPAAddr;
 	uint32_t mboxN;
-} __packed;
-
-
-/**
- * Structure holding the parameters for IPA_CPU_2_HW_CMD_ADD_DSCP_PCP_MAPPING
- * and IPA_CPU_2_HW_CMD_DEL_DSCP_PCP_MAPPING command.
- * @dscp_pcp_map: DSCP <6 bits> and PCP <3 bits>.
- *                Only 3 bits are valid(0-7) for PCP.
- *                DSCP is used as index (0-63).
- */
-struct IpaDscpPcpMap_t {
-	uint8_t dscp_pcp_map[IPA_UC_MAX_DSCP_VAL];
-} __packed;
-
-/**
- * Structure holding the parameters for IPA_CPU_2_HW_CMD_ADD_PDN_DSCP_MAPPING
- * and IPA_CPU_2_HW_CMD_DEL_PDN_DSCP_MAPPING command.
- * @dscp_pcp_map: DSCP <6 bits>.
- *                PDN(mux_id) is used as index (0-15).
- */
-struct IpaPdnDscpMap_t {
-	uint8_t pdn_dscp_map[IPA_UC_MAX_PDN_DSCP_VAL];
 } __packed;
 
 /**
@@ -429,29 +370,8 @@ const char *ipa_hw_error_str(enum ipa3_hw_errors err_type)
 	case IPA_HW_GSI_CH_NOT_EMPTY_FAILURE:
 		str = "IPA_HW_GSI_CH_NOT_EMPTY_FAILURE";
 		break;
-	case IPA_HW_CONS_STOP_FAILURE:
-		str = "IPA_HW_CONS_STOP_FAILURE";
-		break;
-	case IPA_HW_PROD_STOP_FAILURE:
-		str = "IPA_HW_PROD_STOP_FAILURE";
-		break;
-	case IPA_HW_INVALID_QUEUE_OVERFLOW:
-		str = "IPA_HW_INVALID_QUEUE_OVERFLOW";
-		break;
-	case IPA_HW_DMA_COMP_ERROR:
-		str = "IPA_HW_DMA_COMP_ERROR";
-		break;
-	case IPA_HW_DMA_SYNC_PENDING_ERROR:
-		str = "IPA_HW_DMA_SYNC_PENDING_ERROR";
-		break;
-	case IPA_HW_DMA_INVALID_PARAMS:
-		str = "IPA_HW_DMA_INVALID_PARAMS";
-		break;
-	case IPA_HW_POLLING_PERIOD_NOT_SET:
-		str = "IPA_HW_POLLING_PERIOD_NOT_SET";
-		break;
 	default:
-		str = "INVALID ipa_hw_error type";
+		str = "INVALID ipa_hw_errors type";
 	}
 
 	return str;
@@ -495,16 +415,9 @@ static void ipa3_uc_save_dbg_stats(u32 size)
 		ipa3_ctx->uc_ctx.uc_sram_mmio->responseParams_1);
 	addr_offset = IPA_UC_DBG_STATS_GET_OFFSET(
 		ipa3_ctx->uc_ctx.uc_sram_mmio->responseParams_1);
-	if (!size) {
-		IPAERR("firmware returned zero stats size for prot %u\n", prot_id);
-		return;
-	}
-	if (size > IPA_UC_DBG_STATS_MAX_SIZE) {
-		IPAERR("firmware stats size %u exceeds max %zu for prot %u\n",
-		       size, IPA_UC_DBG_STATS_MAX_SIZE, prot_id);
-		return;
-	}
-	mmio = ioremap(ipa3_ctx->ipa_wrapper_base + addr_offset, size);
+	mmio = ioremap(ipa3_ctx->ipa_wrapper_base +
+		addr_offset, sizeof(struct IpaHwRingStats_t) *
+		MAX_CH_STATS_SUPPORTED);
 	if (mmio == NULL) {
 		IPAERR("unexpected NULL mmio\n");
 		return;
@@ -522,7 +435,6 @@ static void ipa3_uc_save_dbg_stats(u32 size)
 			goto unmap;
 		break;
 	case IPA_HW_PROTOCOL_RTK:
-	case IPA_HW_PROTOCOL_RTK3:
 		if (!ipa3_ctx->rtk_ctx.dbg_stats.uc_dbg_stats_mmio) {
 			ipa3_ctx->rtk_ctx.dbg_stats.uc_dbg_stats_size =
 				size;
@@ -584,17 +496,6 @@ static void ipa3_uc_save_dbg_stats(u32 size)
 			ipa3_ctx->usb_ctx.dbg_stats.uc_dbg_stats_ofst =
 				addr_offset;
 			ipa3_ctx->usb_ctx.dbg_stats.uc_dbg_stats_mmio =
-				mmio;
-		} else
-			goto unmap;
-		break;
-	case IPA_HW_PROTOCOL_IEMAC:
-		if (!ipa3_ctx->iemac_dbg_stats.uc_dbg_stats_mmio) {
-			ipa3_ctx->iemac_dbg_stats.uc_dbg_stats_size =
-				size;
-			ipa3_ctx->iemac_dbg_stats.uc_dbg_stats_ofst =
-				addr_offset;
-			ipa3_ctx->iemac_dbg_stats.uc_dbg_stats_mmio =
 				mmio;
 		} else
 			goto unmap;
@@ -663,9 +564,6 @@ static void ipa3_event_ring_hdlr(void)
 	struct ipa_inform_wlan_bw bw_info;
 	struct eventElement_t *e_b = NULL, *e_q = NULL, *e_h = NULL;
 	int mul = 0;
-#if defined(CONFIG_IPA_IPSEC)
-	struct eventElement_t *e_t = NULL;
-#endif
 
 	ering_rp = ipahal_read_reg_mn(IPA_UC_MAILBOX_m_n,
 		IPA_UC_ERING_m, IPA_UC_ERING_n_r);
@@ -676,8 +574,7 @@ static void ipa3_event_ring_hdlr(void)
 		rp_va = ipa3_ctx->uc_ctx.event_ring.base +
 			ipa3_ctx->uc_ctx.ering_rp_local;
 
-		switch (((struct eventElement_t *) rp_va)->Opcode) {
-		case BW_NOTIFY:
+		if (((struct eventElement_t *) rp_va)->Opcode == BW_NOTIFY) {
 			e_b = ((struct eventElement_t *) rp_va);
 			IPADBG("prot(%d), index (%d) throughput (%llu)\n",
 			e_b->Protocol,
@@ -693,8 +590,8 @@ static void ipa3_event_ring_hdlr(void)
 			if (ipa3_inform_wlan_bw(&bw_info))
 				IPAERR_RL("failed on index %d to wlan\n",
 				bw_info.index);
-			break;
-		case QUOTA_NOTIFY:
+		} else if (((struct eventElement_t *) rp_va)->Opcode
+			== QUOTA_NOTIFY) {
 			e_q = ((struct eventElement_t *) rp_va);
 			IPADBG("got quota-notify %d reach(%d) usage (%llu)\n",
 			e_q->Protocol,
@@ -704,58 +601,30 @@ static void ipa3_event_ring_hdlr(void)
 				e_q->Value.quota_param.usage))
 				IPAERR_RL("failed on quota_reach for %d\n",
 						e_q->Protocol);
-			break;
-		case IPA_HOLB_BAD_PERIPHERAL_EVENT:
+		} else if (((struct eventElement_t *) rp_va)->Opcode
+				== IPA_HOLB_BAD_PERIPHERAL_EVENT) {
 			e_h = ((struct eventElement_t *) rp_va);
-			if (ipa3_ctx->is_rc_log_enabled)
-				IPAERR("Bad Periph for Chan %d QTimer %u %u\n",
-					e_h->Value.holb_notify_param.ipaProdGsiChid,
-					e_h->Value.holb_notify_param.qTimerMSB,
-					e_h->Value.holb_notify_param.qTimerLSB);
+			IPAERR("Bad Periph for Chan %d QTimer %u %u\n",
+				e_h->Value.holb_notify_param.ipaProdGsiChid,
+				e_h->Value.holb_notify_param.qTimerMSB,
+				e_h->Value.holb_notify_param.qTimerLSB);
 			ipa3_uc_holb_event_log(
 				e_h->Value.holb_notify_param.ipaProdGsiChid,
 				true,
 				e_h->Value.holb_notify_param.qTimerLSB,
 				e_h->Value.holb_notify_param.qTimerMSB);
-			break;
-		case IPA_HOLB_PERIPHERAL_RECOVERED_EVENT:
+		} else if (((struct eventElement_t *) rp_va)->Opcode
+				== IPA_HOLB_PERIPHERAL_RECOVERED_EVENT) {
 			e_h = ((struct eventElement_t *) rp_va);
-			if (ipa3_ctx->is_rc_log_enabled)
-				IPAERR("Recovered Periph Chan %d QTimer %u %u\n",
-					e_h->Value.holb_notify_param.ipaProdGsiChid,
-					e_h->Value.holb_notify_param.qTimerMSB,
-					e_h->Value.holb_notify_param.qTimerLSB);
+			IPAERR("Recovered Periph Chan %d QTimer %u %u\n",
+				e_h->Value.holb_notify_param.ipaProdGsiChid,
+				e_h->Value.holb_notify_param.qTimerMSB,
+				e_h->Value.holb_notify_param.qTimerLSB);
 			ipa3_uc_holb_event_log(
 				e_h->Value.holb_notify_param.ipaProdGsiChid,
 				false,
 				e_h->Value.holb_notify_param.qTimerLSB,
 				e_h->Value.holb_notify_param.qTimerMSB);
-			break;
-#if defined(CONFIG_IPA_IPSEC)
-		case IPSEC_THRESH_NOTIFY:
-			if (ipa_ipsec_enabled()) {
-				e_t = ((struct eventElement_t *) rp_va);
-				IPADBG("Got IPsec threshold sa_idx (%d), sa_action (%d), type (%d)\n",
-					e_t->Value.ipsec_threshold_param.sa_idx,
-					e_t->Value.ipsec_threshold_param.sa_action,
-					e_t->Value.ipsec_threshold_param.type);
-				ipa_ipsec_handle_sa_thresh(
-					(u8)(e_t->Value.ipsec_threshold_param.sa_idx),
-					(enum ipa_ipsec_uc_sa_action)
-					(e_t->Value.ipsec_threshold_param.sa_action),
-					(enum ipa_ipsec_uc_thresh_type)
-					(e_t->Value.ipsec_threshold_param.type));
-			}
-			fallthrough;
-		case IPSEC_NEXT_IV_READY_NOTIFY:
-			if (ipa_ipsec_enabled())
-				ipa3_ctx->uc_ctx.ipsec_next_iv_wa_ready = true;
-			break;
-#endif
-		default:
-			IPAERR("Unidentified uC event %d\n",
-				((struct eventElement_t *) rp_va)->Opcode);
-			break;
 		}
 		ipa3_ctx->uc_ctx.ering_rp_local += offset;
 		ipa3_ctx->uc_ctx.ering_rp_local %=
@@ -902,7 +771,8 @@ static void ipa3_uc_event_handler(enum ipa_irq_type interrupt,
 		ipa3_ctx->uc_ctx.uc_error_timestamp =
 			ipahal_read_reg(IPA_TAG_TIMER);
 		/* Unexpected UC hardware state */
-		ipa_assert();
+		if (!ipa3_ctx->is_device_crashed)
+			ipa_assert();
 	} else if (ipa3_ctx->uc_ctx.uc_sram_mmio->eventOp ==
 		IPA_HW_2_CPU_EVENT_LOG_INFO) {
 		IPADBG("uC evt log info ofst=0x%x\n",
@@ -1013,12 +883,6 @@ static void ipa3_uc_response_hdlr(enum ipa_irq_type interrupt,
 
 		if (ipa3_ctx->uc_ctx.ipa_use_uc_holb_monitor)
 			queue_work(ipa_uc_holb_wq, &ipa3_holb_enabled_work);
-
-#if defined(CONFIG_IPA_IPSEC)
-		if (ipa_ipsec_initialized() && ipa_uc_ipsec_wq != NULL) {
-			queue_work(ipa_uc_ipsec_wq, &ipa3_ipsec_enabled_work);
-		}
-#endif
 
 		(void) blocking_notifier_call_chain(&uc_loaded_notifier, true,
 			ipa3_ctx);
@@ -1244,8 +1108,6 @@ int ipa3_uc_interface_init(void)
 	int result;
 	unsigned long phys_addr;
 
-	BUILD_BUG_ON(IPA_IEMAC_MAX_STATS_CHANNELS > IPA_MAX_CH_STATS_SUPPORTED);
-
 	if (ipa3_ctx->uc_ctx.uc_inited) {
 		IPADBG("uC interface already initialized\n");
 		return 0;
@@ -1305,27 +1167,13 @@ int ipa3_uc_interface_init(void)
 				goto irq_fail3;
 			}
 		}
-#if defined(CONFIG_IPA_IPSEC)
-		ipa_uc_ipsec_wq = alloc_workqueue(IPA_UC_IPSEC_WORKQUEUE_NAME,
-			WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_SYSFS, 1);
-
-		if (!ipa_uc_ipsec_wq) {
-			IPAERR("Failed to create ipa_uc_ipsec_wq\n");
-			result = -EFAULT;
-			goto wq_fail;
-		}
-#endif
 	}
 
 	ipa3_ctx->uc_ctx.uc_inited = true;
 
 	IPADBG("IPA uC interface is initialized\n");
 	return 0;
-#if defined(CONFIG_IPA_IPSEC)
-wq_fail:
-	destroy_workqueue(ipa_uc_holb_wq);
-	ipa_uc_holb_wq = NULL;
-#endif
+
 irq_fail3:
 	ipa3_remove_interrupt_handler(IPA_UC_IRQ_2);
 irq_fail2:
@@ -1793,7 +1641,6 @@ int ipa3_uc_debug_stats_dealloc(uint32_t prot_id)
 		ipa3_ctx->aqc_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
 		break;
 	case IPA_HW_PROTOCOL_RTK:
-	case IPA_HW_PROTOCOL_RTK3:
 		iounmap(ipa3_ctx->rtk_ctx.dbg_stats.uc_dbg_stats_mmio);
 		ipa3_ctx->rtk_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
 		break;
@@ -1808,10 +1655,6 @@ int ipa3_uc_debug_stats_dealloc(uint32_t prot_id)
 	case IPA_HW_PROTOCOL_WDI3:
 		iounmap(ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio);
 		ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
-		break;
-	case IPA_HW_PROTOCOL_IEMAC:
-		iounmap(ipa3_ctx->iemac_dbg_stats.uc_dbg_stats_mmio);
-		ipa3_ctx->iemac_dbg_stats.uc_dbg_stats_mmio = NULL;
 		break;
 	default:
 		IPAERR("unknown protocols %d\n", prot_id);
@@ -1893,6 +1736,11 @@ int ipa3_uc_quota_monitor(uint64_t quota)
 	struct ipa_mem_buffer cmd;
 	struct IpaQuotaMonitoring_t *quota_info;
 
+	if (!ipa3_ctx->fnr_info.valid) {
+		IPAERR("fnr_info not valid!\n");
+		return -EINVAL;
+	}
+
 	cmd.size = sizeof(*quota_info);
 	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
 		&cmd.phys_base, GFP_KERNEL);
@@ -1960,6 +1808,11 @@ int ipa_uc_bw_monitor(struct ipa_wdi_bw_info *info)
 
 	if (!info)
 		return -EINVAL;
+
+	if (!ipa3_ctx->fnr_info.valid) {
+		IPAERR("fnr_info not valid!\n");
+		return -EINVAL;
+	}
 
 	/* check max entry */
 	if (info->num > BW_MONITORING_MAX_THRESHOLD) {
@@ -2147,76 +2000,6 @@ int ipa3_uc_send_update_flow_control(uint32_t bitmask,
 }
 
 /**
- * This function updates the MHI channel info to uC mainly to offload
- * suspend/resume functionality in case of cesta enable mode.
- */
-
-int ipa3_uc_send_mhi_cesta_pipe_info(enum ipa_client_type clnt_type, bool connect)
-{
-	int result = 0;
-	struct ipa_mem_buffer cmd;
-	struct IpaMhiChInfo_t *cmd_data, *ch_data;
-
-	if(!ipa3_uc_loaded_check()) {
-		IPAERR("In CESTA enable mode, IPA uC is not loaded yet.\n");
-		result = -EFAULT;
-		return result;
-	}
-
-	cmd.size = sizeof(*cmd_data);
-	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
-			&cmd.phys_base, GFP_KERNEL);
-	if (cmd.base == NULL) {
-		IPAERR("failed to alloc DMA memory.\n");
-		return -ENOMEM;
-	}
-
-	cmd_data = (struct IpaMhiChInfo_t *)cmd.base;
-
-	/* get the address of cmd variable defined in uc_ctx & populate below info.*/
-	ch_data = &ipa3_ctx->uc_ctx.curr_cmd;
-
-	ch_data->pipeNum = ipa_get_ep_mapping(clnt_type);
-	ch_data->chNo = ipa3_ctx->ep[ch_data->pipeNum].gsi_chan_hdl;
-
-	if(connect) {
-		ch_data->monitored = 1;
-	}
-
-	else {
-		ch_data->monitored = 0;
-	}
-
-	if(IPA_CLIENT_IS_MHI_PROD(clnt_type))
-		ch_data->chDir = MHI_CHTYPE_OUTBOUND;
-	else if(IPA_CLIENT_IS_MHI_CONS(clnt_type))
-		ch_data->chDir = MHI_CHTYPE_INBOUND;
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-	else if(IPA_CLIENT_IS_MHI_COAL_CONS(clnt_type))
-		ch_data->chDir = MHI_CHTYPE_INBOUND_COALESCED;
-#endif
-	else
-		ch_data->chDir = MHI_CHTYPE_INVALID;
-
-
-	/* memcpy the above populated ch_data cmd to cmd_data for uC.*/
-	memcpy(cmd_data, ch_data, sizeof(struct IpaMhiChInfo_t));
-	result = ipa3_uc_send_cmd((u32)(cmd.phys_base),
-				IPA_CPU_2_HW_CMD_MHI_CESTA_CHANNEL_LIST,
-				0,
-				false, 10*HZ);
-	if (result) {
-		IPAERR("uc send mhi cesta pipe info cmd failed\n");
-		result = -EFAULT;
-	}
-
-	dma_free_coherent(ipa3_ctx->uc_pdev, cmd.size, cmd.base, cmd.phys_base);
-	return result;
-}
-
-EXPORT_SYMBOL(ipa3_uc_send_mhi_cesta_pipe_info);
-
-/**
  * ipa3_add_dscp_vlan_pcp_map() - Feed "vlan/pcp to dscp" map into the IPA uC
  * @map: The mapping data destined for the uC
  *
@@ -2269,148 +2052,6 @@ int ipa3_add_dscp_vlan_pcp_map(
 
 free_coherent:
 	dma_free_coherent(ipa3_ctx->uc_pdev, mem.size, mem.base, mem.phys_base);
-
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-
-	return res;
-}
-
-/**
- * ipa3_add_dscp_pcp_map() - Feed "DSCP <-> PCP" mapping into the IPA uC
- * @map: The mapping data destined for the uC
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa3_add_remove_dscp_pcp_map(
-	uint8_t *map, bool AddMapping )
-{
-	struct ipa_mem_buffer mem;
-	struct IpaDscpPcpMap_t *cmd;
-	int res;
-
-	if (!map) {
-		IPAERR("null argument (ie. map) passed\n");
-		return -EINVAL;
-	}
-
-	IPADBG("DSCP <-> PCP %s attempt\n", (AddMapping)?"Add":"Delete");
-
-	if (AddMapping) {
-		mem.size = sizeof(struct IpaDscpPcpMap_t);
-
-		mem.base = dma_alloc_coherent(
-		ipa3_ctx->uc_pdev, mem.size,
-		&mem.phys_base, GFP_KERNEL);
-
-		if (!mem.base) {
-			IPAERR("Fail to alloc DMA buff of size %d\n", mem.size);
-			return -ENOMEM;
-		}
-
-		cmd = (struct IpaDscpPcpMap_t *) mem.base;
-
-		memcpy(cmd, map, sizeof(struct IpaDscpPcpMap_t));
-
-		IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-		res = ipa3_uc_send_cmd(
-			(u32) mem.phys_base,
-			IPA_CPU_2_HW_CMD_ADD_DSCP_PCP_MAPPING,
-			0, true, 10 * HZ);
-
-		dma_free_coherent(ipa3_ctx->uc_pdev, mem.size, mem.base, mem.phys_base);
-	} else {
-		IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-		res = ipa3_uc_send_cmd(
-			0, IPA_CPU_2_HW_CMD_DEL_DSCP_PCP_MAPPING,
-			0, true, 10 * HZ);
-	}
-
-	if (res)
-		IPAERR("ipa3_uc_send_cmd failed %d\n", res);
-	else
-		IPADBG("DSCP <-> PCP %s Success\n", (AddMapping)?"Add":"Delete");
-
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-
-	return res;
-}
-
-/**
- * ipa3_notify_uc_tsn_enable() - Send tsn enable mode notification to IPA uC
- *
- * Returns: 0 on success, negative on failure
- */
-
-int ipa3_notify_uc_tsn_enable(void)
-{
-	int result = 0;
-	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-	result = ipa3_uc_send_cmd(0, IPA_CPU_2_HW_CMD_TSN_ENABLE, 0, false,
-				  10 * HZ);
-	if (result)
-		IPAERR("ipa3_uc_send_cmd failed %d\n", result);
-	else
-		IPADBG("UC TSN enable Success\n");
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-
-	return result;
-}
-EXPORT_SYMBOL(ipa3_notify_uc_tsn_enable);
-
-/**
- * ipa3_add_remove_pdn_dscp_map() - Feed "PDN <-> DSCP" mapping into the IPA uC
- * @map: The mapping data destined for the uC
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa3_add_remove_pdn_dscp_map(
-	uint8_t *map, bool AddMapping)
-{
-	struct ipa_mem_buffer mem;
-	struct IpaPdnDscpMap_t *cmd;
-	int res;
-
-	if (!map) {
-		IPAERR("null argument (ie. map) passed\n");
-		return -EINVAL;
-	}
-
-	IPADBG("PDN <-> DSCP %s attempt\n", (AddMapping)?"Add":"Delete");
-
-	if (AddMapping) {
-		mem.size = sizeof(struct IpaPdnDscpMap_t);
-
-		mem.base = dma_alloc_coherent(
-		ipa3_ctx->uc_pdev, mem.size,
-		&mem.phys_base, GFP_KERNEL);
-
-		if (!mem.base) {
-			IPAERR("Fail to alloc DMA buff of size %d\n", mem.size);
-			return -ENOMEM;
-		}
-
-		cmd = (struct IpaPdnDscpMap_t *) mem.base;
-
-		memcpy(cmd, map, sizeof(struct IpaPdnDscpMap_t));
-
-		IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-		res = ipa3_uc_send_cmd(
-			(u32) mem.phys_base,
-			IPA_CPU_2_HW_CMD_ADD_PDN_DSCP_MAPPING,
-			0, true, 10 * HZ);
-
-		dma_free_coherent(ipa3_ctx->uc_pdev, mem.size, mem.base, mem.phys_base);
-	} else {
-		IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-		res = ipa3_uc_send_cmd(
-			0, IPA_CPU_2_HW_CMD_DEL_PDN_DSCP_MAPPING,
-			0, true, 10 * HZ);
-	}
-
-	if (res)
-		IPAERR("ipa3_uc_send_cmd failed %d\n", res);
-	else
-		IPADBG("DSCP <-> PDN %s Success\n", (AddMapping)?"Add":"Delete");
 
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 

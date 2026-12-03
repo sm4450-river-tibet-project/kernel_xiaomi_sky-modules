@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 /*
 * Copyright (c) 2017-2018,2020-2021, The Linux Foundation. All rights reserved.
-* Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+* Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
 */
 
 #ifndef _IPA_TEST_MODULE_H_
@@ -160,8 +160,6 @@ struct ipa_test_mem_partition {
 	unsigned apps_hdr_ofst;
 	unsigned apps_hdr_size;
 	unsigned apps_hdr_size_ddr;
-	unsigned apps_hdr_ext_ofst;
-	unsigned apps_hdr_ext_size;
 	unsigned modem_hdr_proc_ctx_ofst;
 	unsigned modem_hdr_proc_ctx_size;
 	unsigned apps_hdr_proc_ctx_ofst;
@@ -169,8 +167,6 @@ struct ipa_test_mem_partition {
 	unsigned apps_hdr_proc_ctx_size_ddr;
 	unsigned nat_tbl_ofst;
 	unsigned nat_tbl_size;
-	unsigned ct_tbl_ofst;
-	unsigned ct_tbl_size;
 	unsigned modem_comp_decomp_ofst;
 	unsigned modem_comp_decomp_size;
 	unsigned modem_ofst;
@@ -202,8 +198,6 @@ struct ipa_test_mem_partition {
 	unsigned stats_quota_q6_size;
 	unsigned stats_quota_ap_ofst;
 	unsigned stats_quota_ap_size;
-	unsigned stats_peripheral_prod_ofst;
-	unsigned stats_peripheral_prod_size;
 	unsigned stats_tethering_ofst;
 	unsigned stats_tethering_size;
 	unsigned stats_fnr_ofst;
@@ -220,58 +214,8 @@ struct ipa_test_mem_partition {
 	unsigned stats_rt_v4_size;
 	unsigned stats_rt_v6_ofst;
 	unsigned stats_rt_v6_size;
-	/* END of Irrelevant */
 
-	unsigned ap_stats_drop_ofst;
-	unsigned ap_stats_drop_size;
-	unsigned q6_stats_drop_ofst;
-	unsigned q6_stats_drop_size;
-	unsigned pre_sa_contexts_canary_ofst;
-	unsigned pre_sa_contexts_canary_size;
-	unsigned sa_contexts_ofst;
-	unsigned sa_contexts_size;
-
-	uint32_t apps_fltrt_empty_tbl_ofst;
-	uint32_t apps_fltrt_empty_tbl_size;
-
-	/* New Counters for IPAv7.0 */
-
-	uint32_t tethering_drop_stats_ofst;
-	uint32_t tethering_drop_stats_size;
-
-	uint32_t nat_ct_stats_counters_ofst;
-	uint32_t nat_ct_stats_counters_size;
-
-	uint32_t nat_ct_stats_cfg_ofst;
-	uint32_t nat_ct_stats_cfg_size;
-
-	uint32_t nat_ct_drop_stats_counters_ofst;
-	uint32_t nat_ct_drop_stats_counters_size;
-
-	uint32_t nat_ct_drop_stats_cfg_ofst;
-	uint32_t nat_ct_drop_stats_cfg_size;
-
-	uint32_t fnr_drop_counters_ofst;
-	uint32_t fnr_drop_counters_size;
-	uint32_t policing_drop_counters_ofst;
-	uint32_t policing_drop_counters_size;
-	uint32_t shaping_drop_counters_ofst;
-	uint32_t shaping_drop_counters_size;
-	uint32_t shaping_drop_pkt_byte_counters_ofst;
-	uint32_t shaping_drop_pkt_byte_counters_size;
-
-	/* Starting IPA7.0 */
-	uint32_t stats_tethering_cfg_ofst;
-	uint32_t stats_tethering_cfg_size;
-	uint32_t stats_flt_nonip_ofst;
-	uint32_t stats_flt_nonip_size;
-	uint32_t stats_rt_nonip_ofst;
-	uint32_t stats_rt_nonip_size;
-	uint32_t stats_fnr_cfg_ofst;
-	uint32_t stats_fnr_cfg_size;
-	uint32_t stats_flt_nonip_cfg_ofst;
-	uint32_t stats_flt_nonip_cfg_size;
-	uint32_t stats_rt_nonip_cfg_ofst;
-	uint32_t stats_rt_nonip_cfg_size;
+	unsigned stats_drop_ofst;
+	unsigned stats_drop_size;
 };
 #endif /* _IPA_TEST_MODULE_H_ */

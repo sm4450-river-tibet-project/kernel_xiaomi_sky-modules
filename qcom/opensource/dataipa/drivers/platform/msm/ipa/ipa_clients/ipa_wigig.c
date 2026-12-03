@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  *
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_wigig.h"
@@ -12,7 +12,6 @@
 #include "ipa_pm.h"
 
 #define OFFLOAD_DRV_NAME "ipa_wigig"
-#define IPA_MAX_MSG_LEN 4096
 #define IPA_WIGIG_DBG(fmt, args...) \
 	do { \
 		pr_debug(OFFLOAD_DRV_NAME " %s:%d " fmt, \
@@ -21,21 +20,14 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_WIGIG_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(OFFLOAD_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				OFFLOAD_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
 #define IPA_WIGIG_ERR(fmt, args...) \
@@ -46,8 +38,6 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_WIGIG_ERR_RL(fmt, args...) \
@@ -57,8 +47,6 @@
 		__LINE__, ## args);\
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 
@@ -439,7 +427,7 @@ int ipa_wigig_reg_intf(
 	rx_prop[1].src_pipe = IPA_CLIENT_WIGIG_PROD;
 	rx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
 
-	if (ipa_register_intf(in->netdev_name, &tx, &rx, 0)) {
+	if (ipa_register_intf(in->netdev_name, &tx, &rx)) {
 		IPA_WIGIG_ERR("fail to add interface prop\n");
 		ret = -EFAULT;
 		goto fail_register;
@@ -1926,6 +1914,8 @@ EXPORT_SYMBOL(ipa_wigig_tx_dp);
 
 
 #ifdef CONFIG_DEBUG_FS
+#define IPA_MAX_MSG_LEN 4096
+
 static ssize_t ipa_wigig_read_conn_clients(struct file *file,
 		char __user *ubuf, size_t count, loff_t *ppos)
 {

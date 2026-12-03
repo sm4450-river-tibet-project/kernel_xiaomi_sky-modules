@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _IPAHAL_FLTRT_I_H_
@@ -48,9 +48,6 @@ enum ipa_fltrt_equations {
 #define IPA3_0_HW_RULE_PREFETCH_BUF_SIZE (256)
 
 
-#define IPA7_0_HW_RULE_BUF_SIZE (1024)
-
-
 /*
  * Rules Priority.
  * Needed due to rules classification to hashable and non-hashable.
@@ -67,7 +64,6 @@ enum ipa_fltrt_equations {
  */
 #define IPA3_0_RULE_ID_BIT_LEN (10)
 #define IPA3_0_LOW_RULE_ID (1)
-#define IPA6_0_LOW_RULE_ID (2)
 
 /*
  * COUNTER ID, LOW COUNTER ID.
@@ -231,52 +227,6 @@ struct ipa5_5_rt_rule_hw_hdr {
 };
 
 /**
- * struct ipa7_0_rt_rule_hw_hdr - HW header of IPA routing rule
- * @en_rule: enable rule - Equation bit fields
- * @dest_pipe_idx: destination pipe index
- * @ingress_pol_dis: Ingress policing disable
- * @close_aggr_irq_mod: close aggregation/coalescing and close GSI
- *  interrupt moderation
- * @ttl_update: TTL update
- * @esp_after_udp: ESP in UDP for caching more than 5 tuple
- * @rule_type: Rule type: IP, ETH, NonIP etc.
- * @retain_hdr: added to add back to the packet the header removed
- *  as part of header removal. This will be done as part of
- *  header insertion block.
- * @priority: Rule priority. Added to distinguish rules order
- *  at the integrated table consisting from hashable and
- *  non-hashable parts
- * @shaping_traffic_class: Shaping Traffic Class
- * @stats_cnt_idx_lsb: stats cnt index
- * @rule_id: rule ID that will be returned in the packet status
- * @system: Is referenced header is lcl or sys memory
- * @hpc: whether hdr_offset points to header table or to
- *	header processing context table
- * @hpc_fetch_len: HPC fetch length (for inline header insertion HPC)
- * @hdr_offset: header offset
- */
-struct __attribute__((packed)) ipa7_0_rt_rule_hw_hdr {
-	u32 en_rule;
-
-	u32 dest_pipe_idx         : 8;
-	u32 ingress_pol_dis       : 1;
-	u32 close_aggr_irq_mod    : 1;
-	u32 ttl_update            : 1;
-	u32 esp_after_udp         : 1;
-	u32 rule_type             : 3;
-	u32 retain_hdr            : 1;
-	u32 priority              : 8;
-	u32 shaping_traffic_class : 8;
-
-	u32 stats_cnt_idx         : 12;
-	u32 rule_id               : 10;
-	u32 system                : 1;
-	u32 hpc                   : 1;
-	u32 hpc_fetch_len         : 8;
-
-	u16 hdr_offset;
-};
-/**
  * struct ipa5_5_rt_rule_hw_hdr_ext - HW header of IPA routing rule
  * extention
  * @word: routing rule extention header properties
@@ -293,29 +243,6 @@ struct ipa5_5_rt_rule_hw_hdr_ext {
 			u16 qos_class : 6;
 			u16 skip_ingress : 1;
 			u16 rsvd : 8;
-		} hdr;
-	} u;
-};
-
-/**
- * struct ipa6_0_rt_rule_hw_hdr_ext - HW header of IPA routing rule
- * extention
- * @word: routing rule extention header properties
- * @ttl: enable ttl decrement.
- * @qos_class: qos classification value.
- * @skip_ingress: Skip ingress policing.
- * @esp_after_udp: ESP after UDP (NAT-T)
- * @rsvd: Reserved bits
- */
-struct ipa6_0_rt_rule_hw_hdr_ext {
-	union {
-		u16 word;
-		struct {
-			u16 ttl : 1;
-			u16 qos_class : 6;
-			u16 skip_ingress : 1;
-			u16 esp_after_udp : 1;
-			u16 rsvd : 7;
 		} hdr;
 	} u;
 };
@@ -515,48 +442,6 @@ struct ipa5_5_flt_rule_hw_hdr {
 };
 
 /**
- * struct ipa7_0_flt_rule_hw_hdr - HW header of IPA filter rule
- * @en_rule: enable rule
- * @rt_tbl_idx: index in routing table
- * @reserved: Reserved
- * @close_aggr_irq_mod: close aggregation/coalescing and close GSI
- *  interrupt moderation
- * @ttl_update: TTL update
- * @esp_after_udp: ESP in UDP for caching more than 5 tuple
- * @rule_type: Rule type: IP, ETH, NonIP etc.
- * @retain_hdr: added to add back to the packet the header removed
- *  as part of header removal. This will be done as part of
- *  header insertion block.
- * @priority: Rule priority. Added to distinguish rules order
- *  at the integrated table consisting from hashable and
- *  non-hashable parts
- * @policing_traffic_class: Policing Traffic Class
- * @stats_cnt_idx: stats cnt index
- * @rule_id: rule ID that will be returned in the packet status
- * @action: post filtering action
- * @pdn_idx: in case of go to src nat action possible to input the pdn index to
- *  the NAT block
- * @set_metadata: enable metadata replacement in the NAT block
- */
-struct __attribute__((packed)) ipa7_0_flt_rule_hw_hdr {
-	u64 en_rule                : 32;
-	u64 rt_tbl_idx             : 8;
-	u64 reserved               : 1;
-	u64 close_aggr_irq_mod     : 1;
-	u64 ttl_update             : 1;
-	u64 esp_after_udp          : 1;
-	u64 rule_type              : 3;
-	u64 retain_hdr             : 1;
-	u64 priority               : 8;
-	u64 policing_traffic_class : 8;
-	u32 stats_cnt_idx          : 12;
-	u32 rule_id                : 10;
-	u32 action                 : 5;
-	u32 pdn_idx                : 4;
-	u32 set_metadata           : 1;
-};
-
-/**
  * struct ipa5_5_flt_rule_hw_hdr_ext - HW header of IPA filter rule
  * extention
  * @word: filtering rule extention header properties
@@ -571,29 +456,6 @@ struct ipa5_5_flt_rule_hw_hdr_ext {
 			u16 ttl : 1;
 			u16 qos_class : 6;
 			u16 rsvd : 9;
-		} hdr;
-	} u;
-};
-
-/**
- * struct ipa6_0_flt_rule_hw_hdr_ext - HW header of IPA filter rule
- * extention
- * @word: filtering rule extention header properties
- * @ttl: enable ttl decrement.
- * @qos_class: qos classification value.
- * @rsvd1: Reserved bit
- * @esp_after_udp: ESP after UDP (NAT-T)
- * @rsvd2: Reserved bits
- */
-struct ipa6_0_flt_rule_hw_hdr_ext {
-	union {
-		u16 word;
-		struct {
-			u16 ttl : 1;
-			u16 qos_class : 6;
-			u16 rsvd1 : 1;
-			u16 esp_after_udp : 1;
-			u16 rsvd2 : 7;
 		} hdr;
 	} u;
 };

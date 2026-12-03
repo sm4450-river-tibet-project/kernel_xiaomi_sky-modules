@@ -2,7 +2,7 @@
 /*
  * Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
  *
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/mutex.h>
@@ -17,7 +17,6 @@
 #include "ipa_rm_i.h"
 
 #define IPA_USB_DEV_READY_TIMEOUT_MSEC 10000
-#define IPA_MAX_HOLB_TMR_VAL (4294967296 - 1)
 
 /* GSI channels weights */
 #define IPA_USB_DL_CHAN_LOW_WEIGHT 0x5
@@ -35,21 +34,14 @@
 			IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, IPA_USB_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_USB_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(IPA_USB_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				IPA_USB_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
 #define IPA_USB_ERR(fmt, args...) \
@@ -60,8 +52,6 @@
 			IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPA_USB_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_USB_INFO(fmt, args...) \
@@ -74,7 +64,6 @@
 			IPA_USB_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
-static char dbg_buff[IPA_USB_MAX_MSG_LEN];
 enum ipa_usb_direction {
 	IPA_USB_DIR_UL,
 	IPA_USB_DIR_DL,
@@ -226,10 +215,6 @@ struct ipa3_usb_status_dbg_info {
 	const char *dpl_connected_prot;
 };
 
-#ifndef CONFIG_DEBUG_FS
-static int ipa_usb_sysfs_init(void);
-static void ipa_usb_sysfs_destroy(void);
-#endif
 static void ipa3_usb_wq_notify_remote_wakeup(struct work_struct *work);
 static void ipa3_usb_wq_dpl_notify_remote_wakeup(struct work_struct *work);
 static DECLARE_WORK(ipa3_usb_notify_remote_wakeup_work,
@@ -1160,7 +1145,7 @@ static int ipa3_usb_request_xdci_channel(
 
 	memset(&chan_params, 0, sizeof(struct ipa_request_gsi_channel_params));
 	chan_params.ipa_ep_cfg.mode.mode = IPA_BASIC;
-	if (params->dir == GSI_CHAN_DIR_TO_GSI)
+	if (params->dir == CHAN_DIR_TO_GSI)
 		chan_params.client = IPA_CLIENT_USB_PROD;
 	else
 		chan_params.client = (params->teth_prot == IPA_USB_DIAG) ?
@@ -1168,7 +1153,7 @@ static int ipa3_usb_request_xdci_channel(
 	switch (params->teth_prot) {
 	case IPA_USB_RNDIS:
 		chan_params.priv = rndis_ptr->private;
-		if (params->dir == GSI_CHAN_DIR_FROM_GSI)
+		if (params->dir == CHAN_DIR_FROM_GSI)
 			chan_params.notify = rndis_ptr->ipa_tx_notify;
 		else
 			chan_params.notify = rndis_ptr->ipa_rx_notify;
@@ -1176,7 +1161,7 @@ static int ipa3_usb_request_xdci_channel(
 		break;
 	case IPA_USB_ECM:
 		chan_params.priv = ecm_ptr->private;
-		if (params->dir == GSI_CHAN_DIR_FROM_GSI)
+		if (params->dir == CHAN_DIR_FROM_GSI)
 			chan_params.notify = ecm_ptr->ecm_ipa_tx_dp_notify;
 		else
 			chan_params.notify = ecm_ptr->ecm_ipa_rx_dp_notify;
@@ -1258,7 +1243,7 @@ static int ipa3_usb_request_xdci_channel(
 	chan_params.evt_scratch.xdci.gevntcount_hi_addr =
 		params->gevntcount_hi_addr;
 	chan_params.chan_params.prot = GSI_CHAN_PROT_XDCI;
-	chan_params.chan_params.dir = (enum gsi_chan_dir)(params->dir);
+	chan_params.chan_params.dir = params->dir;
 	/* chan_id is set in ipa3_request_gsi_channel() */
 	chan_params.chan_params.re_size = GSI_CHAN_RE_SIZE_16B;
 	chan_params.chan_params.ring_len = params->xfer_ring_len;
@@ -1271,7 +1256,7 @@ static int ipa3_usb_request_xdci_channel(
 		chan_params.chan_params.use_db_eng = GSI_CHAN_DB_MODE;
 	chan_params.chan_params.db_in_bytes = 1;
 	chan_params.chan_params.max_prefetch = GSI_ONE_PREFETCH_SEG;
-	if (params->dir == GSI_CHAN_DIR_FROM_GSI)
+	if (params->dir == CHAN_DIR_FROM_GSI)
 		chan_params.chan_params.low_weight =
 			IPA_USB_DL_CHAN_LOW_WEIGHT;
 	else
@@ -1758,6 +1743,9 @@ connect_fail:
 	return result;
 }
 
+#ifdef CONFIG_DEBUG_FS
+static char dbg_buff[IPA_USB_MAX_MSG_LEN];
+
 static int ipa3_usb_get_status_dbg_info(struct ipa3_usb_status_dbg_info *status)
 {
 	int res;
@@ -1826,7 +1814,6 @@ bail:
 	return res;
 }
 
-#ifdef CONFIG_DEBUG_FS
 static ssize_t ipa3_read_usb_state_info(struct file *file, char __user *ubuf,
 		size_t count, loff_t *ppos)
 {
@@ -1923,92 +1910,9 @@ static void ipa_usb_debugfs_remove(void)
 
 	debugfs_remove_recursive(ipa3_usb_ctx->dent);
 }
-#else /* !CONFIG_DEBUG_FS */
-static ssize_t usb_state_info_show(struct device *dev, 
-			struct device_attribute *attr, 
-			char *ubuf)
-{
-	struct ipa3_usb_status_dbg_info status;
-	int result;
-	int nbytes;
-	int cnt = 0;
-	int i;
-
-	result = ipa3_usb_get_status_dbg_info(&status);
-	if (result) {
-		nbytes = scnprintf(dbg_buff, IPA_USB_MAX_MSG_LEN,
-				"Fail to read IPA USB status\n");
-		cnt += nbytes;
-	} else {
-		nbytes = scnprintf(dbg_buff, IPA_USB_MAX_MSG_LEN,
-			"Tethering Data State: %s\n"
-			"DPL State: %s\n"
-			"Protocols in Initialized State: ",
-			status.teth_state,
-			status.dpl_state);
-		cnt += nbytes;
-
-		for (i = 0 ; i < status.num_init_prot ; i++) {
-			nbytes = scnprintf(dbg_buff + cnt,
-					IPA_USB_MAX_MSG_LEN - cnt,
-					"%s ", status.inited_prots[i]);
-			cnt += nbytes;
-		}
-		nbytes = scnprintf(dbg_buff + cnt, IPA_USB_MAX_MSG_LEN - cnt,
-				status.num_init_prot ? "\n" : "None\n");
-		cnt += nbytes;
-
-		nbytes = scnprintf(dbg_buff + cnt, IPA_USB_MAX_MSG_LEN - cnt,
-				"Protocols in Connected State: ");
-		cnt += nbytes;
-		if (status.teth_connected_prot) {
-			nbytes = scnprintf(dbg_buff + cnt,
-				IPA_USB_MAX_MSG_LEN - cnt,
-				"%s ", status.teth_connected_prot);
-			cnt += nbytes;
-		}
-		if (status.dpl_connected_prot) {
-			nbytes = scnprintf(dbg_buff + cnt,
-				IPA_USB_MAX_MSG_LEN - cnt,
-				"%s ", status.dpl_connected_prot);
-			cnt += nbytes;
-		}
-		nbytes = scnprintf(dbg_buff + cnt, IPA_USB_MAX_MSG_LEN - cnt,
-				(status.teth_connected_prot ||
-				status.dpl_connected_prot) ? "\n" : "None\n");
-		cnt += nbytes;
-	}
-
-	memcpy(ubuf, dbg_buff, cnt);
-	return cnt;
-}
-
-static DEVICE_ATTR_RO(usb_state_info);
-
-static struct attribute *ipa_usb_attrs[] = {
-	&dev_attr_usb_state_info.attr,
-	NULL
-};
-
-const struct attribute_group ipa_usb_attr_group = {
-	.name		= "ipa_usb",
-	.attrs		= ipa_usb_attrs,
-};
-
-static int ipa_usb_sysfs_init(void)
-{
-	int ret = -1;
-	
-	ret = sysfs_create_group(kernel_kobj, &ipa_usb_attr_group);
-	if (ret != 0) {
-		pr_err("Fail to create IPA-USB sysfs attribute\n");
-	}
-	return ret;		
-}
-static void ipa_usb_sysfs_destroy(void)
-{
-	sysfs_remove_group(kernel_kobj, &ipa_usb_attr_group);		
-}
+#else /* CONFIG_DEBUG_FS */
+static void ipa_usb_debugfs_init(void){}
+static void ipa_usb_debugfs_remove(void){}
 #endif /* CONFIG_DEBUG_FS */
 
 int ipa_usb_xdci_connect(struct ipa_usb_xdci_chan_params *ul_chan_params,
@@ -2019,11 +1923,6 @@ int ipa_usb_xdci_connect(struct ipa_usb_xdci_chan_params *ul_chan_params,
 {
 	int result = -EFAULT;
 	struct ipa_usb_xdci_connect_params_internal conn_params;
-
-	if(ipa3_ctx->ipa_tiering_value & IPA_TIERING_DISABLE_USB) {
-		IPA_USB_ERR("USB offload is disabled by IPA Tiering\n");
-		return -EFAULT;
-	}
 
 	mutex_lock(&ipa3_usb_ctx->general_mutex);
 	IPA_USB_DBG_LOW("entry\n");
@@ -2669,7 +2568,6 @@ int ipa_usb_xdci_resume(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
 	unsigned long flags;
 	enum ipa3_usb_transport_type ttype;
 	struct ipa_ep_cfg_ctrl ep_cfg_ctrl;
-	struct ipa_ep_cfg_holb holb_cfg;
 
 	mutex_lock(&ipa3_usb_ctx->general_mutex);
 	IPA_USB_DBG_LOW("entry\n");
@@ -2736,15 +2634,6 @@ int ipa_usb_xdci_resume(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
 		IPA_USB_ERR("failed to start DL/DPL channel\n");
 		goto start_dl_fail;
 	}
-
-	if (ipa3_ctx->ipa_hw_type < IPA_HW_v4_0) {
-		memset(&holb_cfg, 0, sizeof(holb_cfg));
-		holb_cfg.en = IPA_HOLB_TMR_EN;
-		holb_cfg.tmr_val = IPA_MAX_HOLB_TMR_VAL;
-		ipa3_cfg_ep_holb(dl_clnt_hdl, &holb_cfg);
-
-	}
-
 
 	/* Change state to CONNECTED */
 	if (!ipa3_usb_set_state(IPA_USB_CONNECTED, false, ttype)) {
@@ -2853,18 +2742,12 @@ int ipa3_usb_init(void)
 		res = -EFAULT;
 		goto ipa_usb_workqueue_fail;
 	}
-#ifdef CONFIG_DEBUG_FS
-	ipa_usb_debugfs_init();
-#else
-	ipa_usb_sysfs_init();
-#endif
 
-	res = ipa_register_ipa_ready_cb(ipa_ready_callback, (void *)&usb_ops);
-	if (res < 0) {
-		pr_err("failed to register USB ops CB\n");
-			goto ipa_usb_workqueue_fail;
-	}
-	pr_err("ILIA: ipa_ready_callback registered\n");
+	ipa_usb_debugfs_init();
+
+	res = ipa3_usb_register_ready_cb();
+	if (res < 0)
+		goto ipa_usb_workqueue_fail;
 
 	pr_info("exit: IPA_USB init success!\n");
 
@@ -2887,10 +2770,22 @@ void ipa3_usb_exit(void)
 	 * For IPA_USB_DIAG/DPL config there will not be any UL config.
 	 */
 	ipa3_deregister_client_callback(IPA_CLIENT_USB_PROD);
-#ifdef CONFIG_DEBUG_FS
-	ipa_usb_debugfs_remove();
-#else
-	ipa_usb_sysfs_destroy();
+
+#if IS_ENABLED(CONFIG_DEEPSLEEP)
+	ipa_exit_callback();
 #endif
+	ipa_usb_debugfs_remove();
 	kfree(ipa3_usb_ctx);
+}
+
+int ipa3_usb_register_ready_cb(void)
+{
+	int res;
+
+	res = ipa_register_ipa_ready_cb(ipa_ready_callback, (void *)&usb_ops);
+	if (res < 0)
+		IPA_USB_DBG("Failed to register USB ops CB\n");
+	else
+		IPA_USB_DBG("ipa_ready_callback registered\n");
+	return res;
 }

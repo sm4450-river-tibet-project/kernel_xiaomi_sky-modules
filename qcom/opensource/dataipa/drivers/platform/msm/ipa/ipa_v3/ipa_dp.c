@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
+ *
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include <linux/ip.h>
@@ -20,14 +21,13 @@
 #include <net/ipv6.h>
 #include <asm/page.h>
 #include <linux/mutex.h>
-#include <linux/ipa_wdi3.h>
 #include "gsi.h"
 #include "ipa_i.h"
 #include "ipa_trace.h"
 #include "ipahal.h"
 #include "ipahal_fltrt.h"
 #include "ipa_stats.h"
-#include <linux/version.h>
+#include <rmnet_mem.h>
 
 #define IPA_GSI_EVENT_RP_SIZE 8
 #define IPA_WAN_NAPI_MAX_FRAMES (NAPI_WEIGHT / IPA_WAN_AGGR_PKT_CNT)
@@ -97,13 +97,11 @@
 
 #define IPA_APPS_BW_FOR_PM 700
 
-#define IPA_SEND_MAX_DESC (30)
+#define IPA_SEND_MAX_DESC (20)
 
 #define IPA_EOT_THRESH 32
 
 #define IPA_QMAP_ID_BYTE 0
-
-#define IPA_ETH_PDU_TAG_CHECK 0x7E00
 
 #define IPA_MEM_ALLOC_RETRY 5
 
@@ -122,8 +120,6 @@ static struct ipa3_rx_pkt_wrapper *ipa3_alloc_rx_pkt_page(gfp_t flag,
 	bool is_tmp_alloc, struct ipa3_sys_context *sys);
 static void ipa3_wq_handle_rx(struct work_struct *work);
 static void ipa3_wq_rx_common(struct ipa3_sys_context *sys,
-	struct gsi_chan_xfer_notify *notify);
-static void ipa3_wq_rx_common_page(struct ipa3_sys_context *sys,
 	struct gsi_chan_xfer_notify *notify);
 static void ipa3_rx_napi_chain(struct ipa3_sys_context *sys,
 		struct gsi_chan_xfer_notify *notify, uint32_t num);
@@ -330,7 +326,7 @@ static int ipa3_write_done_common(struct ipa3_sys_context *sys,
 	void (*callback)(void *user1, int user2);
 
 	if (unlikely(tx_pkt == NULL)) {
-		IPAERR_RL("tx_pkt is NULL\n");
+		IPAERR("tx_pkt is NULL\n");
 		return 0;
 	}
 
@@ -641,18 +637,9 @@ int ipa3_send(struct ipa3_sys_context *sys,
 	int i = 0;
 	int j;
 	int result;
-	u32 mem_flag = GFP_ATOMIC;
 	const struct ipa_gsi_ep_config *gsi_ep_cfg;
 	bool send_nop = false;
 	unsigned int max_desc;
-
-	if (unlikely(!in_atomic))
-		mem_flag = GFP_KERNEL;
-
-	if (ipa3_ctx-> is_reboot_complete ){
-		IPADBG_LOW(" trying to send after reboot \n");
-		return 0;
-	}
 
 	gsi_ep_cfg = ipa_get_gsi_ep_info(sys->ep->client);
 	if (unlikely(!gsi_ep_cfg)) {
@@ -752,15 +739,10 @@ int ipa3_send(struct ipa3_sys_context *sys,
 					desc[i].frag,
 					0, tx_pkt->mem.size,
 					DMA_TO_DEVICE);
-				IPA_STATS_INC_CNT(ipa3_ctx->stats.dma_map_new);
 			} else {
 				tx_pkt->mem.phys_base =
 					desc[i].dma_address;
 				tx_pkt->no_unmap_dma = true;
-				dma_sync_single_for_device(ipa3_ctx->pdev,
-					tx_pkt->mem.phys_base,
-					tx_pkt->mem.size, DMA_TO_DEVICE);
-				IPA_STATS_INC_CNT(ipa3_ctx->stats.dma_map_recycle);
 			}
 		}
 		if (dma_mapping_error(ipa3_ctx->pdev, tx_pkt->mem.phys_base)) {
@@ -818,7 +800,7 @@ int ipa3_send(struct ipa3_sys_context *sys,
 	result = gsi_queue_xfer(sys->ep->gsi_chan_hdl, num_desc,
 			gsi_xfer, true);
 	if (result != GSI_STATUS_SUCCESS) {
-		IPADBG_LOW("GSI xfer failed.\n");
+		IPAERR_RL("GSI xfer failed.\n");
 		result = -EFAULT;
 		goto failure;
 	}
@@ -956,14 +938,8 @@ int ipa3_send_cmd(u16 num_desc, struct ipa3_desc *descr)
 	struct ipa3_sys_context *sys;
 	int ep_idx;
 
-	/* No command pipe on GVM, ignore. */
-	if (ipa3_ctx->ipa_v2x_vm) {
-		IPADBG("not sending imm cmd on GVM\n");
-		return 0;
-	}
-
 	for (i = 0; i < num_desc; i++)
-		IPADBG_LOW("sending imm cmd %d\n", descr[i].opcode);
+		IPADBG("sending imm cmd %d\n", descr[i].opcode);
 
 	ep_idx = ipa_get_ep_mapping(IPA_CLIENT_APPS_CMD_PROD);
 	if (-1 == ep_idx) {
@@ -1032,14 +1008,8 @@ int ipa3_send_cmd_timeout(u16 num_desc, struct ipa3_desc *descr, u32 timeout)
 	int completed;
 	struct ipa3_tag_completion *comp;
 
-	/* No command pipe on GVM, ignore. */
-	if (ipa3_ctx->ipa_v2x_vm) {
-		IPADBG("not sending imm cmd on GVM\n");
-		return 0;
-	}
-
 	for (i = 0; i < num_desc; i++)
-		IPADBG_LOW("sending imm cmd %d\n", descr[i].opcode);
+		IPADBG("sending imm cmd %d\n", descr[i].opcode);
 
 	ep_idx = ipa_get_ep_mapping(IPA_CLIENT_APPS_CMD_PROD);
 	if (-1 == ep_idx) {
@@ -1135,13 +1105,9 @@ static int ipa3_handle_rx_core(struct ipa3_sys_context *sys, bool process_all,
 			ipa3_dma_memcpy_notify(sys);
 		else if (IPA_CLIENT_IS_WLAN_CONS(sys->ep->client))
 			ipa3_wlan_wq_rx_common(sys, &notify);
-		else {
-			trace_ipa_handle_rx_core(cnt);
-			if (sys->repl_hdlr == ipa3_replenish_rx_page_recycle)
-				ipa3_wq_rx_common_page(sys, &notify);
-			else
-				ipa3_wq_rx_common(sys, &notify);
-		}
+		else
+			ipa3_wq_rx_common(sys, &notify);
+
 		++cnt;
 	}
 	return cnt;
@@ -1252,9 +1218,9 @@ start_poll:
 		else
 			inactive_cycles = 0;
 
-		trace_ipa_idle_sleep_enter3(sys->ep->client);
+		trace_idle_sleep_enter3(sys->ep->client);
 		usleep_range(POLLING_MIN_SLEEP_RX, POLLING_MAX_SLEEP_RX);
-		trace_ipa_idle_sleep_exit3(sys->ep->client);
+		trace_idle_sleep_exit3(sys->ep->client);
 
 		/*
 		 * if pipe is out of buffers there is no point polling for
@@ -1266,7 +1232,7 @@ start_poll:
 
 	} while (inactive_cycles <= POLLING_INACTIVITY_RX);
 
-	trace_ipa_poll_to_intr3(sys->ep->client);
+	trace_poll_to_intr3(sys->ep->client);
 	ret = ipa3_rx_switch_to_intr_mode(sys);
 	if (ret == -GSI_STATUS_PENDING_IRQ)
 		goto start_poll;
@@ -1357,11 +1323,6 @@ static void ipa_pm_sys_pipe_cb(void *p, enum ipa_pm_cb_event event)
 			usleep_range(SUSPEND_MIN_SLEEP_RX,
 				SUSPEND_MAX_SLEEP_RX);
 			IPA_ACTIVE_CLIENTS_DEC_SPECIAL("PIPE_SUSPEND_LOW_LAT_DATA");
-		} else if (sys->ep->client == IPA_CLIENT_APPS_WAN_V2X_CONS) {
-			IPA_ACTIVE_CLIENTS_INC_SPECIAL("PIPE_SUSPEND_WAN_V2X");
-			usleep_range(SUSPEND_MIN_SLEEP_RX,
-				SUSPEND_MAX_SLEEP_RX);
-			IPA_ACTIVE_CLIENTS_DEC_SPECIAL("PIPE_SUSPEND_WAN_V2X");
 		} else
 			IPAERR("Unexpected event %d\n for client %d\n",
 				event, sys->ep->client);
@@ -1444,7 +1405,7 @@ static void ipa3_tasklet_find_freepage(unsigned long data)
 
 	sys = (struct ipa3_sys_context *)data;
 
-	if(sys->page_recycle_repl == NULL)
+	if (sys->page_recycle_repl == NULL)
 		return;
 	INIT_LIST_HEAD(&temp_head);
 	spin_lock_bh(&sys->common_sys->spinlock);
@@ -1477,6 +1438,19 @@ static void ipa3_tasklet_find_freepage(unsigned long data)
 
 }
 
+static int ipa3_rmnet_mem_notifier(struct notifier_block *this,
+	unsigned long pool_size, void *ptr)
+{
+	IPADBG("New pool size: %lu\n", pool_size);
+	atomic_set(&ipa3_ctx->ipa_temp_pool_capacity, pool_size);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ipa3_rmnet_mem_blk = {
+	.notifier_call = ipa3_rmnet_mem_notifier,
+	.priority = INT_MAX,
+};
+
 /**
  * ipa_setup_sys_pipe() - Setup an IPA GPI pipe and perform
  * IPA EP configuration
@@ -1502,7 +1476,6 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 	struct ipa_ep_cfg ep_cfg_copy;
 	int (*tx_completion_func)(struct napi_struct *, int);
 	int pool_capacity = 0;
-	struct net_device *dummy_ndev = NULL;
 
 	if (sys_in == NULL || clnt_hdl == NULL) {
 		IPAERR(
@@ -1521,8 +1494,6 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 		IPAERR("Invalid client.\n");
 		goto fail_gen;
 	}
-
-	IPADBG("EP %d allocated.\n", ipa_ep_idx);
 
 	ep = &ipa3_ctx->ep[ipa_ep_idx];
 	if (ep->valid == 1) {
@@ -1557,8 +1528,7 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 		snprintf(buff, IPA_RESOURCE_NAME_MAX, "ipawq%d",
 				sys_in->client);
 		ep->sys->wq = alloc_workqueue(buff,
-				WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_SYSFS | WQ_HIGHPRI,
-			       	1);
+				WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_SYSFS, 1);
 
 		if (!ep->sys->wq) {
 			IPAERR("failed to create wq for client %d\n",
@@ -1587,14 +1557,9 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 		INIT_LIST_HEAD(&ep->sys->avail_tx_wrapper_list);
 		ep->sys->avail_tx_wrapper = 0;
 		spin_lock_init(&ep->sys->spinlock);
-#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 		hrtimer_init(&ep->sys->db_timer, CLOCK_MONOTONIC,
 			HRTIMER_MODE_REL);
 		ep->sys->db_timer.function = ipa3_ring_doorbell_timer_fn;
-#else
-		hrtimer_setup(&ep->sys->db_timer,ipa3_ring_doorbell_timer_fn,
-			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-#endif
 
 		/* create IPA PM resources for handling polling mode */
 		if (sys_in->client == IPA_CLIENT_APPS_WAN_CONS &&
@@ -1619,14 +1584,6 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 			}
 
 			pm_reg.name = ipa_clients_strings[sys_in->client];
-			if(!pm_reg.name) {
-				/* update the IPA clients stringify in ipa_utils.c to match
-				 * msm_ipa.h or kernel will crash during pm_register
-				 */
-				IPAERR("client name is null, return before crash \n");
-				result = -EFAULT;
-				goto fail_wq3;
-			}
 			pm_reg.callback = ipa_pm_sys_pipe_cb;
 			pm_reg.user_data = ep->sys;
 			pm_reg.group = IPA_PM_GROUP_APPS;
@@ -1673,17 +1630,12 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 	if (IPA_CLIENT_IS_PROD(sys_in->client) &&
 		ipa3_ctx->tx_napi_enable) {
 		if (sys_in->client == IPA_CLIENT_APPS_LAN_PROD) {
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0))
-			dummy_ndev = &ipa3_ctx->generic_ndev;
-#else
-			dummy_ndev = ipa3_ctx->generic_ndev;
-#endif
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 14))
-			netif_napi_add_tx_weight(dummy_ndev,
+			netif_napi_add_tx_weight(&ipa3_ctx->generic_ndev,
 			&ep->sys->napi_tx, tx_completion_func,
 			NAPI_TX_WEIGHT);
 #else
-			netif_tx_napi_add(dummy_ndev,
+			netif_tx_napi_add(&ipa3_ctx->generic_ndev,
 			&ep->sys->napi_tx, tx_completion_func,
 			NAPI_TX_WEIGHT);
 
@@ -1691,10 +1643,7 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 			ep->sys->napi_tx_enable = ipa3_ctx->tx_napi_enable;
 			ep->sys->tx_poll = ipa3_ctx->tx_poll;
 		} else if(sys_in->client == IPA_CLIENT_APPS_WAN_PROD ||
-			sys_in->client == IPA_CLIENT_APPS_WAN_ETH_PROD ||
-			sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD||
-			sys_in->client == IPA_CLIENT_IPSEC_ENCAP_PROD ||
-			sys_in->client == IPA_CLIENT_IPSEC_DECAP_PROD) {
+			sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD) {
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 14))
 			netif_napi_add_tx_weight((struct net_device *)sys_in->priv,
 			&ep->sys->napi_tx, tx_completion_func,
@@ -1806,29 +1755,12 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 		}
 	}
 
-	/* Use common page pool for Coal and default pipe if applicable. */
+	/* Use common page pool for Coal and defalt pipe if applicable. */
 	if (ep->sys->repl_hdlr == ipa3_replenish_rx_page_recycle) {
-		if (ipa3_ctx->wan_common_page_pool &&
+		if (!(ipa3_ctx->wan_common_page_pool &&
 			sys_in->client == IPA_CLIENT_APPS_WAN_CONS &&
 			wan_coal_ep_id != IPA_EP_NOT_ALLOCATED &&
-			ipa3_ctx->ep[wan_coal_ep_id].valid == 1) {
-			/* Use pool same as WAN coal pipe when common page pool is used. */
-			ep->sys->common_buff_pool = true;
-			ep->sys->common_sys = ipa3_ctx->ep[wan_coal_ep_id].sys;
-			ep->sys->repl = ipa3_ctx->ep[wan_coal_ep_id].sys->repl;
-			ep->sys->page_recycle_repl =
-				ipa3_ctx->ep[wan_coal_ep_id].sys->page_recycle_repl;
-		} else if (ipa3_ctx->lan_common_page_pool &&
-			sys_in->client == IPA_CLIENT_APPS_LAN_CONS &&
-			lan_coal_ep_id != IPA_EP_NOT_ALLOCATED &&
-			ipa3_ctx->ep[lan_coal_ep_id].valid == 1) {
-			/* Use pool same as LAN coal pipe when common page pool is used. */
-			ep->sys->common_buff_pool = true;
-			ep->sys->common_sys = ipa3_ctx->ep[lan_coal_ep_id].sys;
-			ep->sys->repl = ipa3_ctx->ep[lan_coal_ep_id].sys->repl;
-			ep->sys->page_recycle_repl =
-				ipa3_ctx->ep[lan_coal_ep_id].sys->page_recycle_repl;
-		} else {
+			ipa3_ctx->ep[wan_coal_ep_id].valid == 1)) {
 			/* Allocate page recycling pool only once. */
 			if (!ep->sys->page_recycle_repl) {
 				ep->sys->page_recycle_repl = kzalloc(
@@ -1841,19 +1773,15 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 				}
 				atomic_set(&ep->sys->page_recycle_repl->pending, 0);
 				/* For common page pool double the pool size. */
-				if ((ipa3_ctx->wan_common_page_pool &&
-					sys_in->client == IPA_CLIENT_APPS_WAN_COAL_CONS) ||
-					(ipa3_ctx->lan_common_page_pool &&
-					sys_in->client == IPA_CLIENT_APPS_LAN_COAL_CONS))
+				if (ipa3_ctx->wan_common_page_pool &&
+					sys_in->client == IPA_CLIENT_APPS_WAN_COAL_CONS)
 					ep->sys->page_recycle_repl->capacity =
 							(ep->sys->rx_pool_sz + 1) *
 							ipa3_ctx->ipa_gen_rx_cmn_page_pool_sz_factor;
-				else if (ipa3_ctx->ipa_config_is_rdkb &&
-					ipa3_ctx->wan_common_page_pool &&
-					sys_in->client == IPA_CLIENT_APPS_WAN_CONS)
+				else if (sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS)
 					ep->sys->page_recycle_repl->capacity =
 						(ep->sys->rx_pool_sz + 1) *
-						ipa3_ctx->ipa_gen_rx_cmn_page_pool_sz_factor;
+						ipa3_ctx->ipa_gen_rx_ll_pool_sz_factor;
 				else
 					ep->sys->page_recycle_repl->capacity =
 							(ep->sys->rx_pool_sz + 1) *
@@ -1879,20 +1807,26 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 				goto fail_page_recycle_repl;
 			}
 			/* For common page pool triple the pool size. */
-			if ((ipa3_ctx->wan_common_page_pool &&
-				sys_in->client == IPA_CLIENT_APPS_WAN_COAL_CONS) ||
-				(ipa3_ctx->lan_common_page_pool &&
-				sys_in->client == IPA_CLIENT_APPS_LAN_COAL_CONS))
+			if (ipa3_ctx->wan_common_page_pool &&
+				sys_in->client == IPA_CLIENT_APPS_WAN_COAL_CONS)
 				ep->sys->repl->capacity = (ep->sys->rx_pool_sz + 1) *
 				ipa3_ctx->ipa_gen_rx_cmn_temp_pool_sz_factor;
-			else if (ipa3_ctx->ipa_config_is_rdkb && sys_in->client ==
-					IPA_CLIENT_APPS_WAN_CONS)
-					ep->sys->repl->capacity = (ep->sys->rx_pool_sz + 1) *
-					ipa3_ctx->ipa_gen_rx_cmn_temp_pool_sz_factor;
 			else
 				ep->sys->repl->capacity = (ep->sys->rx_pool_sz + 1);
 			IPADBG("Repl capacity for client:%d, value:%d\n",
 					   sys_in->client, ep->sys->repl->capacity);
+			if (sys_in->client == IPA_CLIENT_APPS_WAN_COAL_CONS ||
+				sys_in->client == IPA_CLIENT_APPS_WAN_CONS) {
+				pool_capacity =
+					rmnet_mem_get_pool_size(ep->sys->page_order);
+				int temp_pool_capacity = (pool_capacity > 0) ?
+					pool_capacity : (ep->sys->repl->capacity / 2);
+				atomic_set(&ipa3_ctx->ipa_temp_pool_capacity, temp_pool_capacity);
+				IPADBG("Temp pool capacity for client:%d, value:%u\n",
+						sys_in->client,
+						atomic_read(&ipa3_ctx->ipa_temp_pool_capacity));
+				rmnet_mem_register_notifier(&ipa3_rmnet_mem_blk);
+			}
 			atomic_set(&ep->sys->repl->pending, 0);
 			ep->sys->repl->cache = kcalloc(ep->sys->repl->capacity,
 					sizeof(void *), GFP_KERNEL);
@@ -1900,16 +1834,21 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 			atomic_set(&ep->sys->repl->tail_idx, 0);
 
 			ipa3_wq_page_repl(&ep->sys->repl_work);
+		} else {
+			/* Use pool same as coal pipe when common page pool is used. */
+			ep->sys->common_buff_pool = true;
+			ep->sys->common_sys = ipa3_ctx->ep[wan_coal_ep_id].sys;
+			ep->sys->repl = ipa3_ctx->ep[wan_coal_ep_id].sys->repl;
+			ep->sys->page_recycle_repl =
+				ipa3_ctx->ep[wan_coal_ep_id].sys->page_recycle_repl;
 		}
 	}
 
 	if (IPA_CLIENT_IS_CONS(sys_in->client)) {
-		if (((IPA_CLIENT_IS_WAN_CONS(sys_in->client) ||
+		if ((IPA_CLIENT_IS_WAN_CONS(sys_in->client) ||
 			sys_in->client ==
 			IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) &&
-			ipa3_ctx->ipa_wan_skb_page) ||
-			(IPA_CLIENT_IS_LAN_CONS(sys_in->client) &&
-			ipa3_ctx->ipa_lan_skb_page)) {
+			ipa3_ctx->ipa_wan_skb_page) {
 			ipa3_replenish_rx_page_recycle(ep->sys);
 		} else
 			ipa3_first_replenish_rx_cache(ep->sys);
@@ -1926,20 +1865,11 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 	if (!ep->skip_ep_cfg && IPA_CLIENT_IS_PROD(sys_in->client)) {
 		if (ipa3_ctx->modem_cfg_emb_pipe_flt &&
 			(sys_in->client == IPA_CLIENT_APPS_WAN_PROD ||
-			sys_in->client == IPA_CLIENT_APPS_WAN_ETH_PROD ||
 				sys_in->client ==
-				IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD ||
-				sys_in->client == IPA_CLIENT_APPS_WAN_V2X_PROD))
-		{
+				IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD))
 			IPADBG("modem cfg emb pipe flt\n");
-		}
-		else {
+		else
 			ipa3_install_dflt_flt_rules(ipa_ep_idx);
-#ifdef CONFIG_ECM_CONVERGENCE
-			ipa3_init_flt_rule(ipa_ep_idx, IPA_IP_v4, false);
-			ipa3_init_flt_rule(ipa_ep_idx, IPA_IP_v6, false);
-#endif
-		}
 	}
 
 	result = ipa3_enable_data_path(ipa_ep_idx);
@@ -1966,14 +1896,13 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 
 		const char* str = "";
 
-		/* IPA_COAL_QMAP_CFG register is not present for ipa hardware 6.0 version.*/
 		if (sys_in->client == IPA_CLIENT_APPS_WAN_COAL_CONS) {
 
 			str = "wan";
-			if (ipa3_ctx->ipa_hw_type < IPA_HW_v6_0) {
-					qmap_cfg.mux_id_byte_sel = IPA_QMAP_ID_BYTE;
-					ipahal_write_reg_fields(IPA_COAL_QMAP_CFG, &qmap_cfg);
-			}
+
+			qmap_cfg.mux_id_byte_sel = IPA_QMAP_ID_BYTE;
+
+			ipahal_write_reg_fields(IPA_COAL_QMAP_CFG, &qmap_cfg);
 
 			if (!sys_in->ext_ioctl_v2) {
 				sys_in->client = IPA_CLIENT_APPS_WAN_CONS;
@@ -2109,14 +2038,13 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 		} while (1);
 
 		delete_avail_tx_wrapper_list(ep);
-		/* napi_tx_enable tracks that setup registered this NAPI object.
-		 * The WAN producer NAPI is attached to the rmnet netdev, but its
-		 * endpoint owns teardown before the netdev is freed.
+		/* Delete NAPI TX object. For WAN_PROD, it is deleted
+		 * in rmnet_ipa driver.
 		 */
-		if (ep->sys->napi_tx_enable) {
+		if (ep->sys->napi_tx_enable &&
+			(ep->client != IPA_CLIENT_APPS_WAN_PROD)) {
 			napi_disable(&ep->sys->napi_tx);
 			netif_napi_del(&ep->sys->napi_tx);
-			ep->sys->napi_tx_enable = false;
 		}
 	}
 
@@ -2151,7 +2079,7 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 		usleep_range(95, 105);
 	} while (atomic_read(&ep->sys->curr_polling_state));
 
-	if (IPA_CLIENT_IS_CONS(ep->client) && !IPA_CLIENT_IS_MEMCPY_DMA_CONS(ep->client))
+	if (IPA_CLIENT_IS_CONS(ep->client))
 		cancel_delayed_work_sync(&ep->sys->replenish_rx_work);
 	flush_workqueue(ep->sys->wq);
 	if (IPA_CLIENT_IS_PROD(ep->client))
@@ -2190,6 +2118,9 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 				}
 				return result;
 			}
+		} else {
+			napi_disable(ep->sys->napi_obj);
+			netif_napi_del(ep->sys->napi_obj);
 		}
 	}
 
@@ -2274,6 +2205,10 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 
 	if (ep->sys->repl_hdlr == ipa3_replenish_rx_page_recycle) {
 		cancel_delayed_work_sync(&ep->sys->common_sys->freepage_work);
+
+		if (ep->sys->freepage_wq)
+			flush_workqueue(ep->sys->freepage_wq);
+
 		tasklet_kill(&ep->sys->common_sys->tasklet_find_freepage);
 	}
 
@@ -2283,29 +2218,19 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 	if (!ep->skip_ep_cfg && IPA_CLIENT_IS_PROD(ep->client)) {
 		if (ipa3_ctx->modem_cfg_emb_pipe_flt &&
 			(ep->client == IPA_CLIENT_APPS_WAN_PROD ||
-				ep->client == IPA_CLIENT_APPS_WAN_ETH_PROD ||
-				ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD ||
-				ep->client == IPA_CLIENT_APPS_WAN_V2X_PROD))
+				ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD))
 			IPADBG("modem cfg emb pipe flt\n");
-		else {
+		else
 			ipa3_delete_dflt_flt_rules(clnt_hdl);
-#ifdef CONFIG_ECM_CONVERGENCE
-			ipa3_delete_init_flt_rule(clnt_hdl, IPA_IP_v4);
-			ipa3_delete_init_flt_rule(clnt_hdl, IPA_IP_v6);
-#endif
-		}
 	}
 
-	/* WLAN related cleanup */
 	if (IPA_CLIENT_IS_WLAN_CONS(ep->client))
-	{
 		atomic_dec(&ipa3_ctx->wc_memb.active_clnt_cnt);
 
-		memset(&ep->wstats, 0, sizeof(struct ipa3_wlan_stats));
+	memset(&ep->wstats, 0, sizeof(struct ipa3_wlan_stats));
 
-		if (!atomic_read(&ipa3_ctx->wc_memb.active_clnt_cnt))
-			ipa3_cleanup_wlan_rx_common_cache();
-	}
+	if (!atomic_read(&ipa3_ctx->wc_memb.active_clnt_cnt))
+		ipa3_cleanup_wlan_rx_common_cache();
 
 	ep->valid = 0;
 
@@ -2356,13 +2281,19 @@ static int ipa3_teardown_pipe(u32 clnt_hdl)
 		return result;
 	}
 
-	/* Wait for any pending irqs */
-	usleep_range(POLLING_MIN_SLEEP_RX, POLLING_MAX_SLEEP_RX);
-	/* Wait until end point moving to interrupt mode before teardown */
-	do {
-		usleep_range(95, 105);
-	} while (atomic_read(&ep->sys->curr_polling_state));
-
+	if (IPA_CLIENT_IS_WAN_CONS(ep->client)) {
+		/* Wait for any pending irqs */
+		usleep_range(POLLING_MIN_SLEEP_RX, POLLING_MAX_SLEEP_RX);
+		/* Wait until end point moving to interrupt mode before teardown */
+		do {
+			usleep_range(95, 105);
+		} while (atomic_read(&ep->sys->curr_polling_state));
+		if (ipa3_ctx->rmnet_napi_enable) {
+			napi_disable(ep->sys->napi_obj);
+			netif_napi_del(ep->sys->napi_obj);
+			ipa3_ctx->rmnet_napi_enable = false;
+		}
+	}
 
 	result = ipa3_reset_gsi_channel(clnt_hdl);
 	if (result != GSI_STATUS_SUCCESS) {
@@ -2399,65 +2330,6 @@ static int ipa3_teardown_pipe(u32 clnt_hdl)
 }
 
 /**
- * ipa3_v2x_vm_ssr_teardown_sys_pipe() - Teardown the GSI pipes post SSR
- * @client:	[in] client idx
- *
- * Reset and deallocate GSI pipes on GVM bootup
- * Checks the state before attempting teardown
- *
- */
-void ipa3_v2x_vm_ssr_teardown_sys_pipe(enum ipa_client_type client)
-{
-	const struct ipa_gsi_ep_config *gsi_ep_cfg;
-	unsigned long gsi_evt_ring_hdl;
-	int result;
-
-	if (client >= IPA_CLIENT_MAX || client < 0) {
-		IPAERR("bad parm client: %d", client);
-		return;
-	}
-
-	gsi_ep_cfg = ipa_get_gsi_ep_info(client);
-
-	if (!gsi_ep_cfg) {
-		IPAERR("failed to get GSI config\n");
-		ipa_assert();
-	}
-
-	if (gsi_read_chan_state(gsi_ep_cfg->ipa_gsi_chan_num, ipa3_ctx->ee) ==
-		GSI_CHAN_STATE_STOPPED) {
-		/* Save the event ring idx first. */
-		gsi_evt_ring_hdl = gsi_read_chan_evt_ring_idx(
-			gsi_ep_cfg->ipa_gsi_chan_num, ipa3_ctx->ee);
-
-		IPADBG("gsi chan %d in stopped state, evt ring idx: %lu\n",
-			gsi_ep_cfg->ipa_gsi_chan_num, gsi_evt_ring_hdl);
-		IPADBG("cleanup gsi chan: %d\n", gsi_ep_cfg->ipa_gsi_chan_num);
-
-		result = gsi_cleanup_channel(gsi_ep_cfg->ipa_gsi_chan_num);
-		if (result != GSI_STATUS_SUCCESS) {
-			IPAERR("Failed to cleanup chan: %d.\n", result);
-			ipa_assert();
-		}
-
-		if (gsi_read_evt_ring_state(gsi_evt_ring_hdl, ipa3_ctx->ee) ==
-			GSI_EVT_RING_STATE_ALLOCATED) {
-
-			IPADBG("cleanup gsi evt ring: %lu\n", gsi_evt_ring_hdl);
-			result = gsi_cleanup_evt_ring(gsi_evt_ring_hdl);
-
-			if (result != GSI_STATUS_SUCCESS) {
-				IPAERR("Failed to cleanup evt ring: %d\n", result);
-				ipa_assert();
-			}
-		}
-		IPADBG("client %d forced disconnected\n", client);
-	} else {
-		IPADBG("client %d not connected before, skip\n", client);
-	}
-}
-
-/**
  * ipa3_tx_comp_usr_notify_release() - Callback function which will call the
  * user supplied callback function to release the skb, or release it on
  * its own if no callback function was supplied.
@@ -2470,31 +2342,14 @@ static void ipa3_tx_comp_usr_notify_release(void *user1, int user2)
 {
 	struct sk_buff *skb = (struct sk_buff *)user1;
 	int ep_idx = user2;
-	void (*notify)(void *priv, enum ipa_dp_evt_type evt,
-		       unsigned long data) = NULL;
-	void *priv = NULL;
 
 	IPADBG_LOW("skb=%pK ep=%d\n", skb, ep_idx);
 
 	IPA_STATS_INC_CNT(ipa3_ctx->stats.tx_pkts_compl);
 
-	/*
-	 * Snapshot the callback pointer under disconnect_lock so it cannot
-	 * be cleared by a concurrent ipa3_eth_disconnect() / ipa3_disconn_wdi3_pipes()
-	 * memset(ep, 0) between the NULL-check and the invocation.
-	 * Mirrors the protection already present on the RX notify path.
-	 */
-	spin_lock_bh(&ipa3_ctx->disconnect_lock);
-	if (ipa3_ctx->ep[ep_idx].valid &&
-	    ipa3_ctx->ep[ep_idx].client_notify &&
-	    likely(!atomic_read(&ipa3_ctx->ep[ep_idx].disconnect_in_progress))) {
-		notify = ipa3_ctx->ep[ep_idx].client_notify;
-		priv   = ipa3_ctx->ep[ep_idx].priv;
-	}
-	spin_unlock_bh(&ipa3_ctx->disconnect_lock);
-
-	if (notify)
-		notify(priv, IPA_WRITE_DONE, (unsigned long)skb);
+	if (ipa3_ctx->ep[ep_idx].client_notify)
+		ipa3_ctx->ep[ep_idx].client_notify(ipa3_ctx->ep[ep_idx].priv,
+				IPA_WRITE_DONE, (unsigned long)skb);
 	else
 		dev_kfree_skb_any(skb);
 }
@@ -2502,60 +2357,6 @@ static void ipa3_tx_comp_usr_notify_release(void *user1, int user2)
 void ipa3_tx_cmd_comp(void *user1, int user2)
 {
 	ipahal_destroy_imm_cmd(user1);
-}
-
-static inline int validate_client_ipa_tiering(enum ipa_client_type dst)
-{
-	u32 tiering_value = ipa3_ctx->ipa_tiering_value;
-
-	if (tiering_value & IPA_TIERING_DISABLE_ETH) {
-		if (dst == IPA_CLIENT_ETHERNET_CONS ||
-			dst == IPA_CLIENT_AQC_ETHERNET_CONS ||
-			dst == IPA_CLIENT_RTK_ETHERNET_CONS ||
-			dst == IPA_CLIENT_ETHERNET2_CONS ||
-			dst == IPA_CLIENT_ETHERNET3_CONS) {
-				return -EINVAL;
-			}
-	}
-
-	if ((tiering_value & IPA_TIERING_DISABLE_WIFI) && IPA_CLIENT_IS_WLAN_CONS(dst))
-		return -EINVAL;
-
-	if ((tiering_value & IPA_TIERING_DISABLE_USB) && IPA_CLIENT_IS_USB_CONS(dst))
-		return -EINVAL;
-
-	return 0;
-}
-
-/*
- * IPA_RX_PAGE_DMA_VALID is OR'd into a WAN RX recycle page's page->private
- * alongside its DMA_FROM_DEVICE IOVA. dma_map_page() returns a page-aligned
- * IOVA (offset 0, whole-page length), so the low bit is guaranteed zero -
- * safe to steal as a "this page carries a live IPA DMA mapping" tag. This
- * lets the LAN Producer/ULSO TX path (ipa_tx_dp()/ipa3_send()) detect and
- * reuse an already-mapped WAN RX page instead of re-mapping it for TX.
- */
-#define IPA_RX_PAGE_DMA_VALID ((unsigned long)0x1)
-
-static inline void ipa3_set_page_dma_addr(struct page *page, dma_addr_t addr)
-{
-	set_page_private(page, (unsigned long)addr | IPA_RX_PAGE_DMA_VALID);
-}
-
-static inline void ipa3_clear_page_dma_addr(struct page *page)
-{
-	set_page_private(page, 0);
-}
-
-static inline bool ipa3_get_page_dma_addr(struct page *page, dma_addr_t *addr)
-{
-	unsigned long priv = page_private(page);
-
-	if (!(priv & IPA_RX_PAGE_DMA_VALID))
-		return false;
-
-	*addr = (dma_addr_t)(priv & ~IPA_RX_PAGE_DMA_VALID);
-	return true;
 }
 
 /**
@@ -2585,16 +2386,17 @@ static inline bool ipa3_get_page_dma_addr(struct page *page, dma_addr_t *addr)
 int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 		struct ipa_tx_meta *meta)
 {
-	struct ipa3_desc *desc = NULL;
+	struct ipa3_desc *desc;
 	struct ipa3_desc _desc[3];
-	int dst_ep_idx = -1;
-	struct ipa3_sys_context *sys = NULL;
-	int src_ep_idx = -1;
-	int num_frags = 0, f = 0, fixed_desc = 2;
-	const struct ipa_gsi_ep_config *gsi_ep = NULL;
-	int data_idx = 0, skb_idx = 0;
-	unsigned int max_desc = 0;
-	dma_addr_t frag_dma_addr;
+	int dst_ep_idx;
+	struct ipa3_sys_context *sys;
+	int src_ep_idx;
+	int num_frags, f;
+	const struct ipa_gsi_ep_config *gsi_ep;
+	int data_idx;
+	unsigned int max_desc;
+	enum ipa_client_type type;
+	const char *devname = "";
 
 	if (unlikely(!ipa3_ctx)) {
 		IPAERR("IPA3 driver was not initialized\n");
@@ -2603,11 +2405,6 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 
 	if (skb->len == 0) {
 		IPAERR("packet size is 0\n");
-		return -EINVAL;
-	}
-
-	if (validate_client_ipa_tiering(dst)) {
-		IPAERR("Client %d is disabled by IPA Tiering\n", dst);
 		return -EINVAL;
 	}
 
@@ -2640,6 +2437,12 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 			dst_ep_idx = -1;
 	}
 
+	if (atomic_read(&ipa3_ctx->is_suspend_mode_enabled)) {
+		atomic_set(&ipa3_ctx->is_suspend_mode_enabled, 0);
+		type = ipa3_get_client_by_pipe(src_ep_idx);
+		IPAERR("Client %s woke up the system\n", ipa_clients_strings[type]);
+	}
+
 	sys = ipa3_ctx->ep[src_ep_idx].sys;
 
 	if (!sys || !sys->ep->valid) {
@@ -2647,9 +2450,11 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 		goto fail_pipe_not_valid;
 	}
 
-	trace_ipa_tx_dp(skb,sys->ep->client);
+	if (skb && skb->dev)
+		devname = skb->dev->name;
+
+	trace_ipa_tx_dp(skb, devname, sys->ep->client);
 	num_frags = skb_shinfo(skb)->nr_frags;
-	fixed_desc += skb_headlen(skb) ? 1 : 0;
 	/*
 	 * make sure TLV FIFO supports the needed frags.
 	 * 2 descriptors are needed for IP_PACKET_INIT and TAG_STATUS.
@@ -2664,7 +2469,7 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 	if (gsi_ep->prefetch_mode == GSI_SMART_PRE_FETCH ||
 		gsi_ep->prefetch_mode == GSI_FREE_PRE_FETCH)
 		max_desc -= gsi_ep->prefetch_threshold;
-	if (num_frags + fixed_desc > max_desc) {
+	if (num_frags + 3 > max_desc) {
 		if (skb_linearize(skb)) {
 			IPAERR("Failed to linear skb with %d frags\n",
 				num_frags);
@@ -2678,25 +2483,22 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 		 * 1 desc may be needed for the PACKET_INIT;
 		 * 1 desc for each frag
 		 */
-		desc = kzalloc(sizeof(*desc) * (num_frags + fixed_desc), GFP_ATOMIC);
+		desc = kzalloc(sizeof(*desc) * (num_frags + 3), GFP_ATOMIC);
 		if (!desc) {
 			IPAERR("failed to alloc desc array\n");
 			goto fail_gen;
 		}
 	} else {
-		memset(_desc, 0, fixed_desc * sizeof(struct ipa3_desc));
+		memset(_desc, 0, 3 * sizeof(struct ipa3_desc));
 		desc = &_desc[0];
 	}
 
 	if (dst_ep_idx != -1) {
 		/* SW data path */
+		int skb_idx;
 		struct iphdr *network_header;
-		bool is_ulso_pipe;
-		bool cookie_valid;
 
 		network_header = (struct iphdr *)(skb_network_header(skb));
-		is_ulso_pipe = ipa3_ctx->ep[dst_ep_idx].cfg.ulso.is_ulso_pipe;
-		cookie_valid = meta && meta->sw_classification_cookie_valid;
 
 		data_idx = 0;
 
@@ -2711,143 +2513,59 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 			data_idx++;
 		}
 
-#if defined(CONFIG_IPA_IPSEC)
-		if (dst == IPA_CLIENT_IPSEC_ENCAP_PROD) {
-			u8 sa_idx = skb->ipa_skb_cb.sa_idx;
-			struct ipa3_hdr_proc_ctx_entry *hdr_proc_entry =
-				ipa3_id_find(ipa3_ctx->ipsec->sa_db[IPA_IPSEC_ENCAP][sa_idx].hpc);
-			IPADBG_LOW("sa_idx = %d, hpc = %d\n", sa_idx,
-				ipa3_ctx->ipsec->sa_db[IPA_IPSEC_ENCAP][sa_idx].hpc);
-
-			if (!hdr_proc_entry || !hdr_proc_entry->offset_entry) {
-				IPAERR("Invaild ipsec proc ctx hdl %u\n",
-					ipa3_ctx->ipsec->sa_db[IPA_IPSEC_ENCAP][sa_idx].hpc);
-				return -EINVAL;
-			}
-
-			/* set the header offset for the IC */
-			ipa_set_pkt_init_ex_hdr_ofst_by_hdl(
-				ipa3_ctx->ipa_num_pipes,
-				ipa3_ctx->ipsec->sa_db[IPA_IPSEC_ENCAP][sa_idx].hpc, true);
-
-
+		if ((ipa3_ctx->ipa_hw_type >= IPA_HW_v5_0) &&
+		    ((network_header->version == 4 &&
+		     network_header->protocol == IPPROTO_ICMP) ||
+		    (((struct ipv6hdr *)network_header)->version == 6 &&
+		     ((struct ipv6hdr *)network_header)->nexthdr == NEXTHDR_ICMP))) {
+			ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe(
+				ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes].base,
+				dst_ep_idx);
 			desc[data_idx].opcode = ipa3_ctx->pkt_init_ex_imm_opcode;
 			desc[data_idx].dma_address =
 				ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes].phys_base;
+		} else if (ipa3_ctx->ep[dst_ep_idx].cfg.ulso.is_ulso_pipe &&
+			skb_is_gso(skb)) {
+			desc[data_idx].opcode = ipa3_ctx->pkt_init_ex_imm_opcode;
+			desc[data_idx].dma_address =
+				ipa3_ctx->pkt_init_ex_imm[dst_ep_idx].phys_base;
 		} else {
-#endif
-			if ((ipa3_ctx->ipa_hw_type >= IPA_HW_v5_0) &&
-				((network_header->version == 4 &&
-				 network_header->protocol == IPPROTO_ICMP) ||
-				(((struct ipv6hdr *)network_header)->version == 6 &&
-				((struct ipv6hdr *)network_header)->nexthdr == NEXTHDR_ICMP))) {
-				if (is_ulso_pipe && cookie_valid) {
-					/* wlan shared slot: cookie-bearing ICMP. */
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_tx_icmp_wlan_pkts);
-					ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe(
-						ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].base,
-							dst_ep_idx);
-					ipa_imm_cmd_modify_ip_packet_init_ex_cookie(
-						ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].base,
-						meta->sw_classification_cookie);
-					desc[data_idx].opcode = ipa3_ctx->pkt_init_ex_imm_opcode;
-					desc[data_idx].dma_address =
-					 ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].phys_base;
-				} else {
-					/* eth shared slot: no-cookie ICMP. */
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_tx_icmp_eth_pkts);
-					ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe(
-						ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes].base,
-							dst_ep_idx);
-					desc[data_idx].opcode = ipa3_ctx->pkt_init_ex_imm_opcode;
-					desc[data_idx].dma_address =
-					 ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes].phys_base;
-				}
-			} else if (is_ulso_pipe && cookie_valid) {
-				desc[data_idx].opcode = ipa3_ctx->pkt_init_ex_imm_opcode;
-				if (skb_is_gso(skb)) {
-					/* GSO: per-pipe slot. */
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_tx_wlan_gso_pkts);
-					ipa_imm_cmd_modify_ip_packet_init_ex_cookie(
-						ipa3_ctx->pkt_init_ex_imm[dst_ep_idx].base,
-						meta->sw_classification_cookie);
-					desc[data_idx].dma_address =
-						ipa3_ctx->pkt_init_ex_imm[dst_ep_idx].phys_base;
-				} else {
-					/* Non-GSO: wlan shared slot, dest_pipe is dynamic. */
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_tx_wlan_nongso_pkts);
-					ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe(
-						ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].base,
-							dst_ep_idx);
-					ipa_imm_cmd_modify_ip_packet_init_ex_cookie(
-						ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].base,
-						meta->sw_classification_cookie);
-					desc[data_idx].dma_address =
-					 ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].phys_base;
-				}
-			} else if (is_ulso_pipe && skb_is_gso(skb)) {
-				desc[data_idx].opcode = ipa3_ctx->pkt_init_ex_imm_opcode;
-				desc[data_idx].dma_address =
-					ipa3_ctx->pkt_init_ex_imm[dst_ep_idx].phys_base;
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_tx_eth_gso_pkts);
-			} else {
-				if (ipa3_ctx->ep[dst_ep_idx].cfg.ulso.is_ulso_pipe)
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_tx_nongso_pkts);
-				desc[data_idx].opcode = ipa3_ctx->pkt_init_imm_opcode;
-				desc[data_idx].dma_address = ipa3_ctx->pkt_init_imm[dst_ep_idx];
-			}
-#if defined(CONFIG_IPA_IPSEC)
+			desc[data_idx].opcode = ipa3_ctx->pkt_init_imm_opcode;
+			desc[data_idx].dma_address = ipa3_ctx->pkt_init_imm[dst_ep_idx];
 		}
-#endif
 		desc[data_idx].dma_address_valid = true;
 		desc[data_idx].type = IPA_IMM_CMD_DESC;
 		desc[data_idx].callback = NULL;
+		data_idx++;
+		desc[data_idx].pyld = skb->data;
+		desc[data_idx].len = skb_headlen(skb);
+		desc[data_idx].type = IPA_DATA_DESC_SKB;
+		desc[data_idx].callback = ipa3_tx_comp_usr_notify_release;
+		desc[data_idx].user1 = skb;
+		desc[data_idx].user2 = (meta && meta->pkt_init_dst_ep_valid &&
+				meta->pkt_init_dst_ep_remote) ?
+				src_ep_idx :
+				dst_ep_idx;
+		if (meta && meta->dma_address_valid) {
+			desc[data_idx].dma_address_valid = true;
+			desc[data_idx].dma_address = meta->dma_address;
+		}
+
 		skb_idx = data_idx;
 		data_idx++;
-		if (skb_headlen(skb)) {
-			desc[data_idx].pyld = skb->data;
-			desc[data_idx].len = skb_headlen(skb);
-			desc[data_idx].type = IPA_DATA_DESC_SKB;
-			desc[data_idx].callback = ipa3_tx_comp_usr_notify_release;
-			desc[data_idx].user1 = skb;
-			desc[data_idx].user2 = (meta && meta->pkt_init_dst_ep_valid &&
-					meta->pkt_init_dst_ep_remote) ?
-					src_ep_idx :
-					dst_ep_idx;
-			if (meta && meta->dma_address_valid) {
-				desc[data_idx].dma_address_valid = true;
-				desc[data_idx].dma_address = meta->dma_address;
-			}
 
-			skb_idx = data_idx;
-			data_idx++;
-		}
 		for (f = 0; f < num_frags; f++) {
 			desc[data_idx + f].frag = &skb_shinfo(skb)->frags[f];
 			desc[data_idx + f].type = IPA_DATA_DESC_SKB_PAGED;
 			desc[data_idx + f].len =
 				skb_frag_size(desc[data_idx + f].frag);
-			if (ipa3_get_page_dma_addr(
-				skb_frag_page(desc[data_idx + f].frag),
-				&frag_dma_addr)) {
-				/* page IOVA is for offset 0; the frag may start deeper in the page */
-				desc[data_idx + f].dma_address = frag_dma_addr +
-					skb_frag_off(desc[data_idx + f].frag);
-				desc[data_idx + f].dma_address_valid = true;
-			}
 		}
 		/* don't free skb till frag mappings are released */
 		if (num_frags) {
 			desc[data_idx + f - 1].callback =
-				skb_headlen(skb) ? desc[skb_idx].callback :
-				ipa3_tx_comp_usr_notify_release;
-			desc[data_idx + f - 1].user1 = skb_headlen(skb) ? desc[skb_idx].user1 :
-				skb;
-			desc[data_idx + f - 1].user2 = skb_headlen(skb) ? desc[skb_idx].user2 :
-				(meta && meta->pkt_init_dst_ep_valid &&
-					meta->pkt_init_dst_ep_remote) ?
-					src_ep_idx :
-					dst_ep_idx;
+				desc[skb_idx].callback;
+			desc[data_idx + f - 1].user1 = desc[skb_idx].user1;
+			desc[data_idx + f - 1].user2 = desc[skb_idx].user2;
 			desc[skb_idx].callback = NULL;
 		}
 
@@ -2868,62 +2586,43 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 			 * tag info as a result of the TAG STATUS command.
 			 */
 			desc[data_idx].is_tag_status = true;
-			skb_idx = data_idx;
 			data_idx++;
 		}
-		if (skb_headlen(skb)) {
-			desc[data_idx].pyld = skb->data;
-			desc[data_idx].len = skb_headlen(skb);
-			desc[data_idx].type = IPA_DATA_DESC_SKB;
-			desc[data_idx].callback = ipa3_tx_comp_usr_notify_release;
-			desc[data_idx].user1 = skb;
-			desc[data_idx].user2 = src_ep_idx;
+		desc[data_idx].pyld = skb->data;
+		desc[data_idx].len = skb_headlen(skb);
+		desc[data_idx].type = IPA_DATA_DESC_SKB;
+		desc[data_idx].callback = ipa3_tx_comp_usr_notify_release;
+		desc[data_idx].user1 = skb;
+		desc[data_idx].user2 = src_ep_idx;
 
-			if (meta && meta->dma_address_valid) {
-				desc[data_idx].dma_address_valid = true;
-				desc[data_idx].dma_address = meta->dma_address;
-			}
-			skb_idx = data_idx;
-			data_idx++;
+		if (meta && meta->dma_address_valid) {
+			desc[data_idx].dma_address_valid = true;
+			desc[data_idx].dma_address = meta->dma_address;
 		}
 		if (num_frags == 0) {
-			if (ipa3_send(sys, data_idx, desc, true)) {
-				IPADBG_LOW("fail to send skb %pK HWP\n", skb);
-				IPA_STATS_INC_CNT(ipa3_ctx->stats.tx_queue_fail_pkts);
+			if (ipa3_send(sys, data_idx + 1, desc, true)) {
+				IPAERR_RL("fail to send skb %pK HWP\n", skb);
 				goto fail_mem;
 			}
 		} else {
 			for (f = 0; f < num_frags; f++) {
-				desc[data_idx+f].frag =
+				desc[data_idx+f+1].frag =
 					&skb_shinfo(skb)->frags[f];
-				desc[data_idx+f].type =
+				desc[data_idx+f+1].type =
 					IPA_DATA_DESC_SKB_PAGED;
-				desc[data_idx+f].len =
-					skb_frag_size(desc[data_idx+f].frag);
-				if (ipa3_get_page_dma_addr(
-					skb_frag_page(desc[data_idx+f].frag),
-					&frag_dma_addr)) {
-					/* page IOVA is for offset 0; the frag may start deeper in the page */
-					desc[data_idx+f].dma_address = frag_dma_addr +
-						skb_frag_off(desc[data_idx+f].frag);
-					desc[data_idx+f].dma_address_valid = true;
-				}
+				desc[data_idx+f+1].len =
+					skb_frag_size(desc[data_idx+f+1].frag);
 			}
 			/* don't free skb till frag mappings are released */
-			desc[data_idx+f-1].callback = skb_headlen(skb) ? desc[skb_idx].callback :
-				ipa3_tx_comp_usr_notify_release;
-			desc[data_idx+f-1].user1 = skb_headlen(skb) ? desc[skb_idx].user1 :
-				skb;
-			desc[data_idx+f-1].user2 = skb_headlen(skb) ? desc[skb_idx].user2 :
-				src_ep_idx;
-			if (skb_idx != data_idx)
-				desc[skb_idx].callback = NULL;
+			desc[data_idx+f].callback = desc[data_idx].callback;
+			desc[data_idx+f].user1 = desc[data_idx].user1;
+			desc[data_idx+f].user2 = desc[data_idx].user2;
+			desc[data_idx].callback = NULL;
 
-			if (ipa3_send(sys, num_frags + data_idx,
+			if (ipa3_send(sys, num_frags + data_idx + 1,
 				desc, true)) {
-				IPADBG_LOW("fail to send skb %pK num_frags %u\n",
+				IPAERR_RL("fail to send skb %pK num_frags %u\n",
 					skb, num_frags);
-				IPA_STATS_INC_CNT(ipa3_ctx->stats.tx_queue_fail_pkts);
 				goto fail_mem;
 			}
 		}
@@ -2968,11 +2667,9 @@ static void ipa3_wq_handle_rx(struct work_struct *work)
 	IPA_ACTIVE_CLIENTS_INC_EP(client_type);
 	if (ipa_net_initialized && sys->napi_obj) {
 		napi_schedule(sys->napi_obj);
-		IPA_STATS_INC_CNT(sys->napi_sch_cnt);
 	} else if (ipa_net_initialized &&
 		sys->ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {
 		napi_schedule(&sys->napi_rx);
-		IPA_STATS_INC_CNT(sys->napi_sch_cnt);
 	} else if (IPA_CLIENT_IS_LOW_LAT_CONS(sys->ep->client)) {
 		tasklet_schedule(&sys->tasklet);
 	} else
@@ -3045,8 +2742,6 @@ fail_kmem_cache_alloc:
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.low_lat_repl_rx_empty);
 		else if (sys->ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS)
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.rmnet_ll_repl_rx_empty);
-		else if (IPA_CLIENT_IS_IPSEC_WAN_CONS(sys->ep->client))
-			IPA_STATS_INC_CNT(ipa3_ctx->stats.wan_repl_rx_empty_ipsec);
 		pr_err_ratelimited("%s sys=%pK repl ring empty\n",
 				__func__, sys);
 		goto begin;
@@ -3073,6 +2768,37 @@ static struct page *ipa3_alloc_page(
 	return page;
 }
 
+static struct page *ipa3_rmnet_alloc_page(
+	gfp_t flag, u32 *page_order, bool try_lower)
+{
+	struct page *page = NULL;
+	u32 p_order = *page_order;
+	int rc, porder;
+
+	while (true) {
+		page = rmnet_mem_get_pages_entry(
+			flag, p_order, &rc, &porder, IPA_ID);
+
+		if (unlikely(!page)) {
+			if (try_lower && p_order > 0) {
+				p_order = p_order - 1;
+				continue;
+			}
+			break;
+		}
+
+		if (likely(page) && (p_order < *page_order) && try_lower)
+			ipa3_ctx->stats.lower_order++;
+		break;
+	}
+
+	if (unlikely(!page))
+		IPAERR("rmnet page alloc fails\n");
+
+	*page_order = p_order;
+	return page;
+}
+
 
 static struct ipa3_rx_pkt_wrapper *ipa3_alloc_rx_pkt_page(
 	gfp_t flag, bool is_tmp_alloc, struct ipa3_sys_context *sys)
@@ -3087,12 +2813,16 @@ static struct ipa3_rx_pkt_wrapper *ipa3_alloc_rx_pkt_page(
 
 	rx_pkt->page_data.page_order = sys->page_order;
 	/* For temporary allocations, avoid triggering OOM Killer. */
-	if (is_tmp_alloc)
+	if (is_tmp_alloc) {
 		flag |= __GFP_RETRY_MAYFAIL | __GFP_NOWARN;
-	/* Try a lower order page for order 3 pages in case allocation fails. */
-	rx_pkt->page_data.page = ipa3_alloc_page(flag,
-				&rx_pkt->page_data.page_order,
-				(is_tmp_alloc && rx_pkt->page_data.page_order == 3));
+		rx_pkt->page_data.page = ipa3_rmnet_alloc_page(
+			flag, &rx_pkt->page_data.page_order, true);
+	} else {
+		/* Try a lower order page for order 3 pages in case allocation fails. */
+		rx_pkt->page_data.page = ipa3_alloc_page(flag,
+					&rx_pkt->page_data.page_order,
+					(is_tmp_alloc && rx_pkt->page_data.page_order == 3));
+	}
 
 	if (unlikely(!rx_pkt->page_data.page))
 		goto fail_page_alloc;
@@ -3109,8 +2839,6 @@ static struct ipa3_rx_pkt_wrapper *ipa3_alloc_rx_pkt_page(
 			rx_pkt->page_data.page);
 		goto fail_dma_mapping;
 	}
-	ipa3_set_page_dma_addr(rx_pkt->page_data.page,
-		rx_pkt->page_data.dma_addr);
 	if (is_tmp_alloc)
 		rx_pkt->page_data.is_tmp_alloc = true;
 	else
@@ -3174,6 +2902,12 @@ begin:
 		/* ensure write is done before setting tail index */
 		mb();
 		atomic_set(&sys->repl->tail_idx, next);
+		if ((sys->ep->client == IPA_CLIENT_APPS_WAN_CONS ||
+			sys->ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS) &&
+			((atomic_read(&sys->repl->tail_idx) -
+			atomic_read(&sys->repl->head_idx)) % sys->repl->capacity) >
+			atomic_read(&ipa3_ctx->ipa_temp_pool_capacity))
+			break;
 	}
 
 	return;
@@ -3196,6 +2930,7 @@ fail_kmem_cache_alloc:
 static inline void __trigger_repl_work(struct ipa3_sys_context *sys)
 {
 	int tail, head, avail;
+	u32 thrshld = 0;
 
 	if (atomic_read(&sys->repl->pending))
 		return;
@@ -3204,7 +2939,13 @@ static inline void __trigger_repl_work(struct ipa3_sys_context *sys)
 	head = atomic_read(&sys->repl->head_idx);
 	avail = (tail - head) % sys->repl->capacity;
 
-	if (avail < sys->repl->capacity / 2) {
+	thrshld = (sys->ep->client == IPA_CLIENT_APPS_WAN_CONS ||
+				sys->ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS) &&
+				(ipa3_ctx->ipa_wan_skb_page) ?
+				atomic_read(&ipa3_ctx->ipa_temp_pool_capacity) / 2 :
+				sys->repl->capacity / 2;
+
+	if (avail < thrshld) {
 		atomic_set(&sys->repl->pending, 1);
 		queue_work(sys->repl_wq, &sys->repl_work);
 	}
@@ -3249,7 +2990,6 @@ static struct ipa3_rx_pkt_wrapper * ipa3_get_free_page
 		atomic_set(&sys->common_sys->page_avilable, 0);
 		tasklet_schedule(&sys->common_sys->tasklet_find_freepage);
 		++ipa3_ctx->stats.num_sort_tasklet_sched[stats_i];
-
 		spin_lock(&ipa3_ctx->notifier_lock);
 		if(ipa3_ctx->ipa_rmnet_notifier_enabled &&
 		   !ipa3_ctx->free_page_task_scheduled) {
@@ -3264,28 +3004,29 @@ static struct ipa3_rx_pkt_wrapper * ipa3_get_free_page
 				}
 				ipa3_ctx->free_page_task_scheduled = true;
 			}
-		spin_unlock(&ipa3_ctx->notifier_lock);
+			spin_unlock(&ipa3_ctx->notifier_lock);
 	}
 	return NULL;
 }
 
 int ipa_register_notifier(void *fn_ptr)
 {
+	struct ipa_notifier_block_data *ipa_notifier_block;
 	if (fn_ptr == NULL)
 		return -EFAULT;
 	spin_lock(&ipa3_ctx->notifier_lock);
-	atomic_set(&ipa3_ctx->stats.num_buff_above_thresh_for_def_pipe_notified, 0);
-	atomic_set(&ipa3_ctx->stats.num_buff_above_thresh_for_coal_pipe_notified, 0);
-	atomic_set(&ipa3_ctx->stats.num_buff_below_thresh_for_def_pipe_notified, 0);
-	atomic_set(&ipa3_ctx->stats.num_buff_below_thresh_for_coal_pipe_notified, 0);
-	ipa3_ctx->ipa_rmnet_notifier.notifier_call = fn_ptr;
-	if (!ipa3_ctx->ipa_rmnet_notifier_enabled)
-		raw_notifier_chain_register(ipa3_ctx->ipa_rmnet_notifier_list_internal,
-			&ipa3_ctx->ipa_rmnet_notifier);
-	else {
-		IPAWANERR("rcvd notifier reg again, changing the cb function\n");
-		ipa3_ctx->ipa_rmnet_notifier.notifier_call = fn_ptr;
+	ipa_notifier_block = (struct ipa_notifier_block_data *)kzalloc(sizeof(struct ipa_notifier_block_data), GFP_KERNEL);
+	if (ipa_notifier_block == NULL) {
+		IPAWANERR("Buffer threshold notifier failure\n");
+		spin_unlock(&ipa3_ctx->notifier_lock);
+		return -EFAULT;
 	}
+	ipa_notifier_block->ipa_rmnet_notifier.notifier_call = fn_ptr;
+	list_add(&ipa_notifier_block->entry, &ipa3_ctx->notifier_block_list_head);
+	raw_notifier_chain_register(ipa3_ctx->ipa_rmnet_notifier_list_internal,
+		&ipa_notifier_block->ipa_rmnet_notifier);
+	IPAWANERR("Registered noifier for buffer threshold\n");
+
 	ipa3_ctx->ipa_rmnet_notifier_enabled = true;
 	spin_unlock(&ipa3_ctx->notifier_lock);
 	return 0;
@@ -3294,16 +3035,24 @@ EXPORT_SYMBOL(ipa_register_notifier);
 
 int ipa_unregister_notifier(void *fn_ptr)
 {
+	struct ipa_notifier_block_data *ipa_notifier_block, *temp;
 	if (fn_ptr == NULL)
 		return -EFAULT;
 	spin_lock(&ipa3_ctx->notifier_lock);
-	ipa3_ctx->ipa_rmnet_notifier.notifier_call = fn_ptr;
-	if (ipa3_ctx->ipa_rmnet_notifier_enabled)
-		raw_notifier_chain_unregister(ipa3_ctx->ipa_rmnet_notifier_list_internal,
-			&ipa3_ctx->ipa_rmnet_notifier);
-	else IPAWANERR("rcvd notifier unreg again\n");
-	ipa3_ctx->ipa_rmnet_notifier_enabled = false;
+	/* Find the client pointer, unregister and remove from the list */
+	list_for_each_entry_safe(ipa_notifier_block, temp, &ipa3_ctx->notifier_block_list_head, entry) {
+		if (ipa_notifier_block->ipa_rmnet_notifier.notifier_call == fn_ptr) {
+			raw_notifier_chain_unregister(ipa3_ctx->ipa_rmnet_notifier_list_internal,
+					&ipa_notifier_block->ipa_rmnet_notifier);
+			list_del(&ipa_notifier_block->entry);
+			kfree(ipa_notifier_block);
+			IPAWANERR("Client removed from list and unregistered succesfully\n");
+			spin_unlock(&ipa3_ctx->notifier_lock);
+			return 0;
+		}
+	}
 	spin_unlock(&ipa3_ctx->notifier_lock);
+	IPAWANERR("Unable to find the client in the list\n");
 	return 0;
 }
 EXPORT_SYMBOL(ipa_unregister_notifier);
@@ -3331,24 +3080,6 @@ EXPORT_SYMBOL(ipa_unregister_notifier);
 		case IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS:
 			stats_i = 2;
 			break;
-		case IPA_CLIENT_IPSEC_DECAP_RECOVERABLE_ERR_CONS:
-			stats_i = 3;
-			break;
-		case IPA_CLIENT_IPSEC_DECAP_NON_RECOVERABLE_ERR_CONS:
-			stats_i = 4;
-			break;
-		case IPA_CLIENT_IPSEC_ENCAP_ERR_CONS:
-			stats_i = 5;
-			break;
-		case IPA_CLIENT_IPSEC_APPS_WAN_CONS:
-			stats_i = 6;
-			break;
-		case IPA_CLIENT_APPS_LAN_COAL_CONS:
-			stats_i = 7;
-			break;
-		case IPA_CLIENT_APPS_LAN_CONS:
-			stats_i = 8;
-			break;
 		default:
 			IPAERR_RL("Unexpected client%d\n", sys->ep->client);
 	}
@@ -3375,11 +3106,6 @@ EXPORT_SYMBOL(ipa_unregister_notifier);
 								 0 : curr_wq;
 		}
 		rx_pkt->sys = sys;
-
-		if (rx_pkt->len == 0) {
-			IPAERR("Zero length packet!\n");
-			BUG();
-		}
 
 		trace_ipa3_replenish_rx_page_recycle(
 			stats_i,
@@ -3593,20 +3319,13 @@ static void ipa3_cleanup_wlan_rx_common_cache(void)
 {
 	struct ipa3_rx_pkt_wrapper *rx_pkt;
 	struct ipa3_rx_pkt_wrapper *tmp;
-	struct device *dev;
 
 	spin_lock_bh(&ipa3_ctx->wc_memb.wlan_spinlock);
-
-	dev = ipa3_get_wlan_device();
-	if (dev == NULL) {
-		IPAERR("Unable to get device information");
-		return;
-	}
 
 	list_for_each_entry_safe(rx_pkt, tmp,
 		&ipa3_ctx->wc_memb.wlan_comm_desc_list, link) {
 		list_del(&rx_pkt->link);
-		dma_unmap_single(dev, rx_pkt->data.dma_addr,
+		dma_unmap_single(ipa3_ctx->pdev, rx_pkt->data.dma_addr,
 				IPA_WLAN_RX_BUFF_SZ, DMA_FROM_DEVICE);
 		dev_kfree_skb_any(rx_pkt->data.skb);
 		kmem_cache_free(ipa3_ctx->rx_pkt_wrapper_cache, rx_pkt);
@@ -3633,13 +3352,6 @@ static void ipa3_alloc_wlan_rx_common_cache(u32 size)
 	struct ipa3_rx_pkt_wrapper *rx_pkt;
 	int rx_len_cached = 0;
 	gfp_t flag = GFP_NOWAIT | __GFP_NOWARN;
-	struct device *dev;
-
-	dev = ipa3_get_wlan_device();
-	if (dev == NULL) {
-		IPAERR("Unable to get device information");
-		return;
-	}
 
 	rx_len_cached = ipa3_ctx->wc_memb.wlan_comm_total_cnt;
 	while (rx_len_cached < size) {
@@ -3659,9 +3371,9 @@ static void ipa3_alloc_wlan_rx_common_cache(u32 size)
 			goto fail_skb_alloc;
 		}
 		ptr = skb_put(rx_pkt->data.skb, IPA_WLAN_RX_BUFF_SZ);
-		rx_pkt->data.dma_addr = dma_map_single(dev, ptr,
+		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
 				IPA_WLAN_RX_BUFF_SZ, DMA_FROM_DEVICE);
-		if (dma_mapping_error(dev, rx_pkt->data.dma_addr)) {
+		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
 			IPAERR("dma_map_single failure %pK for %pK\n",
 			       (void *)rx_pkt->data.dma_addr, ptr);
 			goto fail_dma_mapping;
@@ -3709,21 +3421,12 @@ static void ipa3_first_replenish_rx_cache(struct ipa3_sys_context *sys)
 	int rx_len_cached = 0;
 	struct gsi_xfer_elem gsi_xfer_elem_array[IPA_REPL_XFER_MAX];
 	gfp_t flag = GFP_NOWAIT | __GFP_NOWARN;
-	struct device *dev;
 
 	rx_len_cached = sys->len;
 
 	/* start replenish only when buffers go lower than the threshold */
 	if (sys->rx_pool_sz - sys->len < IPA_REPL_XFER_THRESH)
 		return;
-
-	dev = ipa3_ctx->pdev;
-	if (IPA_CLIENT_IS_WLAN_CONS(sys->ep->client))
-		dev = ipa3_get_wlan_device();
-	if (dev == NULL) {
-		IPAERR("Unable to get device information");
-		return;
-	}
 
 	while (rx_len_cached < sys->rx_pool_sz) {
 		rx_pkt = kmem_cache_zalloc(ipa3_ctx->rx_pkt_wrapper_cache,
@@ -3742,10 +3445,10 @@ static void ipa3_first_replenish_rx_cache(struct ipa3_sys_context *sys)
 			goto fail_skb_alloc;
 		}
 		ptr = skb_put(rx_pkt->data.skb, sys->rx_buff_sz);
-		rx_pkt->data.dma_addr = dma_map_single(dev, ptr,
+		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
 						     sys->rx_buff_sz,
 						     DMA_FROM_DEVICE);
-		if (dma_mapping_error(dev, rx_pkt->data.dma_addr)) {
+		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
 			IPAERR("dma_map_single failure %pK for %pK\n",
 			       (void *)rx_pkt->data.dma_addr, ptr);
 			goto fail_dma_mapping;
@@ -3824,18 +3527,8 @@ static void ipa3_replenish_rx_cache(struct ipa3_sys_context *sys)
 	int rx_len_cached = 0;
 	struct gsi_xfer_elem gsi_xfer_elem_array[IPA_REPL_XFER_MAX];
 	gfp_t flag = GFP_NOWAIT | __GFP_NOWARN;
-	struct device *dev;
 
 	rx_len_cached = sys->len;
-
-	dev = ipa3_ctx->pdev;
-	if (IPA_CLIENT_IS_WLAN_CONS(sys->ep->client))
-		dev = ipa3_get_wlan_device();
-	if(dev == NULL)
-	{
-		IPAERR("Unable to get device information");
-		return;
-	}
 
 	/* start replenish only when buffers go lower than the threshold */
 	if (sys->rx_pool_sz - sys->len < IPA_REPL_XFER_THRESH)
@@ -3857,10 +3550,10 @@ static void ipa3_replenish_rx_cache(struct ipa3_sys_context *sys)
 			goto fail_skb_alloc;
 		}
 		ptr = skb_put(rx_pkt->data.skb, sys->rx_buff_sz);
-		rx_pkt->data.dma_addr = dma_map_single(dev, ptr,
+		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
 						     sys->rx_buff_sz,
 						     DMA_FROM_DEVICE);
-		if (dma_mapping_error(dev, rx_pkt->data.dma_addr)) {
+		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
 			IPAERR("dma_map_single failure %pK for %pK\n",
 			       (void *)rx_pkt->data.dma_addr, ptr);
 			goto fail_dma_mapping;
@@ -4100,8 +3793,6 @@ static void ipa3_fast_replenish_rx_cache(struct ipa3_sys_context *sys)
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.low_lat_rx_empty);
 		else if (sys->ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS)
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.rmnet_ll_rx_empty);
-		else if (IPA_CLIENT_IS_IPSEC_WAN_CONS(sys->ep->client))
-			IPA_STATS_INC_CNT(ipa3_ctx->stats.wan_rx_empty_ipsec);
 		else
 			WARN_ON_RATELIMIT_IPA(1);
 		queue_delayed_work(sys->wq, &sys->replenish_rx_work,
@@ -4130,21 +3821,13 @@ static void ipa3_replenish_rx_work_func(struct work_struct *work)
  */
 static void free_rx_pkt(void *chan_user_data, void *xfer_user_data)
 {
+
 	struct ipa3_rx_pkt_wrapper *rx_pkt = (struct ipa3_rx_pkt_wrapper *)
 		xfer_user_data;
 	struct ipa3_sys_context *sys = (struct ipa3_sys_context *)
 		chan_user_data;
-	struct device *dev;
 
-	dev = ipa3_ctx->pdev;
-	if (IPA_CLIENT_IS_WLAN_CONS(sys->ep->client))
-		dev = ipa3_get_wlan_device();
-	if (dev == NULL) {
-		IPAERR("Unable to get device information");
-		return;
-	}
-
-	dma_unmap_single(dev, rx_pkt->data.dma_addr,
+	dma_unmap_single(ipa3_ctx->pdev, rx_pkt->data.dma_addr,
 		sys->rx_buff_sz, DMA_FROM_DEVICE);
 	sys->free_skb(rx_pkt->data.skb);
 	kmem_cache_free(ipa3_ctx->rx_pkt_wrapper_cache, rx_pkt);
@@ -4163,9 +3846,9 @@ static void free_rx_page(void *chan_user_data, void *xfer_user_data)
 		xfer_user_data;
 
 	if (!rx_pkt->page_data.is_tmp_alloc) {
+		spin_lock_bh(&rx_pkt->sys->common_sys->spinlock);
 		list_del_init(&rx_pkt->link);
 		page_ref_dec(rx_pkt->page_data.page);
-		spin_lock_bh(&rx_pkt->sys->common_sys->spinlock);
 		/* Add the element to head. */
 		list_add(&rx_pkt->link,
 			&rx_pkt->sys->page_recycle_repl->page_repl_head);
@@ -4173,7 +3856,6 @@ static void free_rx_page(void *chan_user_data, void *xfer_user_data)
 	} else {
 		dma_unmap_page(ipa3_ctx->pdev, rx_pkt->page_data.dma_addr,
 			rx_pkt->len, DMA_FROM_DEVICE);
-		ipa3_clear_page_dma_addr(rx_pkt->page_data.page);
 		__free_pages(rx_pkt->page_data.page, rx_pkt->page_data.page_order);
 		kmem_cache_free(ipa3_ctx->rx_pkt_wrapper_cache, rx_pkt);
 	}
@@ -4189,27 +3871,18 @@ static void ipa3_cleanup_rx(struct ipa3_sys_context *sys)
 	struct ipa3_rx_pkt_wrapper *r;
 	u32 head;
 	u32 tail;
-	struct device *dev;
 
 	/*
 	 * buffers not consumed by gsi are cleaned up using cleanup callback
 	 * provided to gsi
 	 */
 
-	dev = ipa3_ctx->pdev;
-	if (IPA_CLIENT_IS_WLAN_CONS(sys->ep->client))
-		dev = ipa3_get_wlan_device();
-	if (dev == NULL) {
-		IPAERR("Unable to get device information");
-		return;
-	}
-
 	spin_lock_bh(&sys->spinlock);
 	list_for_each_entry_safe(rx_pkt, r,
 				 &sys->rcycl_list, link) {
 		list_del(&rx_pkt->link);
 		if (rx_pkt->data.dma_addr)
-			dma_unmap_single(dev, rx_pkt->data.dma_addr,
+			dma_unmap_single(ipa3_ctx->pdev, rx_pkt->data.dma_addr,
 				sys->rx_buff_sz, DMA_FROM_DEVICE);
 		else
 			IPADBG("DMA address already freed\n");
@@ -4224,17 +3897,16 @@ static void ipa3_cleanup_rx(struct ipa3_sys_context *sys)
 		while (head != tail) {
 			rx_pkt = sys->repl->cache[head];
 			if (sys->repl_hdlr != ipa3_replenish_rx_page_recycle) {
-				dma_unmap_single(dev,
+				dma_unmap_single(ipa3_ctx->pdev,
 					rx_pkt->data.dma_addr,
 					sys->rx_buff_sz,
 					DMA_FROM_DEVICE);
 				sys->free_skb(rx_pkt->data.skb);
 			} else {
-				dma_unmap_page(dev,
+				dma_unmap_page(ipa3_ctx->pdev,
 					rx_pkt->page_data.dma_addr,
 					rx_pkt->len,
 					DMA_FROM_DEVICE);
-				ipa3_clear_page_dma_addr(rx_pkt->page_data.page);
 				__free_pages(rx_pkt->page_data.page, rx_pkt->page_data.page_order);
 			}
 			kmem_cache_free(ipa3_ctx->rx_pkt_wrapper_cache,
@@ -4245,55 +3917,11 @@ static void ipa3_cleanup_rx(struct ipa3_sys_context *sys)
 		kfree(sys->repl->cache);
 		kfree(sys->repl);
 		sys->repl = NULL;
+		if (sys->ep->client == IPA_CLIENT_APPS_WAN_CONS ||
+			sys->ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS) {
+			rmnet_mem_unregister_notifier(&ipa3_rmnet_mem_blk);
+		}
 	}
-}
-
-#if defined(CONFIG_IPA_IPSEC)
-/**
- * xmit_ipsec_frag_ul() - handler for IPsec up-link fragments packets
- * @skb: the packet to send
- *
- * IPsec fragments tx handler.
- * Re-inject the fragments to IPA on the encap consumer pipe
- * using packet_init_ex IC.
- *
- * IPA HW performs encapsulation on the fragments
- * and sends the packets to destination.
- *
- * Returns:	0 on success, negative on failure
- */
-int xmit_ipsec_frag_ul(struct sk_buff *skb)
-{
-	struct ipa_tx_meta meta = {0};
-
-	if (skb->ipa_skb_cb.sa_idx >= IPA_IPSEC_MAX_SA_NUM) {
-		IPAERR("sa_idx %u is invalid, free frag ul skb \n", skb->ipa_skb_cb.sa_idx);
-		kfree_skb(skb);
-		return -EINVAL;
-	}
-
-	meta.pkt_init_dst_ep_valid = 1;
-	meta.pkt_init_dst_ep_remote = 1;
-	meta.pkt_init_dst_ep = 0xff;
-	return ipa_tx_dp(IPA_CLIENT_IPSEC_ENCAP_PROD, skb, &meta);
-}
-#endif
-
-/*
- * ipa3_lan_rx_data_ptr - return a pointer to the start of the payload
- *
- * Mirrors the rmnet_map_data_ptr() pattern from the datarmnet driver.
- * Page-recycling delivers LAN RX SKBs whose entire payload sits in frag 0
- * (alloc_skb(0) + skb_add_rx_frag), leaving the linear area empty.
- * After each pskb_pull() the frag offset is adjusted, so skb_frag_address()
- * always reflects the current parse position in the page.
- * For ordinary linear SKBs (non-page-recycling path) skb->data is returned.
- */
-static inline unsigned char *ipa3_lan_rx_data_ptr(struct sk_buff *skb)
-{
-	if (skb_is_nonlinear(skb) && skb->len == skb->data_len)
-		return skb_frag_address(skb_shinfo(skb)->frags);
-	return skb->data;
 }
 
 static struct sk_buff *ipa3_skb_copy_for_client(struct sk_buff *skb, int len)
@@ -4310,58 +3938,11 @@ static struct sk_buff *ipa3_skb_copy_for_client(struct sk_buff *skb, int len)
 	if (likely(skb2)) {
 		/* Set the data pointer */
 		skb_reserve(skb2, IPA_RX_BUFF_CLIENT_HEADROOM);
-		/*
-		 * Use skb_copy_bits() instead of memcpy(skb->data) so that
-		 * page-recycled SKBs (where all data lives in frag 0) are
-		 * handled correctly without requiring prior linearization.
-		 */
-		if (unlikely(skb_copy_bits(skb, 0, skb2->data, len))) {
-			dev_kfree_skb_any(skb2);
-			return NULL;
-		}
+		memcpy(skb2->data, skb->data, len);
 		skb2->len = len;
 		skb_set_tail_pointer(skb2, len);
 	}
 
-	return skb2;
-}
-
-/*
- * ipa3_skb_frag_for_client - create a paged sub-SKB referencing the same
- * page as the source SKB (zero-copy).
- *
- * Used for LAN_COAL_CONS in page-recycling mode.  The new SKB gets its own
- * page reference via skb_append_pagefrags (which calls get_page internally),
- * so the page stays alive until every sub-SKB created from this coal page is
- * freed by the stack.  At that point the ref count returns to 1 and the page
- * is recycled by ipa3_get_free_page().
- *
- * The caller must ensure skb is page-backed (skb->len == skb->data_len).
- */
-static struct sk_buff *ipa3_skb_frag_for_client(struct sk_buff *skb, int len)
-{
-	skb_frag_t *frag0 = &skb_shinfo(skb)->frags[0];
-	struct page *page  = skb_frag_page(frag0);
-	u32          off   = skb_frag_off(frag0);
-	struct sk_buff *skb2;
-
-	skb2 = alloc_skb(0, GFP_ATOMIC);
-	if (unlikely(!skb2))
-		return NULL;
-
-#if (KERNEL_VERSION(6, 5, 0) > LINUX_VERSION_CODE)
-	if (unlikely(skb_append_pagefrags(skb2, page, off, len, MAX_SKB_FRAGS))) {
-#else
-	if (unlikely(skb_append_pagefrags(skb2, page, off, len,
-					  MAX_SKB_FRAGS))) {
-#endif
-		kfree_skb(skb2);
-		return NULL;
-	}
-
-	skb2->data_len  = len;
-	skb2->len       = len;
-	skb2->truesize += len;
 	return skb2;
 }
 
@@ -4380,10 +3961,10 @@ static int ipa3_lan_rx_pyld_hdlr(struct sk_buff *skb,
 	unsigned long unused = IPA_GENERIC_RX_BUFF_BASE_SZ - used;
 	struct ipa3_tx_pkt_wrapper *tx_pkt = NULL;
 	unsigned long ptr;
-	enum ipa_client_type clnt;
-	int rc_client;
+	enum ipa_client_type type;
+	const char *devname = "";
 
-	IPA_DUMP_BUFF(ipa3_lan_rx_data_ptr(skb), 0, skb->len);
+	IPA_DUMP_BUFF(skb->data, 0, skb->len);
 
 	if (skb->len == 0) {
 		IPAERR("ZLT packet arrived to AP\n");
@@ -4416,8 +3997,7 @@ static int ipa3_lan_rx_pyld_hdlr(struct sk_buff *skb,
 						0, sys->len_rem, GFP_ATOMIC);
 				if (likely(skb2)) {
 					memcpy(skb_put(skb2, sys->len_rem),
-						ipa3_lan_rx_data_ptr(skb),
-						sys->len_rem);
+						skb->data, sys->len_rem);
 					skb_trim(skb2,
 						skb2->len - sys->len_pad);
 					skb2->truesize = skb2->len +
@@ -4434,7 +4014,7 @@ static int ipa3_lan_rx_pyld_hdlr(struct sk_buff *skb,
 				}
 				dev_kfree_skb_any(sys->prev_skb);
 			}
-			pskb_pull(skb, sys->len_rem);
+			skb_pull(skb, sys->len_rem);
 			sys->prev_skb = NULL;
 			sys->len_rem = 0;
 			sys->len_pad = 0;
@@ -4448,8 +4028,7 @@ static int ipa3_lan_rx_pyld_hdlr(struct sk_buff *skb,
 						skb->len, GFP_ATOMIC);
 				if (likely(skb2)) {
 					memcpy(skb_put(skb2, skb->len),
-						ipa3_lan_rx_data_ptr(skb),
-						skb->len);
+						skb->data, skb->len);
 				} else {
 					IPAERR("copy expand failed\n");
 				}
@@ -4478,10 +4057,20 @@ begin:
 			goto out;
 		}
 
-		ipahal_pkt_status_parse(ipa3_lan_rx_data_ptr(skb), &status);
+		ipahal_pkt_status_parse(skb->data, &status);
 		IPADBG_LOW("STATUS opcode=%d src=%d dst=%d len=%d\n",
 				status.status_opcode, status.endp_src_idx,
 				status.endp_dest_idx, status.pkt_len);
+		if (atomic_read(&ipa3_ctx->is_suspend_mode_enabled)) {
+			atomic_set(&ipa3_ctx->is_suspend_mode_enabled, 0);
+			type = ipa3_get_client_by_pipe(status.endp_src_idx);
+			IPAERR("Client %s woke up the system\n", ipa_clients_strings[type]);
+
+			if (skb && skb->dev)
+				devname = skb->dev->name;
+
+			trace_ipa_tx_dp(skb, devname, sys->ep->client);
+		}
 		if (sys->status_stat) {
 			sys->status_stat->status[sys->status_stat->curr] =
 				status;
@@ -4495,7 +4084,6 @@ begin:
 		case IPAHAL_PKT_STATUS_OPCODE_PACKET:
 		case IPAHAL_PKT_STATUS_OPCODE_SUSPENDED_PACKET:
 		case IPAHAL_PKT_STATUS_OPCODE_PACKET_2ND_PASS:
-		case IPAHAL_PKT_STATUS_OPCODE_PACKET_3RD_PASS:
 		case IPAHAL_PKT_STATUS_OPCODE_DCMP:
 			break;
 		case IPAHAL_PKT_STATUS_OPCODE_NEW_FRAG_RULE:
@@ -4503,15 +4091,17 @@ begin:
 			IPAERR_RL("STATUS opcode=%d src=%d dst=%d src ip=%x\n",
 				status.status_opcode, status.endp_src_idx,
 				status.endp_dest_idx, status.src_ip_addr);
-			pskb_pull(skb, pkt_status_sz);
+			skb_pull(skb, pkt_status_sz);
 			continue;
 		default:
 			IPAERR_RL("unsupported opcode(%d)\n",
 				status.status_opcode);
-			pskb_pull(skb, pkt_status_sz);
+			skb_pull(skb, pkt_status_sz);
 			continue;
 		}
 
+		IPA_STATS_EXCP_CNT(status.exception,
+				ipa3_ctx->stats.rx_excp_pkts);
 		if (status.endp_dest_idx >= ipa3_ctx->ipa_num_pipes ||
 			status.endp_src_idx >= ipa3_ctx->ipa_num_pipes) {
 			IPAERR_RL("status fields invalid\n");
@@ -4522,24 +4112,19 @@ begin:
 			/* HW gave an unexpected status */
 			ipa_assert();
 		}
-
-		rc_client = get_rc_client(status.endp_src_idx);
-		IPA_STATS_EXCP_CNT(status.exception,
-				ipa3_ctx->stats.rx_excp_pkts[rc_client]);
-
 		if (IPAHAL_PKT_STATUS_MASK_FLAG_VAL(
 			IPAHAL_PKT_STATUS_MASK_TAG_VALID_SHFT, &status)) {
 			struct ipa3_tag_completion *comp;
 
 			IPADBG_LOW("TAG packet arrived\n");
 			if (status.tag_info == IPA_COOKIE) {
-				pskb_pull(skb, pkt_status_sz);
+				skb_pull(skb, pkt_status_sz);
 				if (skb->len < sizeof(comp)) {
 					IPAERR("TAG arrived without packet\n");
 					goto out;
 				}
-				memcpy(&comp, ipa3_lan_rx_data_ptr(skb), sizeof(comp));
-				pskb_pull(skb, sizeof(comp));
+				memcpy(&comp, skb->data, sizeof(comp));
+				skb_pull(skb, sizeof(comp));
 				complete(&comp->comp);
 				if (atomic_dec_return(&comp->cnt) == 0)
 					kfree(comp);
@@ -4552,10 +4137,10 @@ begin:
 		}
 		if (status.pkt_len == 0) {
 			IPADBG_LOW("Skip aggr close status\n");
-			pskb_pull(skb, pkt_status_sz);
+			skb_pull(skb, pkt_status_sz);
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.aggr_close);
 			IPA_STATS_DEC_CNT(ipa3_ctx->stats.rx_excp_pkts
-				[rc_client][IPAHAL_PKT_STATUS_EXCEPTION_NONE]);
+				[IPAHAL_PKT_STATUS_EXCEPTION_NONE]);
 			continue;
 		}
 
@@ -4605,23 +4190,8 @@ begin:
 				sys->drop_packet = true;
 			}
 
-			/*
-			 * Build a sub-SKB for the coal packet.  For the page-
-			 * recycling path on LAN_COAL_CONS we reference the same
-			 * page frag instead of copying (zero-copy).  For all other
-			 * paths (linear SKBs or non-coal clients) the copy path is
-			 * unchanged.
-			 */
-			if (sys->repl_hdlr == ipa3_replenish_rx_page_recycle &&
-			    sys->ep->client == IPA_CLIENT_APPS_LAN_COAL_CONS &&
-			    skb->len == skb->data_len)
-				skb2 = ipa3_skb_frag_for_client(skb,
-					min(status.pkt_len + pkt_status_sz,
-					    skb->len));
-			else
-				skb2 = ipa3_skb_copy_for_client(skb,
-					min(status.pkt_len + pkt_status_sz,
-					    skb->len));
+			skb2 = ipa3_skb_copy_for_client(skb,
+				min(status.pkt_len + pkt_status_sz, skb->len));
 			if (likely(skb2)) {
 				if (skb->len < len + pkt_status_sz) {
 					IPADBG_LOW("SPL skb len %d len %d\n",
@@ -4630,7 +4200,7 @@ begin:
 					sys->len_rem = len - skb->len +
 						pkt_status_sz;
 					sys->len_pad = pad_len_byte;
-					pskb_pull(skb, skb->len);
+					skb_pull(skb, skb->len);
 				} else {
 					skb_trim(skb2, status.pkt_len +
 							pkt_status_sz);
@@ -4651,28 +4221,17 @@ begin:
 						sys->drop_packet = true;
 						dev_kfree_skb_any(skb2);
 					} else {
-						/*
-						 * used_align is 0 for page-recycled SKBs
-						 * (alloc_skb(0) zeroes skb->cb).  The
-						 * scaling factor is only meaningful for
-						 * pre-allocated linear buffers; skip it to
-						 * avoid division by zero.
-						 */
-						if (used_align)
-							skb2->truesize = skb2->len +
-							sizeof(struct sk_buff) +
-							(ALIGN(len +
-							pkt_status_sz, 32) *
-							unused / used_align);
-						else
-							skb2->truesize = skb2->len +
-							sizeof(struct sk_buff);
+						skb2->truesize = skb2->len +
+						sizeof(struct sk_buff) +
+						(ALIGN(len +
+						pkt_status_sz, 32) *
+						unused / used_align);
 						sys->ep->client_notify(
 							sys->ep->priv,
 							IPA_RECEIVE,
 							(unsigned long)(skb2));
 					}
-					pskb_pull(skb, len + pkt_status_sz);
+					skb_pull(skb, len + pkt_status_sz);
 				}
 			} else {
 				IPAERR("fail to alloc skb\n");
@@ -4681,70 +4240,29 @@ begin:
 					sys->len_rem = len - skb->len +
 						pkt_status_sz;
 					sys->len_pad = pad_len_byte;
-					pskb_pull(skb, skb->len);
+					skb_pull(skb, skb->len);
 				} else {
-					pskb_pull(skb, len + pkt_status_sz);
+					skb_pull(skb, len + pkt_status_sz);
 				}
 			}
 			/* TX comp */
 			ipa3_wq_write_done_status(src_pipe, tx_pkt);
 			IPADBG_LOW("tx comp imp for %d\n", src_pipe);
-			if (sys->drop_packet) {
-				if (ipa3_ctx->is_rc_log_enabled) {
-					IPADBG("drop pkt status_opcode=0x%x exception=0x%x status_mask=0x%x pkt_len=0x%x\n",
-						status.status_opcode, status.exception,
-						status.status_mask, status.pkt_len);
-					IPADBG("endp_src_idx=0x%x endp_dest_idx=0x%x metadata=0x%x\n",
-						status.endp_src_idx, status.endp_dest_idx,
-						status.metadata);
-					IPADBG("flt_miss=0x%x flt_rule_id=0x%x rt_local=0x%x rt_hash=0x%x\n",
-						status.flt_miss, status.flt_rule_id,
-						status.rt_local, status.rt_hash);
-					IPADBG("ucp=0x%x rt_tbl_idx=0x%x rt_miss=0x%x rt_rule_id=0x%x\n",
-						status.ucp, status.rt_tbl_idx,
-						status.rt_miss, status.rt_rule_id);
-					IPADBG("nat_hit=0x%x nat_entry_idx=0x%x nat_type=0x%x\n",
-						status.nat_hit, status.nat_entry_idx,
-						status.nat_type);
-				}
-				clnt = ipa3_get_real_client_by_pipe(src_pipe);
-				if(IPA_CLIENT_IS_Q6_PROD(clnt) ||
-					IPA_CLIENT_IS_ETH_PROD_ENUM(clnt) ||
-					is_wlan_sta_pkt(&status)) {
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.rx_excp_pkts
-					[rc_client][IPAHAL_PKT_STATUS_EXCEPTION_DROP_DL]);
-				} else {
-					IPA_STATS_INC_CNT(ipa3_ctx->stats.rx_excp_pkts
-					[rc_client][IPAHAL_PKT_STATUS_EXCEPTION_DROP_UL]);
-				}
-			}
 		} else {
 			/* TX comp */
 			ipa3_wq_write_done_status(status.endp_src_idx, tx_pkt);
 			IPADBG_LOW("tx comp exp for %d\n",
 				status.endp_src_idx);
-			pskb_pull(skb, pkt_status_sz);
+			skb_pull(skb, pkt_status_sz);
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.stat_compl);
 			IPA_STATS_DEC_CNT(ipa3_ctx->stats.rx_excp_pkts
-				[rc_client][IPAHAL_PKT_STATUS_EXCEPTION_NONE]);
+				[IPAHAL_PKT_STATUS_EXCEPTION_NONE]);
 		}
 		tx_pkt = NULL;
 	}
 
 out:
-	/*
-	 * For page-recycling, the incoming skb was allocated by
-	 * handle_page_completion() via alloc_skb(0).  pskb_pull() has
-	 * already decremented the frag page ref as data was consumed; any
-	 * remaining frag ref is released properly by dev_kfree_skb_any().
-	 * ipa3_skb_recycle() must NOT be used here: it memsets shinfo
-	 * without calling put_page(), which would leak the page ref.
-	 * For the SKB-backed path ipa3_skb_recycle() remains correct.
-	 */
-	if (sys->repl_hdlr == ipa3_replenish_rx_page_recycle)
-		dev_kfree_skb_any(skb);
-	else
-		ipa3_skb_recycle(skb);
+	ipa3_skb_recycle(skb);
 	return 0;
 }
 
@@ -4824,7 +4342,7 @@ bail:
 	return 0;
 }
 
-static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
+static int ipa3_wan_rx_pyld_hdlr(struct sk_buff *skb,
 		struct ipa3_sys_context *sys)
 {
 	struct ipahal_pkt_status status;
@@ -4833,12 +4351,24 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 	struct sk_buff *skb2;
 	u16 pkt_len_with_pad;
 	u32 qmap_hdr;
+	int checksum_trailer_exists;
 	int frame_len;
-	enum ipa_client_type client;
+	int ep_idx;
 	unsigned int used = *(unsigned int *)skb->cb;
 	unsigned int used_align = ALIGN(used, 32);
 	unsigned long unused = IPA_GENERIC_RX_BUFF_BASE_SZ - used;
 
+	IPA_DUMP_BUFF(skb->data, 0, skb->len);
+	if (skb->len == 0) {
+		IPAERR("ZLT\n");
+		goto bail;
+	}
+
+	if (ipa3_ctx->ipa_client_apps_wan_cons_agg_gro) {
+		sys->ep->client_notify(sys->ep->priv,
+			IPA_RECEIVE, (unsigned long)(skb));
+		return 0;
+	}
 	if (sys->repl_hdlr == ipa3_replenish_rx_cache_recycle) {
 		IPAERR("Recycle should enable only with GRO Aggr\n");
 		ipa_assert();
@@ -4859,12 +4389,11 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 			WARN_ON(1);
 			goto bail;
 		}
-
 		ipahal_pkt_status_parse(skb->data, &status);
 		skb_data = skb->data;
-		IPADBG_LOW("STATUS opcode=%d exception=%s src=%d dst=%d len=%d ttl_dec=%d\n",
-			status.status_opcode, ipahal_pkt_status_exception_str(status.exception),
-			status.endp_src_idx, status.endp_dest_idx, status.pkt_len, status.ttl_dec);
+		IPADBG_LOW("STATUS opcode=%d src=%d dst=%d len=%d ttl_dec=%d\n",
+			status.status_opcode, status.endp_src_idx, status.endp_dest_idx,
+			status.pkt_len, status.ttl_dec);
 
 		if (sys->status_stat) {
 			sys->status_stat->status[sys->status_stat->curr] =
@@ -4874,14 +4403,14 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 				sys->status_stat->curr = 0;
 		}
 
-		switch (status.status_opcode) {
-		case IPAHAL_PKT_STATUS_OPCODE_PACKET:
-		case IPAHAL_PKT_STATUS_OPCODE_DROPPED_PACKET:
-		case IPAHAL_PKT_STATUS_OPCODE_PACKET_2ND_PASS:
-		case IPAHAL_PKT_STATUS_OPCODE_PACKET_3RD_PASS:
-			break;
-		default:
-			IPAERR("unsupported opcode(%d)\n", status.status_opcode);
+		if ((status.status_opcode !=
+			IPAHAL_PKT_STATUS_OPCODE_DROPPED_PACKET) &&
+			(status.status_opcode !=
+			IPAHAL_PKT_STATUS_OPCODE_PACKET) &&
+			(status.status_opcode !=
+			IPAHAL_PKT_STATUS_OPCODE_PACKET_2ND_PASS)) {
+			IPAERR("unsupported opcode(%d)\n",
+				status.status_opcode);
 			skb_pull(skb, pkt_status_sz);
 			continue;
 		}
@@ -4895,7 +4424,6 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 			WARN_ON(1);
 			goto bail;
 		}
-
 		if (status.pkt_len == 0) {
 			IPADBG_LOW("Skip aggr close status\n");
 			skb_pull(skb, pkt_status_sz);
@@ -4903,15 +4431,13 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 			IPA_STATS_INC_CNT(ipa3_ctx->stats.wan_aggr_close);
 			continue;
 		}
-
-		client = ipa3_get_client_mapping((int)(status.endp_dest_idx));
-		if (!(IPA_CLIENT_IS_WAN_CONS(client) || IPA_CLIENT_IS_IPSEC_WAN_CONS(client))) {
-
-			IPAERR("expected WAN_CONS received EP%d, client %d\n", status.endp_dest_idx, client);
+		ep_idx = ipa_get_ep_mapping(IPA_CLIENT_APPS_WAN_CONS);
+		if (status.endp_dest_idx != ep_idx) {
+			IPAERR("expected endp_dest_idx %d received %d\n",
+					ep_idx, status.endp_dest_idx);
 			WARN_ON(1);
 			goto bail;
 		}
-
 		/* RX data */
 		if (skb->len == pkt_status_sz) {
 			IPAERR("Ins header in next buffer\n");
@@ -4920,14 +4446,23 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 		}
 		qmap_hdr = *(u32 *)(skb_data + pkt_status_sz);
 		/*
-		 * Take the pkt_len_with_pad from the last 4 bytes of the QMAP header
+		 * Take the pkt_len_with_pad from the last 2 bytes of the QMAP
+		 * header
 		 */
 
-		/* QMAP is BE: convert the pkt_len field from BE to LE */
+		/*QMAP is BE: convert the pkt_len field from BE to LE*/
 		pkt_len_with_pad = ntohs((qmap_hdr>>16) & 0xffff);
 		IPADBG_LOW("pkt_len with pad %d\n", pkt_len_with_pad);
+		/*get the CHECKSUM_PROCESS bit*/
+		checksum_trailer_exists = IPAHAL_PKT_STATUS_MASK_FLAG_VAL(
+			IPAHAL_PKT_STATUS_MASK_CKSUM_PROCESS_SHFT, &status);
+		IPADBG_LOW("checksum_trailer_exists %d\n",
+				checksum_trailer_exists);
 
-		frame_len = pkt_status_sz + IPA_DL_CHECKSUM_LENGTH + pkt_len_with_pad;
+		frame_len = pkt_status_sz + IPA_QMAP_HEADER_LENGTH +
+			    pkt_len_with_pad;
+		if (checksum_trailer_exists)
+			frame_len += IPA_DL_CHECKSUM_LENGTH;
 		IPADBG_LOW("frame_len %d\n", frame_len);
 
 		skb2 = skb_clone(skb, GFP_KERNEL);
@@ -4937,13 +4472,15 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 			 * payload split across 2 buff
 			 */
 			if (skb->len < frame_len) {
-				IPADBG_LOW("SPL skb len %d len %d\n", skb->len, frame_len);
+				IPADBG_LOW("SPL skb len %d len %d\n",
+						skb->len, frame_len);
 				sys->prev_skb = skb2;
 				sys->len_rem = frame_len - skb->len;
 				skb_pull(skb, skb->len);
 			} else {
 				skb_trim(skb2, frame_len);
-				IPADBG_LOW("rx avail for %d\n", status.endp_dest_idx);
+				IPADBG_LOW("rx avail for %d\n",
+						status.endp_dest_idx);
 				IPADBG_LOW(
 					"removing Status element from skb and sending to WAN client");
 				skb_pull(skb2, pkt_status_sz);
@@ -4951,21 +4488,9 @@ static int ipa3_wan_rx_pyld_status_hdlr(struct sk_buff *skb,
 					sizeof(struct sk_buff) +
 					(ALIGN(frame_len, 32) *
 					 unused / used_align);
-#ifdef CONFIG_IPA_IPSEC
-				if (ipa_ipsec_enabled()) {
-					IPADBG_LOW(
-						"Calling ipa_ipsec_rx_update_sec_path with metadata: 0x%08X\n",
-						status.metadata);
-					ipa_ipsec_rx_update_sec_path(skb2, htonl(status.metadata));
-				}
-#endif
 				sys->ep->client_notify(sys->ep->priv,
 					IPA_RECEIVE, (unsigned long)(skb2));
-				if (skb->len - frame_len >= skb->data_len)
-					skb_pull(skb, frame_len);
-				else
-					goto bail;
-
+				skb_pull(skb, frame_len);
 			}
 		} else {
 			IPAERR("fail to clone\n");
@@ -4983,24 +4508,6 @@ bail:
 	return 0;
 }
 
-static int ipa3_wan_rx_pyld_hdlr(struct sk_buff *skb,
-	struct ipa3_sys_context *sys) {
-
-	IPA_DUMP_BUFF(skb->data, 0, skb->len);
-	if (skb->len == 0) {
-		IPAERR("ZLT\n");
-		return 0;
-	}
-
-	if (ipa3_ctx->ipa_client_apps_wan_cons_agg_gro) {
-		sys->ep->client_notify(sys->ep->priv,
-			IPA_RECEIVE, (unsigned long)(skb));
-		return 0;
-	}
-
-	return ipa3_wan_rx_pyld_status_hdlr(skb, sys);
-}
-
 static struct sk_buff *ipa3_get_skb_ipa_rx(unsigned int len, gfp_t flags)
 {
 	return __dev_alloc_skb(len, flags);
@@ -5011,231 +4518,6 @@ static void ipa_free_skb_rx(struct sk_buff *skb)
 	dev_kfree_skb_any(skb);
 }
 
-static void ipa3_wdi_extact_ast_info(struct sk_buff *skb, u32 metadata,
-	u8 ucp, struct ipa_ast_info_type *ast_info)
-{
-	u8 *buff = (u8 *)skb->data;
-	u16 cb_value = 0;
-
-/*
- * Pine RX TLV headers.
- * <28 bytes of rx_msdu_end_tlv> + <16 bytes of attn_tlv> +
- * <48 bytes of rx_msdu_start tlv>.
- *
- * HMT RX TLV headers.
- *
- * 1st TLV
- * <1 [15:0] Sa_sw_peer_id> + <1 [23] Sa_is_valid> +
- * <2 [15:0] Sa_index>
- *
- * 2nd TLV
- * <11	[5]	Mac_addr_ad4_valid>
- *
- * GSI will send us 12 byte of TLV with the above fields
- */
-
-	if ((ipa_get_wdi_version() == IPA_WDI_3_V2) ||
-		ipa_get_wdi_version() == IPA_WDI_5) {
-		/* Incremental offset for sa_peer_id. */
-		ast_info->sa_peer_id = *((u16 *)buff);
-	}
-
-/* Incremental offset for sa_vlid bit. */
-#define IPA_WDI_AST_SA_VALID_INC_OFFST 2
-#define IPA_WDI_AST_SA_VALID_MSK 0x80
-
-	buff += IPA_WDI_AST_SA_VALID_INC_OFFST;
-
-	ast_info->sa_valid = *buff & IPA_WDI_AST_SA_VALID_MSK;
-
-/* Incremental offset for sa_idx bit. */
-#define IPA_WDI_AST_SA_IDX_INC_OFFST 2
-
-	buff += IPA_WDI_AST_SA_IDX_INC_OFFST;
-
-	ast_info->sa_idx = *((u16 *)buff);
-
-/* Incremental offset for sa_peer_id. */
-#define IPA_WDI_AST_SA_PEER_ID_INC_OFFST 14
-	/* Pine offset */
-	if (ipa_get_wdi_version() == IPA_WDI_3) {
-		buff += IPA_WDI_AST_SA_PEER_ID_INC_OFFST;
-		ast_info->sa_peer_id = *((u16 *)buff);
-	}
-
-/* Incremental offset for mac_addr4_valid bit. */
-#define IPA_WDI_AST_MAC_ADDR4_VALID_VALID_INC_OFFST_HMT 4
-#define IPA_WDI_AST_MAC_ADDR4_VALID_VALID_INC_OFFST_PINE 74
-#define IPA_WDI_AST_MAC_ADDR4_VALID_MSK 0x20
-
-	if ((ipa_get_wdi_version() == IPA_WDI_3_V2) ||
-		ipa_get_wdi_version() == IPA_WDI_5)
-		buff += IPA_WDI_AST_MAC_ADDR4_VALID_VALID_INC_OFFST_HMT;
-	else
-		buff += IPA_WDI_AST_MAC_ADDR4_VALID_VALID_INC_OFFST_PINE;
-
-	ast_info->mac_addr_ad4_valid =
-		*((u32 *)buff) & IPA_WDI_AST_MAC_ADDR4_VALID_MSK;
-
-/* New Metadata format  when AST update is required.
- * -------------------------------------------------------------------------
- * | 3byte   | 2byte       | 2 bits | 1 bit      | 1 bit      | 12 bits    |
- * | vap_id  | qmap mux id | rsvd   | da_is_mcbc | first_msdu | ta_peer_id |
- * -------------------------------------------------------------------------
- */
-
-#define IPA_WDI_AST_TA_PEER_ID_MSK 0xFFF
-	ast_info->ta_peer_id = metadata & IPA_WDI_AST_TA_PEER_ID_MSK;
-
-#define IPA_WDI_AST_FIRST_MSDU_MSK 0x1000
-	ast_info->first_msdu_in_mpdu_flag = metadata & IPA_WDI_AST_FIRST_MSDU_MSK;
-
-#define IPA_WDI_RX_TLV_SIZE_HMT 12
-#define IPA_WDI_RX_TLV_SIZE_PINE 96
-
-	if ((ipa_get_wdi_version() == IPA_WDI_3_V2) ||
-		ipa_get_wdi_version() == IPA_WDI_5)
-		skb_pull(skb, IPA_WDI_RX_TLV_SIZE_HMT);
-	else
-		skb_pull(skb, IPA_WDI_RX_TLV_SIZE_PINE);
-
-/* Update CB with previous metadata format. */
-/* Old Metadata Format
- *  ------------------------------------------
- *  |	3     |   2     |	 1        |  0   |
- *  | fw_desc | vdev_id | qmap mux id | Resv |
- *  ------------------------------------------
- */
-#define IPA_WDI_FW_DESC_MSK 0x2000 /* BIT#13 */
-	cb_value = (((metadata & IPA_WDI_FW_DESC_MSK) >> 13) << 9) |
-		(metadata >> 24); /* FW_DESC at BIT#9 and VDEV#8 bits */
-
-	*(u16 *)skb->cb = cb_value;
-	*(u8 *)(skb->cb + 4) = ucp;
-
-	/* Provide SKB info after pulling RX TLVs. */
-	ast_info->skb = skb;
-}
-
-static void ipa3_lan_rx_process_metadata(struct ipa3_ep_context *ep,
-		struct sk_buff *skb, u32 metadata, u8 ucp)
-{
-	if (ep->ast_update) {
-		struct ipa_ast_info_type ast_info;
-		void (*ast_notify)(void *client_priv, unsigned long data);
-		void *client_priv;
-
-		ipa3_wdi_extact_ast_info(skb, ntohl(metadata), ucp, &ast_info);
-		/* Check if AST call back needs to be called. */
-		/* If sa_valid is 0, learning scenario, cb is called. */
-		/* if sa_peer_id != ta_peer_id, roaming scenario, cb is called. */
-		if (!ast_info.sa_valid ||
-			(ast_info.sa_peer_id != ast_info.ta_peer_id)) {
-			spin_lock_bh(&ipa3_ctx->disconnect_lock);
-			if (likely((!atomic_read(&ep->disconnect_in_progress)) &&
-						ep->valid && ep->ast_notify)) {
-				ast_notify = ep->ast_notify;
-				client_priv = ep->priv;
-				spin_unlock_bh(&ipa3_ctx->disconnect_lock);
-				ast_notify(client_priv, (unsigned long)&ast_info);
-			} else {
-				spin_unlock_bh(&ipa3_ctx->disconnect_lock);
-			}
-		}
-		IPADBG_LOW("ast update meta_data: 0x%x cb: 0x%x for client 0x%x\n",
-				metadata, *(u32 *)skb->cb, ep->client);
-		IPADBG_LOW("ast update ucp: %d for client 0x%x\n", *(u8 *)(skb->cb + 4), ep->client);
-	} else if (ipa_get_wdi_version() == IPA_WDI_4) {
-		/* Metadata Info
-		 *  -----------------------------------------------------
-		 *  |   30 - 31 bits | 29 bit  |24-28 bits |16 -23 bits|
-		 *  | ta_peer_id_msb | reserv  |vap_id     |  QMAP_ID  |
-		 *  -----------------------------------------------------------
-		 *  | 14 - 15 bits|   13 bit  |    12 bit         |  0-11 bit  |
-		 *  | DEST_CHIP_ID| DA_IS_MCBC| dest_chip_pmac_id | ta_peer_id |
-		 *  -----------------------------------------------------------
-		 */
-
-		metadata = ntohl(metadata);
-		/*updating the vdev id and da_is_mcbc*/
-		*(u16 *)skb->cb = (((metadata >> 24) & 0x1F) | ((metadata & IPA_WDI_FW_DESC_MSK) >> 13) << 9);
-		/*updating the ucp*/
-		*(u8 *)(skb->cb + 4) = ucp;
-		/*updating the  ta peer id of LSB and MSB bits*/
-		*(u16 *)(skb->cb + 5) = ((metadata & 0xFFF)|(((metadata >> 30) & 0x3) << 12));
-		/*extract the destination chip id*/
-		*(u8 *) (skb->cb + 7) = ((metadata >> 14) & 0x3);
-		/*extract the pmac id*/
-		*(u8 *) (skb->cb + 8) = ((metadata >> 12) & 0x1);
-		IPADBG_LOW("meta_data: 0x%x cb: 0x%x\n",
-				metadata, *(u32 *)skb->cb);
-		IPADBG_LOW("ucp: %d\n", *(u8 *)(skb->cb + 4));
-
-		IPADBG_LOW("ta peer id %d\n", *(u16 *)(skb->cb + 5));
-
-	} else if (ipa_get_wdi_version() == IPA_WDI_6) {
-		/* IPA WDI6TRESTLES Rx metadata
-		 * +-------------+--------------------------------+-------+
-		 * | 32-bit word | Field                          | Bits  |
-		 * +-------------+--------------------------------+-------+
-		 * | 0           | TA_PEER_ID                     | 0-11  |
-		 * |             | HW_LINK_ID                     | 12-15 |
-		 * |             | QMAP_ID                        | 16-23 |
-		 * |             | VAP_ID_LSB                     | 24-28 |
-		 * |             | RESERVED (flow control)        | 29-29 |
-		 * |             | VAP_ID_MSB                     | 30-31 |
-		 * +-------------+--------------------------------+-------+
-		 * VAP_ID = VAP_ID_MSB[1:0] << 5 | VAP_ID_LSB[4:0] (7 bits).
-		 * Bit 29 is reserved for flow control and is not part of
-		 * VAP_ID and not packed into skb->cb.
-		 *
-		 * skb->cb layout (packed into a single u32 = 4 bytes):
-		 *  +------------+-------------+----------+----------+
-		 *  | [11:0]     | [15:12]     | [22:16]  | [31:23]  |
-		 *  | ta_peer_id | hw_link_id  | vap_id   | reserved |
-		 *  +------------+-------------+----------+----------+
-		 */
-		struct ipa_wdi6_rx_skb_cb *wdi6_cb =
-			(struct ipa_wdi6_rx_skb_cb *)skb->cb;
-		u32 vap_id, ta_peer_id, hw_link_id;
-
-		metadata = ntohl(metadata);
-		vap_id     = ((metadata >> 24) & 0x1F) | (((metadata >> 30) & 0x3) << 5);
-		hw_link_id = (metadata >> 12) & 0xF;
-		ta_peer_id = metadata & 0xFFF;
-		wdi6_cb->packed =
-			((vap_id & IPA_WDI6_CB_VAP_ID_MASK) << IPA_WDI6_CB_VAP_ID_SHIFT) |
-			((ta_peer_id & IPA_WDI6_CB_TA_PEER_ID_MASK) << IPA_WDI6_CB_TA_PEER_ID_SHIFT) |
-			((hw_link_id & IPA_WDI6_CB_HW_LINK_ID_MASK) << IPA_WDI6_CB_HW_LINK_ID_SHIFT);
-		IPADBG_LOW("WDI6 meta_data: 0x%x cb: 0x%x\n",
-				metadata, *(u32 *)skb->cb);
-		IPADBG_LOW("WDI6 vap_id %d\n", vap_id);
-		IPADBG_LOW("WDI6 ta peer id %d\n", ta_peer_id);
-		IPADBG_LOW("WDI6 hw link id %d\n", hw_link_id);
-
-	} else {
-		/* Metadata Info
-		 *  ------------------------------------------
-		 *  |   3     |   2     |    1        |  0   |
-		 *  | fw_desc | vdev_id | qmap mux id | Resv |
-		 *  ------------------------------------------
-		 */
-		*(u16 *)skb->cb = ((metadata >> 16) & 0xFFFF);
-		/* For IPA HW ver < 4.5, if ucp bit set means h/w has not
-		 * retained MAC hdr, so for those pkt sent to EMAC driver
-		 * with uCP bit set, EMAC driver will send to N/W stack as
-		 * IP packet. Starting from IPA HW ver >= 4.5, IPA h/w doesn't
-		 * have limitation and send pkt with retined MAC hdr.*/
-		if(ipa3_ctx->ipa_hw_type < IPA_HW_v4_5)
-			*(u8 *)(skb->cb + 4) = ucp;
-		else
-			*(u8 *)(skb->cb + 4) = 0;
-		IPADBG_LOW("meta_data: 0x%x cb: 0x%x\n",
-				metadata, *(u32 *)skb->cb);
-		IPADBG_LOW("ucp: %d\n", *(u8 *)(skb->cb + 4));
-	}
-}
-
 void ipa3_lan_rx_cb(void *priv, enum ipa_dp_evt_type evt, unsigned long data)
 {
 	struct sk_buff *rx_skb = (struct sk_buff *)data;
@@ -5244,8 +4526,6 @@ void ipa3_lan_rx_cb(void *priv, enum ipa_dp_evt_type evt, unsigned long data)
 	unsigned int src_pipe;
 	u32 metadata;
 	u8 ucp;
-	u32 extra;
-	u64 tag_info;
 	void (*client_notify)(void *client_priv, enum ipa_dp_evt_type evt,
 		       unsigned long data);
 	void *client_priv;
@@ -5254,7 +4534,11 @@ void ipa3_lan_rx_cb(void *priv, enum ipa_dp_evt_type evt, unsigned long data)
 	src_pipe = status.endp_src_idx;
 	metadata = status.metadata;
 	ucp = status.ucp;
-	tag_info = status.tag_info;
+	/* Special handling for opt_dpath_ctrl traffic when not in SSR. */
+	if (ipa3_ctx->ipa_wdi_opt_dpath && ipa_wdi_opt_dpath_ctrl_enabled(0) &&
+		!atomic_read(&ipa3_ctx->is_ssr))
+		if (src_pipe == ipa_get_ep_mapping(IPA_CLIENT_Q6_WAN_PROD))
+			src_pipe = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD);
 	ep = &ipa3_ctx->ep[src_pipe];
 	if (unlikely(src_pipe >= ipa3_ctx->ipa_num_pipes) ||
 		unlikely(atomic_read(&ep->disconnect_in_progress))) {
@@ -5263,30 +4547,34 @@ void ipa3_lan_rx_cb(void *priv, enum ipa_dp_evt_type evt, unsigned long data)
 		return;
 	}
 	if (status.exception == IPAHAL_PKT_STATUS_EXCEPTION_NONE) {
-		extra = ( lan_coal_enabled() ) ? 0 : IPA_LAN_RX_HEADER_LENGTH;
+		u32 extra = ( lan_coal_enabled() ) ? 0 : IPA_LAN_RX_HEADER_LENGTH;
 		skb_pull(rx_skb, ipahal_pkt_status_get_size() + extra);
 	}
-	else {
+	else
 		skb_pull(rx_skb, ipahal_pkt_status_get_size());
-	}
 
-	ipa3_lan_rx_process_metadata(ep, rx_skb, metadata, ucp);
-	spin_lock_bh(&ipa3_ctx->disconnect_lock);
-	if (ipa3_ctx->eth_pdu_ctx.eth_pdu_mode_enabled && !ep->valid &&
-			(tag_info & 0xFFFF) == IPA_ETH_PDU_TAG_CHECK)
-	{
-		src_pipe = ipa3_ctx->eth_pdu_ctx.eth_pdu_rx_ep_id;
-		ep = &ipa3_ctx->ep[src_pipe];
-	}
+	/* Metadata Info
+	 *  ------------------------------------------
+	 *  |   3     |   2     |    1        |  0   |
+	 *  | fw_desc | vdev_id | qmap mux id | Resv |
+	 *  ------------------------------------------
+	 */
+	*(u16 *)rx_skb->cb = ((metadata >> 16) & 0xFFFF);
+	*(u8 *)(rx_skb->cb + 4) = ucp;
+	IPADBG_LOW("meta_data: 0x%x cb: 0x%x\n",
+			metadata, *(u32 *)rx_skb->cb);
+	IPADBG_LOW("ucp: %d\n", *(u8 *)(rx_skb->cb + 4));
+
+	spin_lock(&ipa3_ctx->disconnect_lock);
 	if (likely((!atomic_read(&ep->disconnect_in_progress)) &&
 				ep->valid && ep->client_notify)) {
 		client_notify = ep->client_notify;
 		client_priv = ep->priv;
-		spin_unlock_bh(&ipa3_ctx->disconnect_lock);
+		spin_unlock(&ipa3_ctx->disconnect_lock);
 		client_notify(client_priv, IPA_RECEIVE,
 				(unsigned long)(rx_skb));
 	} else {
-		spin_unlock_bh(&ipa3_ctx->disconnect_lock);
+		spin_unlock(&ipa3_ctx->disconnect_lock);
 		dev_kfree_skb_any(rx_skb);
 	}
 
@@ -5454,7 +4742,6 @@ _calc_partial_csum(
 			hdr->check = pseudo;
 
 			skb->csum_offset = offsetof(struct tcphdr, check);
-			skb->csum_start = new_proto_hdr - skb->head;
 
 		} else {
 
@@ -5463,7 +4750,6 @@ _calc_partial_csum(
 			hdr->check = pseudo;
 
 			skb->csum_offset = offsetof(struct udphdr, check);
-			skb->csum_start = new_proto_hdr - skb->head;
 		}
 	}
 
@@ -5485,8 +4771,7 @@ _prep_and_send_skb(
 	u32                     num_pkts,
 	u32                     aggr_payload_size,
 	u8                      pkt_id,
-	bool                    recalc_cksum,
-	struct page*            coal_page )
+	bool                    recalc_cksum )
 {
 	struct ethhdr* eth_hdr;
 	u32            eth_hdr_size;
@@ -5513,14 +4798,14 @@ _prep_and_send_skb(
 
 	client_notify = 0;
 
-	spin_lock_bh(&ipa3_ctx->disconnect_lock);
+	spin_lock(&ipa3_ctx->disconnect_lock);
 	if (ep->valid && ep->client_notify &&
 		likely((!atomic_read(&ep->disconnect_in_progress)))) {
 
 		client_notify = ep->client_notify;
 		client_priv   = ep->priv;
 	}
-	spin_unlock_bh(&ipa3_ctx->disconnect_lock);
+	spin_unlock(&ipa3_ctx->disconnect_lock);
 
 	if ( client_notify ) {
 
@@ -5541,15 +4826,8 @@ _prep_and_send_skb(
 			ipa3_ctx->stats.coal.coal_left_as_is++;
 
 		} else {
-			/*
-			 * For paged coal SKBs, allocate linear space for headers
-			 * only; payload is appended as a page frag (zero-copy).
-			 * For linear SKBs, allocate for headers + payload as before.
-			 */
-			head_skb = alloc_skb(
-				coal_page ? aggr_hdr_len
-					  : aggr_hdr_len + aggr_payload_size,
-				GFP_ATOMIC);
+
+			head_skb = alloc_skb(aggr_hdr_len + aggr_payload_size, GFP_ATOMIC);
 
 			if ( unlikely(!head_skb) ) {
 				IPAERR("skb alloc failure\n");
@@ -5558,17 +4836,7 @@ _prep_and_send_skb(
 
 			ipa3_ctx->stats.coal.coal_reconstructed++;
 
-			/* Validate ip_vers before assigning protocol */
-			if (ip_vers == 4) {
-				head_skb->protocol = htons(ETH_P_IP);
-			} else if (ip_vers == 6) {
-				head_skb->protocol = htons(ETH_P_IPV6);
-			} else {
-				IPAERR("Unexpected ip_vers %d during coal reconstruct\n", ip_vers);
-				dev_kfree_skb_any(head_skb);
-				ipa3_ctx->stats.coal.coal_reconstructed--;
-				return -1;
-			}
+			head_skb->protocol = ip_proto;
 
 			/*
 			 * Copy MAC header into the skb...
@@ -5610,9 +4878,9 @@ _prep_and_send_skb(
 
 				struct tcphdr* hdr = new_proto_hdr;
 
-				hdr->seq = htonl(hdr_data->curr_seq);
-
 				hdr_data->curr_seq += (aggr_payload_size) ? aggr_payload_size : 1;
+
+				hdr->seq = htonl(hdr_data->curr_seq);
 
 			} else {
 
@@ -5626,34 +4894,11 @@ _prep_and_send_skb(
 			skb_reset_transport_header(head_skb);
 
 			/*
-			 * Append each sub-packet payload.  When the coal SKB is
-			 * page-backed (coal_page != NULL), reference the same page
-			 * frag instead of copying — zero-copy delivery.  The page
-			 * ref count is incremented by skb_append_pagefrags so that
-			 * the page stays live until every sub-SKB is freed by the
-			 * stack.  For linear coal SKBs the existing memcpy path is
-			 * used unchanged.
+			 * Now aggregate all the individual physical payloads into
+			 * th eskb.
 			 */
 			for ( i = 0; i < num_pkts; i++ ) {
-				if (coal_page) {
-					u32 poff = (u8*)pkts[i].pkt -
-						   (u8*)page_address(coal_page);
-#if (KERNEL_VERSION(6, 5, 0) > LINUX_VERSION_CODE)
-					skb_append_pagefrags(head_skb, coal_page,
-							     poff,
-							     pkts[i].pkt_len, MAX_SKB_FRAGS);
-#else
-					skb_append_pagefrags(head_skb, coal_page,
-							     poff,
-							     pkts[i].pkt_len,
-							     MAX_SKB_FRAGS);
-#endif
-					head_skb->data_len += pkts[i].pkt_len;
-					head_skb->len      += pkts[i].pkt_len;
-				} else {
-					skb_put_data(head_skb, pkts[i].pkt,
-						     pkts[i].pkt_len);
-				}
+				skb_put_data(head_skb, pkts[i].pkt, pkts[i].pkt_len);
 			}
 		}
 
@@ -5671,27 +4916,15 @@ _prep_and_send_skb(
 		 */
 		shinfo = skb_shinfo(head_skb);
 
-		if(aggr_payload_size > pkts[0].pkt_len)
-		{
-			shinfo->gso_segs = num_pkts;
-			shinfo->gso_size = pkts[0].pkt_len;
-			if (ip_proto == IPPROTO_TCP)
-				shinfo->gso_type =
-					(ip_vers == 4) ? SKB_GSO_TCPV4 : SKB_GSO_TCPV6;
-			else
-				shinfo->gso_type = SKB_GSO_UDP_L4;
-		}
-		else
-		{
-			shinfo->gso_segs = 0;
-			shinfo->gso_size = 0;
-			shinfo->gso_type = 0;
-		}
+		shinfo->gso_segs = num_pkts;
+		shinfo->gso_size = pkts[0].pkt_len;
 
 		if (ip_proto == IPPROTO_TCP) {
+			shinfo->gso_type = (ip_vers == 4) ? SKB_GSO_TCPV4 : SKB_GSO_TCPV6;
 			ipa3_ctx->stats.coal.coal_tcp++;
 			ipa3_ctx->stats.coal.coal_tcp_bytes += aggr_payload_size;
 		} else {
+			shinfo->gso_type = SKB_GSO_UDP_L4;
 			ipa3_ctx->stats.coal.coal_udp++;
 			ipa3_ctx->stats.coal.coal_udp_bytes += aggr_payload_size;
 		}
@@ -5699,7 +4932,12 @@ _prep_and_send_skb(
 		/*
 		 * Send this new skb to the client...
 		 */
-		ipa3_lan_rx_process_metadata(ep, head_skb, metadata, ucp);
+		*(u16 *)head_skb->cb = ((metadata >> 16) & 0xFFFF);
+		*(u8 *)(head_skb->cb + 4) = ucp;
+
+		IPADBG_LOW("meta_data: 0x%x cb: 0x%x\n",
+				   metadata, *(u32 *)head_skb->cb);
+		IPADBG_LOW("ucp: %d\n", *(u8 *)(head_skb->cb + 4));
 
 		client_notify(client_priv, IPA_RECEIVE, (unsigned long)(head_skb));
 	}
@@ -5762,24 +5000,11 @@ void ipa3_lan_coal_rx_cb(
 
 	int               ret;
 
-	/*
-	 * data_ptr abstracts paged vs linear access, mirroring
-	 * rmnet_map_data_ptr().  coal_page is the backing page when rx_skb
-	 * is page-recycled; it is passed to _prep_and_send_skb() so each
-	 * NLO sub-SKB can reference the same page (zero-copy payload).
-	 */
-	u8               *data_ptr;
-	struct page      *coal_page = NULL;
-
-	data_ptr = ipa3_lan_rx_data_ptr(rx_skb);
-	if (skb_is_nonlinear(rx_skb) && rx_skb->len == rx_skb->data_len)
-		coal_page = skb_frag_page(&skb_shinfo(rx_skb)->frags[0]);
-
-	IPA_DUMP_BUFF(data_ptr, 0, rx_skb->len);
+	IPA_DUMP_BUFF(skb->data, 0, skb->len);
 
 	ipa3_ctx->stats.coal.coal_rx++;
 
-	ipahal_pkt_status_parse_thin(data_ptr, &status);
+	ipahal_pkt_status_parse_thin(rx_skb->data, &status);
 	src_pipe = status.endp_src_idx;
 	metadata = status.metadata;
 	ucp = status.ucp;
@@ -5796,7 +5021,7 @@ void ipa3_lan_coal_rx_cb(
 	/*
 	 * Let's get to, then parse, the qmap header...
 	 */
-	qmap_hdr_data_ptr = data_ptr + pkt_status_sz;
+	qmap_hdr_data_ptr = rx_skb->data + pkt_status_sz;
 
 	ret = ipahal_qmap_parse(qmap_hdr_data_ptr, &qmap_hdr);
 
@@ -5978,12 +5203,11 @@ void ipa3_lan_coal_rx_cb(
 	}
 
 	/*
-	 * Advance past the IPA status, QMAP, and NLO-header section so
-	 * that rx_skb->data / skb->len reflect the Eth+IP+payload span.
-	 * pskb_pull() is used instead of skb_pull() so that frag offsets
-	 * are updated correctly for page-recycled SKBs.
+	 * The following will adjust the skb internals (ie. skb->data and
+	 * skb->len), such that they're positioned, and reflect, the data
+	 * starting at the ETH header...
 	 */
-	pskb_pull(
+	skb_pull(
 		rx_skb,
 		pkt_status_sz +
 		sizeof(union qmap_hdr_u) +
@@ -6007,26 +5231,13 @@ void ipa3_lan_coal_rx_cb(
 	}
 
 	/*
-	 * Fast path: single NLO, valid checksum, GRO allowed.
-	 *
-	 * For LINEAR rx_skb (coal_page == NULL): skb->data already points
-	 * to the Eth header after pskb_pull(), so we can hand the SKB to
-	 * the stack directly (coal_left_as_is).
-	 *
-	 * For PAGED rx_skb (coal_page != NULL): after pskb_pull() skb->data
-	 * sits in the empty post-pull linear area — the network stack cannot
-	 * find the IP header.  datarmnet handles this via
-	 * rmnet_map_move_headers() which pulls the IP+transport headers into
-	 * the linear area.  For IPA LAN we take the simpler approach of
-	 * falling through to the slow path (coal_page != NULL branch below),
-	 * which allocates a new head_skb with linear headers + paged payload.
-	 * The header copy is ~54 bytes; the payload remains zero-copy.
+	 * Quick check to see if we really need to go any further...
 	 */
-	if ( gro && qmap_hdr.num_nlos == 1 && qmap_hdr.chksum_valid && tot_pkts == 1 && !coal_page) {
+	if ( gro && qmap_hdr.num_nlos == 1 && qmap_hdr.chksum_valid ) {
 
 		cpsi = cpsi_orig;
 
-		in_pkts[0].pkt     = (u8*)pkt_data + hdr_data.aggr_hdr_len;
+		in_pkts[0].pkt     = rx_skb->data  + hdr_data.aggr_hdr_len;
 		in_pkts[0].pkt_len = cpsi->pkt_len - (ip_hdr_size + proto_hdr_size);
 
 		in_pkts_sub = 1;
@@ -6041,8 +5252,7 @@ void ipa3_lan_coal_rx_cb(
 			in_pkts_sub,
 			aggr_payload_size,
 			tot_pkts,
-			false || aggr_payload_size > in_pkts[0].pkt_len,
-			coal_page);
+			false);
 
 		return;
 	}
@@ -6086,9 +5296,7 @@ void ipa3_lan_coal_rx_cb(
 						in_pkts_sub,
 						aggr_payload_size,
 						tot_pkts,
-						!cksum_is_zero || aggr_payload_size >
-							in_pkts[0].pkt_len,
-						coal_page);
+						!cksum_is_zero);
 
 					in_pkts_sub = aggr_payload_size = 0;
 				}
@@ -6112,11 +5320,7 @@ void ipa3_lan_coal_rx_cb(
 					in_pkts_sub,
 					aggr_payload_size,
 					tot_pkts,
-					(csum_err) ? (false || aggr_payload_size >
-						in_pkts[0].pkt_len)
-						: (!cksum_is_zero || aggr_payload_size >
-						in_pkts[0].pkt_len),
-					coal_page);
+					(csum_err) ? false : !cksum_is_zero);
 
 				in_pkts_sub = aggr_payload_size = 0;
 
@@ -6142,8 +5346,7 @@ void ipa3_lan_coal_rx_cb(
 				in_pkts_sub,
 				aggr_payload_size,
 				tot_pkts,
-				!cksum_is_zero || aggr_payload_size > in_pkts[0].pkt_len,
-				coal_page);
+				!cksum_is_zero);
 		}
 	}
 
@@ -6188,18 +5391,18 @@ static void ipa3_recycle_rx_page_wrapper(struct ipa3_rx_pkt_wrapper *rx_pkt)
 static struct sk_buff *handle_skb_completion(
 	struct gsi_chan_xfer_notify *notify,
 	bool                         update_truesize,
-	struct ipa3_sys_context **pkt_sys)
+	struct ipa3_rx_pkt_wrapper **rx_pkt_ptr )
 {
 	struct ipa3_rx_pkt_wrapper *rx_pkt, *tmp;
 	struct sk_buff *rx_skb, *next_skb = NULL;
 	struct list_head *head;
 	struct ipa3_sys_context *sys;
 
+	sys = (struct ipa3_sys_context *) notify->chan_user_data;
 	rx_pkt = (struct ipa3_rx_pkt_wrapper *) notify->xfer_user_data;
-	sys = rx_pkt->sys;
 
-	if (pkt_sys) {
-		*pkt_sys = rx_pkt->sys;
+	if ( rx_pkt_ptr ) {
+		*rx_pkt_ptr = rx_pkt;
 	}
 
 	spin_lock_bh(&rx_pkt->sys->spinlock);
@@ -6212,8 +5415,7 @@ static struct sk_buff *handle_skb_completion(
 	/*Drop packets when WAN consumer channel receive EOB event*/
 	if ((notify->evt_id == GSI_CHAN_EVT_EOB ||
 		sys->skip_eot) &&
-		(sys->ep->client == IPA_CLIENT_APPS_WAN_CONS ||
-		sys->ep->client == IPA_CLIENT_APPS_WAN_V2X_CONS)) {
+		sys->ep->client == IPA_CLIENT_APPS_WAN_CONS) {
 		dma_unmap_single(ipa3_ctx->pdev, rx_pkt->data.dma_addr,
 			sys->rx_buff_sz, DMA_FROM_DEVICE);
 		sys->free_skb(rx_pkt->data.skb);
@@ -6250,7 +5452,8 @@ static struct sk_buff *handle_skb_completion(
 
 	/* Check added for handling LAN consumer packet without EOT flag */
 	if (notify->evt_id == GSI_CHAN_EVT_EOT ||
-		sys->ep->client == IPA_CLIENT_APPS_LAN_CONS) {
+		sys->ep->client == IPA_CLIENT_APPS_LAN_CONS ||
+		sys->ep->client == IPA_CLIENT_APPS_LAN_COAL_CONS) {
 		/* go over the list backward to save computations on updating length */
 		list_for_each_entry_safe_reverse(rx_pkt, tmp, head, link) {
 			rx_skb = rx_pkt->data.skb;
@@ -6321,7 +5524,6 @@ static struct sk_buff *handle_page_completion(struct gsi_chan_xfer_notify
 		} else {
 			dma_unmap_page(ipa3_ctx->pdev, rx_page.dma_addr,
 					rx_pkt->len, DMA_FROM_DEVICE);
-			ipa3_clear_page_dma_addr(rx_pkt->page_data.page);
 			__free_pages(rx_pkt->page_data.page, rx_pkt->page_data.page_order);
 		}
 		rx_pkt->sys->free_rx_wrapper(rx_pkt);
@@ -6334,12 +5536,9 @@ static struct sk_buff *handle_page_completion(struct gsi_chan_xfer_notify
 	INIT_LIST_HEAD(&rx_pkt->link);
 	list_add_tail(&rx_pkt->link, head);
 
-	/* Check added for handling LAN consumer packet without EOT flag.
-	 * Use rx_pkt->sys (per-pipe) because for shared event rings
-	 * chan_user_data sys is coal_ep (LAN_COAL_CONS), not LAN_CONS.
-	 */
+	/* Check added for handling LAN consumer packet without EOT flag */
 	if (notify->evt_id == GSI_CHAN_EVT_EOT ||
-		rx_pkt->sys->ep->client == IPA_CLIENT_APPS_LAN_CONS) {
+		sys->ep->client == IPA_CLIENT_APPS_LAN_CONS) {
 		rx_skb = alloc_skb(0, GFP_ATOMIC);
 		if (unlikely(!rx_skb)) {
 			IPAERR("skb alloc failure, free all pending pages\n");
@@ -6357,7 +5556,6 @@ static struct sk_buff *handle_page_completion(struct gsi_chan_xfer_notify
 				} else {
 					dma_unmap_page(ipa3_ctx->pdev, rx_page.dma_addr,
 						rx_pkt->len, DMA_FROM_DEVICE);
-					ipa3_clear_page_dma_addr(rx_pkt->page_data.page);
 					__free_pages(rx_pkt->page_data.page, rx_pkt->page_data.page_order);
 				}
 				rx_pkt->sys->free_rx_wrapper(rx_pkt);
@@ -6373,7 +5571,6 @@ static struct sk_buff *handle_page_completion(struct gsi_chan_xfer_notify
 			if (rx_page.is_tmp_alloc) {
 				dma_unmap_page(ipa3_ctx->pdev, rx_page.dma_addr,
 					rx_pkt->len, DMA_FROM_DEVICE);
-				ipa3_clear_page_dma_addr(rx_page.page);
 			} else {
 				spin_lock_bh(&rx_pkt->sys->common_sys->spinlock);
 				/* Add the element back to tail. */
@@ -6406,7 +5603,7 @@ static void ipa3_wq_rx_common(
 	struct ipa3_sys_context     *sys,
 	struct gsi_chan_xfer_notify *notify)
 {
-	struct ipa3_sys_context *pkt_sys;
+	struct ipa3_rx_pkt_wrapper *rx_pkt;
 	struct sk_buff             *rx_skb;
 
 	if (!notify) {
@@ -6414,101 +5611,11 @@ static void ipa3_wq_rx_common(
 		return;
 	}
 
-	rx_skb = handle_skb_completion(notify, true, &pkt_sys);
+	rx_skb = handle_skb_completion(notify, true, &rx_pkt);
 
 	if (rx_skb) {
-		pkt_sys->pyld_hdlr(rx_skb, pkt_sys);
-		pkt_sys->repl_hdlr(pkt_sys);
-	}
-}
-
-/**
- * ipa3_wq_rx_common_page() - Page-mode equivalent of ipa3_wq_rx_common().
- *
- * When ipa3_ctx->ipa_lan_skb_page is set and the sys pipe uses
- * ipa3_replenish_rx_page_recycle, buffers are page-backed.
- * handle_page_completion() must be used instead of handle_skb_completion()
- * to avoid corrupting the union (page_data vs data.skb) in rx_pkt_wrapper.
- *
- * The pkt_sys is extracted from rx_pkt->sys (via notify->xfer_user_data)
- * so that when LAN and LAN_COAL share an event ring, the correct sys context
- * (and therefore the correct pyld_hdlr / repl_hdlr) is used.
- *
- * E2E flow validation (LAN coal page-mode RX):
- *
- * 1. Buffer allocation (page mode):
- *    ipa3_replenish_rx_page_recycle() -> ipa3_alloc_rx_pkt_page()
- *    Allocates a page, DMA-maps it, stores in rx_pkt->page_data union member.
- *    The rx_pkt is submitted to GSI as a transfer element.
- *
- * 2. HW writes coalesced data to page:
- *    IPA HW aggregates multiple TCP/UDP segments into a single coalesced
- *    frame (IPA status + QMAP + CPSI + Eth + IP + payload).  The frame is
- *    DMA'd into the page buffer.  GSI generates an EOT completion event on
- *    the shared LAN/LAN_COAL event ring.
- *
- * 3. Completion: page -> SKB with frag:
- *    ipa3_lan_rx_poll() / ipa3_handle_rx_core() / ipa3_tasklet_rx_notify()
- *      -> ipa3_wq_rx_common_page()
- *        -> handle_page_completion()
- *    alloc_skb(0) creates a zero-length linear SKB.
- *    skb_add_rx_frag() attaches the page as frag 0, sets skb->len and
- *    skb->data_len to bytes_xfered.  The page ref is managed by the
- *    page_recycle_repl list (non-tmp_alloc pages) or DMA-unmapped (tmp).
- *    Result: SKB with all data in frags, linear area empty.
- *
- * 4. LAN pyld_hdlr parsing (ipa3_lan_rx_pyld_hdlr):
- *    ipa3_lan_rx_data_ptr(skb) returns skb_frag_address(frags[0]) for
- *    nonlinear SKBs.  ipahal_pkt_status_parse() reads the IPA status.
- *    pskb_pull() advances the frag offset as headers are consumed.
- *    For LAN_COAL_CONS packets: ipa3_skb_frag_for_client() creates a
- *    sub-SKB referencing the same page (zero-copy) and delivers it via
- *    ep->client_notify -> ipa3_lan_coal_rx_cb().
- *
- * 5. Coal de-coalescing (ipa3_lan_coal_rx_cb):
- *    data_ptr = ipa3_lan_rx_data_ptr(rx_skb) -> skb_frag_address()
- *    Parses IPA status, QMAP header, CPSI array, Eth/IP/proto headers
- *    entirely from the page via pointer arithmetic on data_ptr.
- *    coal_page = skb_frag_page(&skb_shinfo(rx_skb)->frags[0]) is passed
- *    to _prep_and_send_skb() for zero-copy payload delivery.
- *    pskb_pull() adjusts frag offset past headers.
- *
- * 6. Per-flow SKB delivery (_prep_and_send_skb):
- *    Allocates head_skb with linear space for headers only (aggr_hdr_len).
- *    Copies Eth + IP + TCP/UDP headers into linear area (skb_put_data).
- *    Appends payload as page frag via skb_append_pagefrags(, MAX_SKB_FRAGS) referencing
- *    coal_page at the correct offset.  get_page() keeps page alive.
- *    Sets GSO info (gso_segs, gso_size, gso_type).
- *    Delivers to stack via ep->client_notify().
- *
- * 7. Page recycle:
- *    After all sub-SKBs are freed by the network stack, the page refcount
- *    drops to 1.  ipa3_replenish_rx_page_recycle() -> ipa3_get_free_page()
- *    checks page_ref == 1 to reclaim the page for reuse without
- *    reallocation.  tmp_alloc pages are freed via __free_pages().
- */
-static void ipa3_wq_rx_common_page(
-	struct ipa3_sys_context     *sys,
-	struct gsi_chan_xfer_notify *notify)
-{
-	struct ipa3_rx_pkt_wrapper *rx_pkt;
-	struct ipa3_sys_context *pkt_sys;
-	struct sk_buff *rx_skb;
-
-	if (!notify) {
-		IPAERR_RL("gsi_chan_xfer_notify is null\n");
-		return;
-	}
-
-	/* Extract the owning sys before handle_page_completion consumes rx_pkt */
-	rx_pkt = (struct ipa3_rx_pkt_wrapper *) notify->xfer_user_data;
-	pkt_sys = rx_pkt->sys;
-
-	rx_skb = handle_page_completion(notify, true);
-
-	if (rx_skb) {
-		pkt_sys->pyld_hdlr(rx_skb, pkt_sys);
-		pkt_sys->repl_hdlr(pkt_sys);
+		rx_pkt->sys->pyld_hdlr(rx_skb, rx_pkt->sys);
+		rx_pkt->sys->repl_hdlr(rx_pkt->sys);
 	}
 }
 
@@ -6526,28 +5633,12 @@ static void ipa3_rx_napi_chain(struct ipa3_sys_context *sys,
 	 * first_skb->frag_list->next->next->next etc..*/
 	if (sys->ep->client != IPA_CLIENT_APPS_WAN_COAL_CONS) {
 		for (i = 0; i < num; i++) {
-			if (IPA_CLIENT_IS_LAN_CONS(sys->ep->client)) {
-				/*
-				 * LAN page recycling: use per-sys repl_hdlr to
-				 * detect page vs SKB mode independently of the
-				 * WAN global flag.  ipa3_lan_rx_data_ptr() +
-				 * pskb_pull() handle paged SKBs in the handlers
-				 * directly, so no linearization is needed here.
-				 */
-				if (sys->repl_hdlr ==
-						ipa3_replenish_rx_page_recycle)
-					rx_skb = handle_page_completion(
-						&notify[i], false);
-				else
-					rx_skb = handle_skb_completion(
-						&notify[i], true, NULL);
-			} else if (!ipa3_ctx->ipa_wan_skb_page) {
+			if (!ipa3_ctx->ipa_wan_skb_page)
 				rx_skb = handle_skb_completion(
-					&notify[i], true, NULL);
-			} else {
+					&notify[i], false, NULL);
+			else
 				rx_skb = handle_page_completion(
 					&notify[i], false);
-			}
 
 			/* this is always true for EOTs */
 			if (rx_skb) {
@@ -6575,7 +5666,7 @@ static void ipa3_rx_napi_chain(struct ipa3_sys_context *sys,
 			/* TODO: add chaining for coal case */
 			for (i = 0; i < num; i++) {
 				rx_skb = handle_skb_completion(
-					&notify[i], true, NULL);
+					&notify[i], false, NULL);
 				if (rx_skb) {
 					sys->pyld_hdlr(rx_skb, sys);
 					/*
@@ -6716,25 +5807,24 @@ static void ipa3_set_aggr_limit(struct ipa_sys_connect_params *in,
 	u32 *aggr_byte_limit = &in->ipa_ep_cfg.aggr.aggr_byte_limit;
 	u32 adjusted_sz;
 
-	if (ipa3_ctx->ipa_wan_skb_page || in->client == IPA_CLIENT_APPS_WAN_V2X_CONS) {
+	if (ipa3_ctx->ipa_wan_skb_page) {
 		IPAERR("set rx_buff_sz config from netmngr %lu\n", (unsigned long)
 			sys->buff_size);
-		sys->rx_buff_sz = min_t(u64, IPA_GENERIC_RX_BUFF_SZ(sys->buff_size), U32_MAX);
+		sys->rx_buff_sz = IPA_GENERIC_RX_BUFF_SZ(sys->buff_size);
 		*aggr_byte_limit = IPA_ADJUST_AGGR_BYTE_LIMIT(*aggr_byte_limit);
 	} else {
 		adjusted_sz = ipa_adjust_ra_buff_base_sz(*aggr_byte_limit);
 		IPAERR("get close-by %u\n", adjusted_sz);
 		IPAERR("set default rx_buff_sz %lu\n", (unsigned long)
 				IPA_GENERIC_RX_BUFF_SZ(adjusted_sz));
-		sys->rx_buff_sz = min_t(u64, IPA_GENERIC_RX_BUFF_SZ(adjusted_sz), U32_MAX);
+		sys->rx_buff_sz = IPA_GENERIC_RX_BUFF_SZ(adjusted_sz);
 		*aggr_byte_limit = sys->rx_buff_sz < *aggr_byte_limit ?
 		IPA_ADJUST_AGGR_BYTE_LIMIT(sys->rx_buff_sz) :
 		IPA_ADJUST_AGGR_BYTE_LIMIT(*aggr_byte_limit);
 	}
 
-	/* disable ipa_status, except IPsec consumers */
-	if (!IPA_CLIENT_IS_IPSEC_WAN_CONS(in->client))
-		sys->ep->status.status_en = false;
+	/* disable ipa_status */
+	sys->ep->status.status_en = false;
 
 	if (in->client == IPA_CLIENT_APPS_WAN_COAL_CONS ||
 		(in->client == IPA_CLIENT_APPS_WAN_CONS &&
@@ -6758,11 +5848,7 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 	}
 
 	if (in->client == IPA_CLIENT_APPS_WAN_PROD ||
-		in->client == IPA_CLIENT_APPS_WAN_ETH_PROD ||
-		in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD ||
-		in->client == IPA_CLIENT_APPS_WAN_V2X_PROD ||
-		in->client == IPA_CLIENT_IPSEC_ENCAP_PROD ||
-		in->client == IPA_CLIENT_IPSEC_DECAP_PROD) {
+		in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD) {
 		sys->policy = IPA_POLICY_INTR_MODE;
 		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_0)
 			sys->use_comm_evt_ring = false;
@@ -6808,7 +5894,6 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 	} else {
 		if (IPA_CLIENT_IS_LAN_CONS(in->client) ||
 		    IPA_CLIENT_IS_WAN_CONS(in->client) ||
-		    IPA_CLIENT_IS_IPSEC_WAN_CONS(in->client) ||
 		    in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_CONS ||
 		    in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {
 			sys->ep->status.status_en = true;
@@ -6819,9 +5904,8 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 			INIT_DELAYED_WORK(&sys->replenish_rx_work,
 					ipa3_replenish_rx_work_func);
 			atomic_set(&sys->curr_polling_state, 0);
-			sys->rx_buff_sz = min_t(u64,
-					IPA_GENERIC_RX_BUFF_SZ(IPA_GENERIC_RX_BUFF_BASE_SZ),
-						U32_MAX);
+			sys->rx_buff_sz = IPA_GENERIC_RX_BUFF_SZ(
+				IPA_GENERIC_RX_BUFF_BASE_SZ);
 			sys->get_skb = ipa3_get_skb_ipa_rx;
 			sys->free_skb = ipa_free_skb_rx;
 			if (IPA_CLIENT_IS_APPS_COAL_CONS(in->client))
@@ -6829,22 +5913,14 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 			else
 				in->ipa_ep_cfg.aggr.aggr = IPA_GENERIC;
 			if (IPA_CLIENT_IS_LAN_CONS(in->client)) {
+				INIT_WORK(&sys->repl_work, ipa3_wq_repl_rx);
 				sys->pyld_hdlr = ipa3_lan_rx_pyld_hdlr;
-				sys->rx_pool_sz = ipa3_ctx->lan_rx_ring_size;
-				if (ipa3_ctx->ipa_lan_skb_page && in->napi_obj) {
-					INIT_WORK(&sys->repl_work,
-							ipa3_wq_page_repl);
-					sys->repl_hdlr =
-						ipa3_replenish_rx_page_recycle;
-					sys->free_rx_wrapper =
-						ipa3_recycle_rx_page_wrapper;
-				} else {
-					INIT_WORK(&sys->repl_work, ipa3_wq_repl_rx);
-					sys->repl_hdlr =
-						ipa3_replenish_rx_cache_recycle;
-					sys->free_rx_wrapper =
-						ipa3_recycle_rx_wrapper;
-				}
+				sys->repl_hdlr =
+					ipa3_replenish_rx_cache_recycle;
+				sys->free_rx_wrapper =
+					ipa3_recycle_rx_wrapper;
+				sys->rx_pool_sz =
+					ipa3_ctx->lan_rx_ring_size;
 				in->ipa_ep_cfg.aggr.aggr_en = IPA_ENABLE_AGGR;
 				in->ipa_ep_cfg.aggr.aggr_byte_limit =
 				IPA_GENERIC_AGGR_BYTE_LIMIT;
@@ -6858,10 +5934,7 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 				}
 			} else if (IPA_CLIENT_IS_WAN_CONS(in->client) ||
 				in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {
-				if (in->bypass_agg)
-					in->ipa_ep_cfg.aggr.aggr_en = IPA_BYPASS_AGGR;
-				else
-					in->ipa_ep_cfg.aggr.aggr_en = IPA_ENABLE_AGGR;
+				in->ipa_ep_cfg.aggr.aggr_en = IPA_ENABLE_AGGR;
 				if (!in->ext_ioctl_v2)
 					in->ipa_ep_cfg.aggr.aggr_time_limit =
 						IPA_GENERIC_AGGR_TIME_LIMIT;
@@ -6906,26 +5979,12 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 					in->ipa_ep_cfg.aggr.aggr_pkt_limit
 						= IPA_GENERIC_AGGR_PKT_LIMIT;
 				}
-			} else if (IPA_CLIENT_IS_IPSEC_WAN_CONS(in->client)) {
-				in->ipa_ep_cfg.aggr.aggr_en = IPA_BYPASS_AGGR;
-				INIT_WORK(&sys->repl_work, ipa3_wq_repl_rx);
-				sys->pyld_hdlr = (in->client == IPA_CLIENT_IPSEC_APPS_WAN_CONS) ?
-					ipa3_wan_rx_pyld_status_hdlr:ipa3_wan_rx_pyld_hdlr;
-				sys->free_rx_wrapper = ipa3_free_rx_wrapper;
-				sys->rx_pool_sz = ipa3_ctx->wan_rx_ring_size;
-				if (nr_cpu_ids > 1) {
-					sys->repl_hdlr = ipa3_fast_replenish_rx_cache;
-				} else {
-					sys->repl_hdlr = ipa3_replenish_rx_cache;
-				}
-				sys->ep->status.status_en = true;
 			} else if (in->client ==
 				IPA_CLIENT_APPS_WAN_LOW_LAT_CONS) {
 				INIT_WORK(&sys->repl_work, ipa3_wq_repl_rx);
 				sys->ep->status.status_en = false;
-				sys->rx_buff_sz = min_t(u64,
-						IPA_GENERIC_RX_BUFF_SZ(IPA_QMAP_RX_BUFF_BASE_SZ),
-							U32_MAX);
+				sys->rx_buff_sz = IPA_GENERIC_RX_BUFF_SZ(
+					IPA_QMAP_RX_BUFF_BASE_SZ);
 				sys->pyld_hdlr = ipa3_low_lat_rx_pyld_hdlr;
 				sys->repl_hdlr =
 					ipa3_fast_replenish_rx_cache;
@@ -6981,9 +6040,8 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 				sys->repl_hdlr =
 					ipa3_replenish_rx_cache;
 				/* Overwrite buffer size & aggr limit for GSB */
-				sys->rx_buff_sz = min_t(u64,
-						IPA_GENERIC_RX_BUFF_SZ(IPA_GSB_RX_BUFF_BASE_SZ),
-							U32_MAX);
+				sys->rx_buff_sz = IPA_GENERIC_RX_BUFF_SZ(
+					IPA_GSB_RX_BUFF_BASE_SZ);
 				in->ipa_ep_cfg.aggr.aggr_byte_limit =
 					IPA_GSB_AGGR_BYTE_LIMIT;
 			} else {
@@ -6992,27 +6050,6 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 				sys->repl_hdlr = ipa3_replenish_rx_cache;
 				sys->rx_buff_sz = IPA_ODU_RX_BUFF_SZ;
 			}
-		} else if (IPA_CLIENT_IS_TEST_CONS(in->client)) {
-			IPADBG("assigning policy to client:%d",
-				in->client);
-
-			sys->policy = IPA_POLICY_INTR_POLL_MODE;
-			INIT_WORK(&sys->work, ipa3_wq_handle_rx);
-			INIT_DELAYED_WORK(&sys->switch_to_intr_work,
-				ipa3_switch_to_intr_rx_work_func);
-			INIT_DELAYED_WORK(&sys->replenish_rx_work,
-				ipa3_replenish_rx_work_func);
-			atomic_set(&sys->curr_polling_state, 0);
-			sys->rx_pool_sz = in->desc_fifo_sz /
-				IPA_FIFO_ELEMENT_SIZE - 1;
-			if (sys->rx_pool_sz > IPA_ODU_RX_POOL_SZ)
-				sys->rx_pool_sz = IPA_ODU_RX_POOL_SZ;
-			sys->pyld_hdlr = ipa3_odu_rx_pyld_hdlr;
-			sys->get_skb = ipa3_get_skb_ipa_rx;
-			sys->free_skb = ipa_free_skb_rx;
-			sys->free_rx_wrapper = ipa3_free_rx_wrapper;
-			sys->repl_hdlr = ipa3_replenish_rx_cache;
-			sys->rx_buff_sz = IPA_ODU_RX_BUFF_SZ;
 		} else if (in->client ==
 				IPA_CLIENT_MEMCPY_DMA_ASYNC_CONS) {
 			IPADBG("assigning policy to client:%d",
@@ -7049,9 +6086,8 @@ static int ipa3_assign_policy(struct ipa_sys_connect_params *in,
 			INIT_DELAYED_WORK(&sys->replenish_rx_work,
 				ipa3_replenish_rx_work_func);
 			atomic_set(&sys->curr_polling_state, 0);
-			sys->rx_buff_sz = min_t(u64,
-					IPA_GENERIC_RX_BUFF_SZ(IPA_ODL_RX_BUFF_SZ),
-						U32_MAX);
+			sys->rx_buff_sz =
+				IPA_GENERIC_RX_BUFF_SZ(IPA_ODL_RX_BUFF_SZ);
 			sys->pyld_hdlr = ipa3_odl_dpl_rx_pyld_hdlr;
 			sys->get_skb = ipa3_get_skb_ipa_rx;
 			sys->free_skb = ipa_free_skb_rx;
@@ -7210,7 +6246,7 @@ int ipa3_tx_dp_mul(enum ipa_client_type src,
 
 		IPADBG_LOW("calling ipa3_send()\n");
 		if (ipa3_send(sys, 2, desc, true)) {
-			IPAERR("fail to send skb\n");
+			IPAERR_RL("fail to send skb\n");
 			sys->ep->wstats.rx_pkt_leak += (cnt-1);
 			sys->ep->wstats.rx_dp_fail++;
 			goto fail_send;
@@ -7336,9 +6372,6 @@ int ipa3_sys_setup(struct ipa_sys_connect_params *sys_in,
 		ep->status.status_en = true;
 		ep->status.status_ep = ipa_ep_idx;
 	}
-
-	// Copy over ULSO config
-	ep->cfg.ulso = sys_in->ipa_ep_cfg.ulso;
 
 	result = ipa3_enable_data_path(ipa_ep_idx);
 	if (result) {
@@ -7547,19 +6580,15 @@ void __ipa_gsi_irq_rx_scedule_poll(struct ipa3_sys_context *sys)
 	if (!clk_off && ipa_net_initialized && sys->napi_obj) {
 		trace_ipa3_napi_schedule(sys->ep->client);
 		napi_schedule(sys->napi_obj);
-		IPA_STATS_INC_CNT(sys->napi_sch_cnt);
 	} else if (!clk_off &&
 		(sys->ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS)) {
 		trace_ipa3_napi_schedule(sys->ep->client);
 		napi_schedule(&sys->napi_rx);
-		IPA_STATS_INC_CNT(sys->napi_sch_cnt);
 	} else if (!clk_off &&
 		IPA_CLIENT_IS_LOW_LAT_CONS(sys->ep->client)) {
 		tasklet_schedule(&sys->tasklet);
-	} else {
+	} else
 		queue_work(sys->wq, &sys->work);
-	}
-
 }
 
 static void ipa_gsi_irq_rx_notify_cb(struct gsi_chan_xfer_notify *notify)
@@ -7719,17 +6748,12 @@ static int ipa_gsi_setup_channel(struct ipa_sys_connect_params *in,
 	u32 wan_coal_ep_id, lan_coal_ep_id;
 
 	if (IPA_CLIENT_IS_WAN_CONS(in->client) ||
-	    IPA_CLIENT_IS_IPSEC_WAN_CONS(in->client) ||
 		IPA_CLIENT_IS_LAN_CONS(in->client) ||
 		in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_CONS ||
 		in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_PROD ||
 		in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS ||
 		in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD ||
-		in->client == IPA_CLIENT_APPS_WAN_ETH_PROD ||
-		in->client == IPA_CLIENT_IPSEC_ENCAP_PROD ||
-		in->client == IPA_CLIENT_IPSEC_DECAP_PROD ||
-		in->client == IPA_CLIENT_APPS_WAN_PROD ||
-		in->client == IPA_CLIENT_APPS_WAN_V2X_PROD)
+		in->client == IPA_CLIENT_APPS_WAN_PROD)
 		mem_flag = GFP_ATOMIC;
 
 	if (!ep) {
@@ -7812,14 +6836,6 @@ fail_setup_event_ring:
 	return result;
 }
 
-static struct device* ipa_get_smmu_pdev(const enum ipa_client_type client)
-{
-	enum ipa_smmu_cb_type smmu_cb_type = ipa_get_client_smmu_cb_type(client);
-	struct ipa_smmu_cb_ctx *smmu_cb = ipa3_get_smmu_ctx(smmu_cb_type);
-
-	return smmu_cb->dev;
-}
-
 static void *ipa3_ring_alloc(struct device *dev, size_t size,
 	dma_addr_t *dma_handle, gfp_t gfp)
 {
@@ -7851,7 +6867,6 @@ static int ipa_gsi_setup_event_ring(struct ipa3_ep_context *ep,
 	u32 ring_size, gfp_t mem_flag)
 {
 	struct gsi_evt_ring_props gsi_evt_ring_props;
-	struct device *smmu_pdev = ipa_get_smmu_pdev(ep->client);
 	dma_addr_t evt_dma_addr;
 	dma_addr_t evt_rp_dma_addr;
 	int result;
@@ -7889,21 +6904,12 @@ static int ipa_gsi_setup_event_ring(struct ipa3_ep_context *ep,
 
 	if ((ep->sys && ep->sys->ext_ioctl_v2) &&
 		((ep->client == IPA_CLIENT_APPS_WAN_PROD) ||
-		(ep->client == IPA_CLIENT_IPSEC_ENCAP_PROD) ||
-		(ep->client == IPA_CLIENT_IPSEC_DECAP_PROD) ||
-		(ep->client == IPA_CLIENT_APPS_WAN_ETH_PROD) ||
 		(ep->client == IPA_CLIENT_APPS_WAN_CONS) ||
 		(ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS) ||
 		(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_PROD) ||
 		(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_CONS) ||
 		(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD) ||
-		(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) ||
-		(ep->client == IPA_CLIENT_IPSEC_DECAP_RECOVERABLE_ERR_CONS) ||
-		(ep->client == IPA_CLIENT_IPSEC_DECAP_NON_RECOVERABLE_ERR_CONS) ||
-		(ep->client == IPA_CLIENT_IPSEC_ENCAP_ERR_CONS) ||
-		(ep->client == IPA_CLIENT_IPSEC_APPS_WAN_CONS) ||
-		(ep->client == IPA_CLIENT_APPS_WAN_V2X_PROD) ||
-		(ep->client == IPA_CLIENT_APPS_WAN_V2X_CONS))) {
+		(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS))) {
 		gsi_evt_ring_props.int_modt = ep->sys->int_modt;
 		gsi_evt_ring_props.int_modc = ep->sys->int_modc;
 	}
@@ -7914,7 +6920,7 @@ static int ipa_gsi_setup_event_ring(struct ipa3_ep_context *ep,
 		gsi_evt_ring_props.int_modc);
 	if (ipa3_ctx->ipa_gpi_event_rp_ddr) {
 		gsi_evt_ring_props.rp_update_vaddr =
-			dma_alloc_coherent(smmu_pdev,
+			dma_alloc_coherent(ipa3_ctx->pdev,
 					   IPA_GSI_EVENT_RP_SIZE,
 					   &evt_rp_dma_addr, GFP_KERNEL);
 		if (!gsi_evt_ring_props.rp_update_vaddr) {
@@ -7947,7 +6953,7 @@ static int ipa_gsi_setup_event_ring(struct ipa3_ep_context *ep,
 
 fail_alloc_evt_ring:
 	if (gsi_evt_ring_props.rp_update_vaddr) {
-		dma_free_coherent(smmu_pdev, IPA_GSI_EVENT_RP_SIZE,
+		dma_free_coherent(ipa3_ctx->pdev, IPA_GSI_EVENT_RP_SIZE,
 				  gsi_evt_ring_props.rp_update_vaddr,
 				  evt_rp_dma_addr);
 		ep->gsi_mem_info.evt_ring_rp_addr = 0;
@@ -7955,7 +6961,7 @@ fail_alloc_evt_ring:
 	}
 fail_alloc_rp:
 	if (ep->gsi_mem_info.evt_ring_base_vaddr)
-		dma_free_coherent(smmu_pdev, ep->gsi_mem_info.evt_ring_len,
+		dma_free_coherent(ipa3_ctx->pdev, ep->gsi_mem_info.evt_ring_len,
 			ep->gsi_mem_info.evt_ring_base_vaddr,
 			ep->gsi_mem_info.evt_ring_base_addr);
 	IPAERR("Return with err: %d\n", result);
@@ -7969,7 +6975,6 @@ static int ipa_gsi_setup_transfer_ring(struct ipa3_ep_context *ep,
 	union __packed gsi_channel_scratch ch_scratch;
 	struct gsi_chan_props gsi_channel_props;
 	const struct ipa_gsi_ep_config *gsi_ep_info;
-	struct device *smmu_pdev = ipa_get_smmu_pdev(ep->client);
 	int result;
 
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
@@ -7978,19 +6983,15 @@ static int ipa_gsi_setup_transfer_ring(struct ipa3_ep_context *ep,
 	else
 		gsi_channel_props.prot = GSI_CHAN_PROT_GPI;
 	if (IPA_CLIENT_IS_PROD(ep->client)) {
-		gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
+		gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 		if(ep->client == IPA_CLIENT_APPS_WAN_PROD ||
-		   ep->client == IPA_CLIENT_APPS_WAN_ETH_PROD ||
-		   ep->client == IPA_CLIENT_IPSEC_ENCAP_PROD ||
-		   ep->client == IPA_CLIENT_IPSEC_DECAP_PROD ||
 		   ep->client == IPA_CLIENT_APPS_LAN_PROD ||
-		   ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD ||
-		   ep->client == IPA_CLIENT_APPS_WAN_V2X_PROD)
+		   ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD)
 			gsi_channel_props.tx_poll = ipa3_ctx->tx_poll;
 		else
 			gsi_channel_props.tx_poll = false;
 	} else {
-		gsi_channel_props.dir = GSI_CHAN_DIR_FROM_GSI;
+		gsi_channel_props.dir = CHAN_DIR_FROM_GSI;
 		if (ep->sys)
 			gsi_channel_props.max_re_expected = ep->sys->rx_pool_sz;
 	}
@@ -8033,9 +7034,7 @@ static int ipa_gsi_setup_transfer_ring(struct ipa3_ep_context *ep,
 	gsi_channel_props.db_in_bytes = 1;
 	/* Configure Low Latency Mode. */
 	if (ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD ||
-		ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS ||
-		ep->client == IPA_CLIENT_APPS_WAN_V2X_PROD ||
-		ep->client == IPA_CLIENT_APPS_WAN_V2X_CONS)
+		ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS)
 		gsi_channel_props.low_latency_en = 1;
 	gsi_channel_props.prefetch_mode = gsi_ep_info->prefetch_mode;
 	gsi_channel_props.empty_lvl_threshold = gsi_ep_info->prefetch_threshold;
@@ -8056,17 +7055,6 @@ static int ipa_gsi_setup_transfer_ring(struct ipa3_ep_context *ep,
 		(IPA_CLIENT_IS_WAN_CONS(ep->client) ||
 		(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS)))
 		gsi_channel_props.cleanup_cb = free_rx_page;
-	if (ipa3_ctx->ipa_lan_skb_page && IPA_CLIENT_IS_LAN_CONS(ep->client))
-		gsi_channel_props.cleanup_cb = free_rx_page;
-
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-		if (IPA_CLIENT_IS_WAN_CONS(ep->client) ||
-			IPA_CLIENT_IS_USB_CONS(ep->client) ||
-			IPA_CLIENT_IS_WLAN_CONS(ep->client) ||
-			IPA_CLIENT_IS_ETH_CONS(ep->client) ||
-			IPA_CLIENT_IS_QOS_CONS(ep->client) ||
-			ep->client == IPA_CLIENT_ODL_DPL_CONS)
-			gsi_channel_props.gsi_stats_en = 1;
 
 	result = gsi_alloc_channel(&gsi_channel_props, ipa3_ctx->gsi_dev_hdl,
 		&ep->gsi_chan_hdl);
@@ -8104,7 +7092,7 @@ fail_write_channel_scratch:
 		WARN_ON(1);
 	}
 fail_alloc_channel:
-	dma_free_coherent(smmu_pdev, ep->gsi_mem_info.chan_ring_len,
+	dma_free_coherent(ipa3_ctx->pdev, ep->gsi_mem_info.chan_ring_len,
 			ep->gsi_mem_info.chan_ring_base_vaddr,
 			ep->gsi_mem_info.chan_ring_base_addr);
 fail_get_gsi_ep_info:
@@ -8242,13 +7230,11 @@ static int ipa_poll_gsi_n_pkt(struct ipa3_sys_context *sys,
 int ipa3_lan_rx_poll(u32 clnt_hdl, int weight)
 {
 	struct ipa3_ep_context *ep;
-	struct ipa3_sys_context *lan_def_sys = NULL;
 	int ret;
 	int cnt = 0;
 	int num = 0;
 	int i;
 	int remain_aggr_weight;
-	int ipa_ep_idx;
 
 	if (unlikely(clnt_hdl >= ipa3_ctx->ipa_num_pipes ||
 		ipa3_ctx->ep[clnt_hdl].valid == 0)) {
@@ -8263,23 +7249,6 @@ int ipa3_lan_rx_poll(u32 clnt_hdl, int weight)
 		return cnt;
 	}
 	ep = &ipa3_ctx->ep[clnt_hdl];
-
-	/*
-	 * Look up the LAN default (APPS_LAN_CONS) sibling so this poll can also
-	 * keep its descriptor ring refilled — mirrors ipa3_rx_poll()'s handling
-	 * of wan_def_sys. Without this, when the COAL pipe is polled hot on one
-	 * CPU while the default pipe's own replenish (workqueue) is starved for
-	 * CPU (e.g. RPS backlog contending), the HW default ring drains and
-	 * embedded RX stalls (exception stats stop). Only set lan_def_sys if
-	 * it's a separate sys from ep->sys (avoid double-replenish when the
-	 * caller IS the default pipe or LAN_COAL is not allocated).
-	 */
-	ipa_ep_idx = ipa_get_ep_mapping(IPA_CLIENT_APPS_LAN_CONS);
-	if (ipa_ep_idx != IPA_EP_NOT_ALLOCATED &&
-	    ipa3_ctx->ep[ipa_ep_idx].valid &&
-	    ipa3_ctx->ep[ipa_ep_idx].sys &&
-	    ipa3_ctx->ep[ipa_ep_idx].sys != ep->sys)
-		lan_def_sys = ipa3_ctx->ep[ipa_ep_idx].sys;
 
 start_poll:
 	/*
@@ -8300,10 +7269,6 @@ start_poll:
 				ipa3_dma_memcpy_notify(ep->sys);
 			else if (IPA_CLIENT_IS_WLAN_CONS(ep->client))
 				ipa3_wlan_wq_rx_common(ep->sys, g_lan_rx_notify + i);
-			else if (ep->sys->repl_hdlr ==
-					ipa3_replenish_rx_page_recycle)
-				ipa3_wq_rx_common_page(ep->sys,
-						g_lan_rx_notify + i);
 			else
 				ipa3_wq_rx_common(ep->sys, g_lan_rx_notify + i);
 		}
@@ -8316,23 +7281,8 @@ start_poll:
 		}
 	}
 	cnt += weight - remain_aggr_weight * IPA_LAN_AGGR_PKT_CNT;
-	/*
-	 * Inline replenish for both COAL and default rings before deciding to
-	 * complete NAPI — mirrors WAN COAL pattern to guarantee HW always has
-	 * descriptors. Without this, the default pipe relies on its delayed
-	 * workqueue which can be CPU-starved under load.
-	 */
-	ep->sys->repl_hdlr(ep->sys);
-	if (lan_def_sys)
-		lan_def_sys->repl_hdlr(lan_def_sys);
-	/*
-	 * When not able to replenish enough descriptors on EITHER pipe, keep
-	 * NAPI in polling mode so the caller (napi_poll wrapper) re-runs us.
-	 */
-	if (cnt < weight && ep->sys->len > IPA_DEFAULT_SYS_YELLOW_WM &&
-	    (!lan_def_sys || lan_def_sys->len > IPA_DEFAULT_SYS_YELLOW_WM)) {
+	if (cnt < weight) {
 		napi_complete(ep->sys->napi_obj);
-		IPA_STATS_INC_CNT(ep->sys->napi_comp_cnt);
 		ret = ipa3_rx_switch_to_intr_mode(ep->sys);
 #if (KERNEL_VERSION(6, 7, 0) > LINUX_VERSION_CODE)
 		if (ret == -GSI_STATUS_PENDING_IRQ &&
@@ -8344,10 +7294,6 @@ start_poll:
 			goto start_poll;
 #endif
 		IPA_ACTIVE_CLIENTS_DEC_EP_NO_BLOCK(ep->client);
-	} else {
-		cnt = weight;
-		IPADBG_LOW("Client = %d not replenished free descriptors\n",
-				ep->client);
 	}
 
 	return cnt;
@@ -8446,7 +7392,6 @@ start_poll:
 	if (cnt < weight && ep->sys->len > IPA_DEFAULT_SYS_YELLOW_WM &&
 		wan_def_sys->len > IPA_DEFAULT_SYS_YELLOW_WM) {
 		napi_complete(ep->sys->napi_obj);
-		IPA_STATS_INC_CNT(ep->sys->napi_comp_cnt);
 		ret = ipa3_rx_switch_to_intr_mode(ep->sys);
 #if (KERNEL_VERSION(6, 7, 0) > LINUX_VERSION_CODE)
 		if (ret == -GSI_STATUS_PENDING_IRQ &&
@@ -8513,7 +7458,7 @@ int ipa_gsi_ch20_wa(void)
 
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
 	gsi_channel_props.prot = GSI_CHAN_PROT_GPI;
-	gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
+	gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 	gsi_channel_props.evt_ring_hdl = ~0;
 	gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_16B;
 	gsi_channel_props.ring_len = 4 * gsi_channel_props.re_size;
@@ -8593,8 +7538,6 @@ static u32 ipa_adjust_ra_buff_base_sz(u32 aggr_byte_limit)
 static void ipa3_tasklet_rx_notify(unsigned long data)
 {
 	struct ipa3_sys_context *sys;
-	struct ipa3_sys_context *pkt_sys;
-	struct ipa3_rx_pkt_wrapper *rx_pkt;
 	struct sk_buff *rx_skb;
 	struct gsi_chan_xfer_notify notify;
 	int ret;
@@ -8611,21 +7554,10 @@ start_poll:
 		ret = ipa_poll_gsi_pkt(sys, &notify);
 		if (ret)
 			break;
-		if (sys->repl_hdlr == ipa3_replenish_rx_page_recycle) {
-			rx_pkt = (struct ipa3_rx_pkt_wrapper *)
-				notify.xfer_user_data;
-			pkt_sys = rx_pkt->sys;
-			rx_skb = handle_page_completion(&notify, true);
-			if (rx_skb) {
-				pkt_sys->pyld_hdlr(rx_skb, pkt_sys);
-				pkt_sys->repl_hdlr(pkt_sys);
-			}
-		} else {
-			rx_skb = handle_skb_completion(&notify, true, NULL);
-			if (rx_skb) {
-				sys->pyld_hdlr(rx_skb, sys);
-				sys->repl_hdlr(sys);
-			}
+		rx_skb = handle_skb_completion(&notify, true, NULL);
+		if (rx_skb) {
+			sys->pyld_hdlr(rx_skb, sys);
+			sys->repl_hdlr(sys);
 		}
 	}
 
@@ -8657,6 +7589,7 @@ static int ipa3_rmnet_ll_rx_poll(struct napi_struct *napi_rx, int budget)
 	}
 
 	sys->napi_sort_page_thrshld_cnt++;
+
 	trace_ipa3_napi_poll_entry(sys->ep->client);
 start_poll:
 	/*
@@ -8694,7 +7627,6 @@ start_poll:
 	 */
 	if (cnt < budget && (sys->len > IPA_DEFAULT_SYS_YELLOW_WM)) {
 		napi_complete(napi_rx);
-		IPA_STATS_INC_CNT(sys->napi_comp_cnt);
 		ret = ipa3_rx_switch_to_intr_mode(sys);
 #if (KERNEL_VERSION(6, 7, 0) > LINUX_VERSION_CODE)
 		if (ret == -GSI_STATUS_PENDING_IRQ &&

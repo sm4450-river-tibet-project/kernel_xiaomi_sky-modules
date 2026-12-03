@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
+ *
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
@@ -14,7 +15,6 @@
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/module.h>
-#include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -39,8 +39,6 @@
 #include <linux/of_address.h>
 #include <linux/soc/qcom/mdt_loader.h>
 #include <linux/version.h>
-#include <linux/nvmem-consumer.h>
-#include "ipa_ini_parse.h"
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
 #include <linux/panic_notifier.h>
 #else
@@ -48,14 +46,7 @@
 #endif
 #include "gsi.h"
 #include "ipa_stats.h"
-#include "ipa_sysfs.h"
-#include "../ipa_backend/ipa_be.h"
-
 #include <linux/suspend.h>
-#ifdef CONFIG_GH_MSGQ
-#include <linux/gunyah/gh_msgq.h>
-#include <linux/err.h>
-#endif
 
 #ifdef CONFIG_ARM64
 
@@ -77,11 +68,13 @@
 #endif
 #include "ipahal.h"
 #include "ipahal_fltrt.h"
+#include "ipa_elf_dump.h"
+
 
 #define CREATE_TRACE_POINTS
 #include "ipa_trace.h"
 #include "ipa_odl.h"
-#include "ipa_diag_log.h"
+#include "ipa_opt_log.h"
 
 #define IPA_SUSPEND_BUSY_TIMEOUT (msecs_to_jiffies(10))
 
@@ -89,11 +82,6 @@
 #define DEFAULT_MPM_RING_SIZE_DL 16
 #define DEFAULT_MPM_TETH_AGGR_SIZE 24
 #define DEFAULT_MPM_UC_THRESH_SIZE 4
-
-static char *ipa_cfg = "";
-
-module_param(ipa_cfg, charp, 0644);
-MODULE_PARM_DESC(ipa_cfg, "IPA Driver Config");
 
 RAW_NOTIFIER_HEAD(ipa_rmnet_notifier_list);
 
@@ -172,7 +160,6 @@ static int ipa3_alloc_pkt_init(void);
 static int ipa_alloc_pkt_init_ex(void);
 static void ipa3_free_pkt_init(void);
 static void ipa3_free_pkt_init_ex(void);
-static int ipa3_setup_ulso_empty_hdr(void);
 
 #if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
 static void ipa3_deepsleep_resume(void);
@@ -181,10 +168,6 @@ static void ipa3_deepsleep_suspend(void);
 
 static void ipa3_load_ipa_fw(struct work_struct *work);
 static DECLARE_WORK(ipa3_fw_loading_work, ipa3_load_ipa_fw);
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
-static void ipa3_xbl_ipa_init(struct work_struct *work);
-static DECLARE_WORK(ipa3_xbl_init_work, ipa3_xbl_ipa_init);
-#endif
 static DECLARE_DELAYED_WORK(ipa3_fw_load_failure_handle, ipa3_load_ipa_fw);
 
 static void ipa_dec_clients_disable_clks_on_wq(struct work_struct *work);
@@ -197,19 +180,6 @@ static void ipa_inc_clients_enable_clks_on_wq(struct work_struct *work);
 static DECLARE_WORK(ipa_inc_clients_enable_clks_on_wq_work,
 	ipa_inc_clients_enable_clks_on_wq);
 
-#ifdef CONFIG_GH_MSGQ
-static void ipa3_msgq_ssr_before_shutdown_delay(struct work_struct *work);
-static DECLARE_WORK(ipa3_msgq_ssr_before_shutdown_work,
-	ipa3_msgq_ssr_before_shutdown_delay);
-static void ipa3_msgq_ssr_after_powerup_delay(struct work_struct *work);
-static DECLARE_WORK(ipa3_msgq_ssr_after_powerup_work,
-	ipa3_msgq_ssr_after_powerup_delay);
-#endif
-
-#ifdef CONFIG_ECM_CONVERGENCE
-static struct delayed_work ini_parse_work;
-#endif
-
 static int ipa3_ioctl_add_rt_rule_v2(unsigned long arg);
 static int ipa3_ioctl_add_rt_rule_ext_v2(unsigned long arg);
 static int ipa3_ioctl_add_rt_rule_after_v2(unsigned long arg);
@@ -221,18 +191,7 @@ static int ipa3_ioctl_fnr_counter_alloc(unsigned long arg);
 static int ipa3_ioctl_fnr_counter_query(unsigned long arg);
 static int ipa3_ioctl_fnr_counter_set(unsigned long arg);
 
-static int ipa3_debug_log_init(void);
-static void ipa3_debug_log_destroy(void);
-
-ssize_t ipa3_update_config(const char *buff);
-
 static struct ipa3_plat_drv_res ipa3_res = {0, };
-
-/* Accessor for ipa3_res, since it's static to this file (e.g. used by debugfs). */
-struct ipa3_plat_drv_res *ipa3_get_plat_drv_res(void)
-{
-	return &ipa3_res;
-}
 
 static struct clk *ipa3_clk;
 
@@ -243,10 +202,7 @@ struct ipa3_context *ipa3_ctx = NULL;
 */
 EXPORT_SYMBOL(ipa3_ctx);
 
-struct ipa_ioc_pdn_dscp_map_info ipa_pdn_dscp_map = {0, {[0 ... 15] = 255}};
-
 int ipa3_plat_drv_probe(struct platform_device *pdev_p);
-void ipa3_plat_drv_shutdown(struct platform_device *pdev_p);
 int ipa3_pci_drv_probe(struct pci_dev *pci_dev,
 	const struct pci_device_id *ent);
 
@@ -272,14 +228,16 @@ EXPORT_SYMBOL(ipa_get_hw_type);
 bool ipa_is_test_prod_flt_in_sram_internal(enum ipa_ip_type ip)
 {
 	struct ipa3_flt_tbl *flt_tbl;
-	int ipa_ep_idx;
+	const struct ipa_gsi_ep_config *gsi_ep_info_cfg;
 
 	if (ipa3_ctx == NULL)
 		return false;
 
-	ipa_ep_idx = ipa_get_ep_mapping(IPA_CLIENT_TEST_PROD);
+	gsi_ep_info_cfg = ipa_get_gsi_ep_info(IPA_CLIENT_TEST_PROD);
+	if(gsi_ep_info_cfg == NULL)
+		return false;
 
-	flt_tbl = &ipa3_ctx->flt_tbl[ipa_ep_idx][ip];
+	flt_tbl = &ipa3_ctx->flt_tbl[gsi_ep_info_cfg->ipa_ep_num][ip];
 
 	return !flt_tbl->force_sys[IPA_RULE_NON_HASHABLE] &&
 		!flt_tbl->in_sys[IPA_RULE_NON_HASHABLE];
@@ -366,26 +324,9 @@ static const struct of_device_id ipa_plat_drv_match[] = {
 	{ .compatible = "qcom,ipa-smmu-11ad-cb", },
 	{ .compatible = "qcom,ipa-smmu-eth-cb", },
 	{ .compatible = "qcom,ipa-smmu-eth1-cb", },
-	{ .compatible = "qcom,ipa-smmu-eth2-cb", },
 	{ .compatible = "qcom,ipa-smmu-wlan1-cb", },
-	{ .compatible = "qcom,ipa-smmu-wlan2-cb", },
 	{ .compatible = "qcom,smp2p-map-ipa-1-in", },
 	{ .compatible = "qcom,smp2p-map-ipa-1-out", },
-	{ .compatible = "qcom,ipa-smmu-v2x-cb", },
-	{}
-};
-
-static const struct of_device_id ipa_plat_smmu_match[] = {
-	{ .compatible = "qcom,ipa-smmu-ap-cb", },
-	{ .compatible = "qcom,ipa-smmu-wlan-cb", },
-	{ .compatible = "qcom,ipa-smmu-uc-cb", },
-	{ .compatible = "qcom,ipa-smmu-11ad-cb", },
-	{ .compatible = "qcom,ipa-smmu-eth-cb", },
-	{ .compatible = "qcom,ipa-smmu-eth1-cb", },
-	{ .compatible = "qcom,ipa-smmu-eth2-cb", },
-	{ .compatible = "qcom,ipa-smmu-wlan1-cb", },
-	{ .compatible = "qcom,ipa-smmu-wlan2-cb", },
-	{ .compatible = "qcom,ipa-smmu-v2x-cb", },
 	{}
 };
 
@@ -582,25 +523,27 @@ EXPORT_SYMBOL(ipa_smmu_free_sgt);
 static int ipa_pm_notify(struct notifier_block *b, unsigned long event, void *p)
 {
 	IPADBG("Entry\n");
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
 	switch (event) {
-		case PM_POST_SUSPEND:
-			if (pm_suspend_via_firmware() && ipa3_ctx->deepsleep) {
-				IPADBG("Enter deepsleep resume\n");
-				ipa3_deepsleep_resume();
-				IPADBG("Exit deepsleep resume\n");
-			}
-			break;
-		case PM_POST_HIBERNATION:
-			/*Using the same deepsleep flag to check if freeze happened or not.*/
-			if (ipa3_ctx->deepsleep) {
-				IPADBG("Enter hibernate restore\n");
-				ipa3_deepsleep_resume();
-				IPADBG("Exit hibernate restore\n");
-			}
-			break;
-	}
+	case PM_POST_SUSPEND:
+#if IS_ENABLED(CONFIG_DEEPSLEEP)
+		if (pm_suspend_via_firmware() && ipa3_ctx->deepsleep) {
+			IPADBG("Enter deepsleep resume\n");
+			ipa3_deepsleep_resume();
+			IPADBG("Exit deepsleep resume\n");
+		}
 #endif
+		break;
+	case PM_POST_HIBERNATION:
+#if IS_ENABLED(CONFIG_HIBERNATION)
+		/*Using the same deepsleep flag to check if freeze happened or not.*/
+		if (ipa3_ctx->deepsleep) {
+			IPADBG("Enter hibernate restore\n");
+			ipa3_deepsleep_resume();
+			IPADBG("Exit hibernate restore\n");
+		}
+#endif
+		break;
+	}
 	IPADBG("Exit\n");
 	return NOTIFY_DONE;
 }
@@ -608,24 +551,15 @@ static int ipa_pm_notify(struct notifier_block *b, unsigned long event, void *p)
 
 static struct notifier_block ipa_pm_notifier = {
 	.notifier_call = ipa_pm_notify,
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
-	.priority = INT_MAX,
-#endif
 };
 
 static const struct dev_pm_ops ipa_pm_ops = {
 	.suspend_late = ipa3_ap_suspend,
+	.resume_early = ipa3_ap_resume,
 #if IS_ENABLED(CONFIG_HIBERNATION)
 	.freeze_late = ipa3_ap_freeze,
-#endif
-	.resume_early = ipa3_ap_resume,
 	.restore_early = ipa3_ap_resume,
-};
-
-static const struct attribute_group *ipa_group[] = {
-	&ipa_feature_attribute_group,
-	&ipa_modem_attribute_group,
-	NULL,
+#endif
 };
 
 static struct platform_driver ipa_plat_drv = {
@@ -634,9 +568,7 @@ static struct platform_driver ipa_plat_drv = {
 		.name = DRV_NAME,
 		.pm = &ipa_pm_ops,
 		.of_match_table = ipa_plat_drv_match,
-		.dev_groups = ipa_group,
 	},
-	.shutdown = ipa3_plat_drv_shutdown,
 };
 
 static struct {
@@ -1007,16 +939,14 @@ struct iommu_domain *ipa3_get_smmu_domain_by_type(enum ipa_smmu_cb_type cb_type)
 	if (VALID_IPA_SMMU_CB_TYPE(cb_type) && smmu_cb[cb_type].valid)
 		return smmu_cb[cb_type].iommu_domain;
 
+	IPAERR("cb_type(%d) not valid\n", cb_type);
+
 	return NULL;
 }
 
 struct iommu_domain *ipa3_get_smmu_domain(void)
 {
-	if (ipa3_ctx->ipa_v2x_vm) {
-		return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_V2X);
-	} else {
-		return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_AP);
-	}
+	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_AP);
 }
 
 struct iommu_domain *ipa3_get_uc_smmu_domain(void)
@@ -1034,11 +964,6 @@ struct iommu_domain *ipa3_get_wlan1_smmu_domain(void)
 	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_WLAN1);
 }
 
-struct iommu_domain *ipa3_get_wlan2_smmu_domain(void)
-{
-	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_WLAN2);
-}
-
 struct iommu_domain *ipa3_get_eth_smmu_domain(void)
 {
 	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_ETH);
@@ -1049,27 +974,10 @@ struct iommu_domain *ipa3_get_eth1_smmu_domain(void)
 	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_ETH1);
 }
 
-struct iommu_domain *ipa3_get_eth2_smmu_domain(void)
-{
-	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_ETH2);
-}
-
 
 struct iommu_domain *ipa3_get_11ad_smmu_domain(void)
 {
 	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_11AD);
-}
-
-struct device *ipa3_get_wlan_device(void)
-{
-	if(ipa3_ctx->ipa_config_is_auto &&
-		ipa3_ctx->ipa_hw_type == IPA_HW_v6_0 &&
-		ipa_get_wdi_version() == IPA_WDI_1) {
-		if(smmu_cb[IPA_SMMU_CB_WLAN2].valid)
-			return smmu_cb[IPA_SMMU_CB_WLAN2].dev;
-		return ipa3_ctx->pdev;
-	}
-	return ipa3_ctx->pdev;
 }
 
 struct device *ipa3_get_dma_dev(void)
@@ -1087,7 +995,6 @@ struct ipa_smmu_cb_ctx *ipa3_get_smmu_ctx(enum ipa_smmu_cb_type cb_type)
 {
 	return &smmu_cb[cb_type];
 }
-EXPORT_SYMBOL(ipa3_get_smmu_ctx);
 
 static int ipa3_open(struct inode *inode, struct file *filp)
 {
@@ -1244,8 +1151,6 @@ static int ipa3_send_pdn_config_msg(unsigned long usr_param)
 			pdn_info->u.passthrough_cfg.client_mac_addr[4],
 			pdn_info->u.passthrough_cfg.client_mac_addr[5]);
 	}
-	/*caching ip pass pdn info*/
-	ipa3_copy_ip_pass_pdn_info(pdn_info);
 
 	retval = ipa_send_msg(&msg_meta, buff,
 		ipa3_pdn_config_msg_free_cb);
@@ -1342,52 +1247,6 @@ static int ipa3_send_vlan_l2tp_msg(unsigned long usr_param, uint8_t msg_type)
 	}
 	IPADBG("exit\n");
 
-	return 0;
-}
-
-static int ipa3_send_pdn_dscp_msg(unsigned long usr_param)
-{
-	int retval;
-	struct ipa_ioc_pdn_dscp_map_info *pdn_dscp_info;
-	struct ipa_msg_meta msg_meta;
-	void *buff;
-
-	memset(&msg_meta, 0, sizeof(msg_meta));
-
-	pdn_dscp_info = kzalloc(sizeof(struct ipa_ioc_pdn_dscp_map_info),
-		GFP_KERNEL);
-	if (!pdn_dscp_info)
-		return -ENOMEM;
-
-	if (copy_from_user((u8 *)pdn_dscp_info, (void __user *)usr_param,
-		sizeof(struct ipa_ioc_pdn_dscp_map_info))) {
-		kfree(pdn_dscp_info);
-		return -EFAULT;
-	}
-
-	msg_meta.msg_len = sizeof(struct ipa_ioc_pdn_dscp_map_info);
-	buff = pdn_dscp_info;
-
-	if(pdn_dscp_info->add) {
-		msg_meta.msg_type = IPA_PDN_DSCP_ADD_EVENT;
-	}
-	else {
-		msg_meta.msg_type = IPA_PDN_DSCP_DEL_EVENT;
-	}
-
-	IPADBG("type %d, add:%d\n", msg_meta.msg_type,
-		pdn_dscp_info->add);
-
-	retval = ipa_send_msg(&msg_meta, buff,
-		ipa3_pdn_config_msg_free_cb);
-	if (retval) {
-		IPAERR("ipa_send_msg failed: %d, msg_type %d\n",
-			retval,
-			msg_meta.msg_type);
-		kfree(buff);
-		return retval;
-	}
-	IPADBG("exit\n");
 	return 0;
 }
 
@@ -1701,418 +1560,6 @@ static int ipa3_send_gsb_msg(unsigned long usr_param, uint8_t msg_type)
 	return 0;
 }
 
-static void ipa3_qos_param_msg_free_cb(void *buff, u32 len, u32 type)
-{
-	if (!buff) {
-		IPAERR("Null buffer\n");
-		return;
-	}
-
-	kfree(buff);
-}
-
-/* Caller must hold ipa3_ctx->msg_qos_param_lock.
- * Returns the matching cache node if a duplicate is found (every filter field
- * matches), or NULL if no match. The caller is responsible for any refcount
- * operations on the returned node while still holding the lock. */
-static struct ipa3_qos_config_node *
-ipa3_find_duplicate_qos_config(struct ipa_ioc_qos_config *qos_param)
-{
-	struct ipa3_qos_config_node *node;
-
-	list_for_each_entry(node, &ipa3_ctx->qos_config_list, list) {
-		if (node->config.traffic_class == qos_param->traffic_class &&
-			node->config.flt_cat == qos_param->flt_cat &&
-			node->config.ip_type == qos_param->ip_type &&
-			node->config.src_ip_addr == qos_param->src_ip_addr &&
-			node->config.dst_ip_addr == qos_param->dst_ip_addr &&
-			node->config.src_port_start == qos_param->src_port_start &&
-			node->config.src_port_end == qos_param->src_port_end &&
-			node->config.dst_port_start == qos_param->dst_port_start &&
-			node->config.dst_port_end == qos_param->dst_port_end &&
-			node->config.protocol == qos_param->protocol &&
-			node->config.dscp == qos_param->dscp &&
-			node->config.pcp == qos_param->pcp &&
-			!memcmp(node->config.src_v6_ip_addr, qos_param->src_v6_ip_addr, sizeof(qos_param->src_v6_ip_addr)) &&
-			!memcmp(node->config.dst_v6_ip_addr, qos_param->dst_v6_ip_addr, sizeof(qos_param->dst_v6_ip_addr)) &&
-			!memcmp(node->config.dst_mac_addr, qos_param->dst_mac_addr, sizeof(qos_param->dst_mac_addr)) &&
-			!memcmp(node->config.src_mac_addr, qos_param->src_mac_addr, sizeof(qos_param->src_mac_addr)))
-			return node;
-	}
-	return NULL;
-}
-
-/* Release a QoS cache slot reserved by the ADD path when the node ends up
- * not being created. */
-static void ipa3_release_qos_cache_slot(void)
-{
-	mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-	if (ipa3_ctx->num_qos_configs)
-		ipa3_ctx->num_qos_configs--;
-	else
-		IPAERR("QoS cache slot release with count already 0; bookkeeping mismatch\n");
-	mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-}
-
-static int ipa3_save_qos_params(struct ipa_ioc_qos_config *qos_param)
-{
-	struct ipa3_qos_config_node *new_node, *pos;
-
-	new_node = kmalloc(sizeof(*new_node), GFP_KERNEL);
-	if (!new_node) {
-		IPAERR("Failed to allocate memory for new QoS node\n");
-		/* The ADD path reserved a cache slot for this node; give it
-		 * back since no node will be inserted. */
-		ipa3_release_qos_cache_slot();
-		return -ENOMEM;
-	}
-
-	new_node->config = *qos_param;
-
-	mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-	new_node->qos_id = ++ipa3_ctx->qos_id_counter;
-	new_node->refcount = 1;
-
-	/* Insert sorted by traffic_class descending so higher-priority TCs
-	 * are matched first during rule installation.  In the ECM path
-	 * QoSMgr sends rules in arbitrary order (unlike IPACM which sorts
-	 * before sending), so the kernel must maintain the ordering itself.
-	 */
-	list_for_each_entry(pos, &ipa3_ctx->qos_config_list, list) {
-		if (pos->config.traffic_class < new_node->config.traffic_class) {
-			list_add_tail(&new_node->list, &pos->list);
-			goto inserted;
-		}
-	}
-	list_add_tail(&new_node->list, &ipa3_ctx->qos_config_list);
-inserted:
-	/* No num_qos_configs++ here: the ADD path in ipa3_send_qos_param_msg()
-	 * already reserved this slot under the same lock, atomically with the
-	 * cap check. Incrementing again would double-count. */
-	mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-
-	/* Return stable ID to userspace */
-	qos_param->qos_id = new_node->qos_id;
-
-	return 0;
-}
-
-static int ipa3_delete_qos_params(struct ipa_ioc_qos_config *qos_param)
-{
-	struct ipa3_qos_config_node *node, *tmp;
-
-	mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-	list_for_each_entry_safe(node, tmp, &ipa3_ctx->qos_config_list, list) {
-		bool match = false;
-
-		if (qos_param->qos_rule_hdl) {
-			/* Handle-based delete: match by stable qos_id */
-			match = (node->qos_id == qos_param->qos_rule_hdl);
-		} else {
-			/* Field-based delete */
-			match = (node->config.traffic_class == qos_param->traffic_class &&
-				node->config.flt_cat == qos_param->flt_cat &&
-				node->config.ip_type == qos_param->ip_type &&
-				node->config.src_ip_addr == qos_param->src_ip_addr &&
-				node->config.dst_ip_addr == qos_param->dst_ip_addr &&
-				node->config.src_port_start == qos_param->src_port_start &&
-				node->config.src_port_end == qos_param->src_port_end &&
-				node->config.dst_port_start == qos_param->dst_port_start &&
-				node->config.dst_port_end == qos_param->dst_port_end &&
-				node->config.protocol == qos_param->protocol &&
-				node->config.dscp == qos_param->dscp &&
-				node->config.pcp == qos_param->pcp &&
-				!memcmp(node->config.src_v6_ip_addr, qos_param->src_v6_ip_addr, sizeof(qos_param->src_v6_ip_addr)) &&
-				!memcmp(node->config.dst_v6_ip_addr, qos_param->dst_v6_ip_addr, sizeof(qos_param->dst_v6_ip_addr)) &&
-				!memcmp(node->config.dst_mac_addr, qos_param->dst_mac_addr, sizeof(qos_param->dst_mac_addr)) &&
-				!memcmp(node->config.src_mac_addr, qos_param->src_mac_addr, sizeof(qos_param->src_mac_addr)));
-		}
-
-		if (match) {
-			IPADBG("Matching entry found, refcount=%u\n", node->refcount);
-			if (node->refcount > 1) {
-				node->refcount--;
-				IPADBG("refcount decremented to %u; keeping node\n",
-					node->refcount);
-				mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-				return 0;
-			}
-			IPADBG("refcount dropped to 0, deleting cache node.\n");
-			list_del(&node->list);
-			if (node->config.proc_ctx_hdl)
-				__ipa3_release_hdr_proc_ctx(node->config.proc_ctx_hdl);
-			kfree(node);
-			ipa3_ctx->num_qos_configs--;
-			IPADBG("Stored qos configs count now: %d\n", ipa3_ctx->num_qos_configs);
-			mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-			return 0;
-		}
-	}
-	mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-
-	IPADBG("No matching entry found to delete.\n");
-	return 0;
-}
-
-
-static void ipa3_flush_qos_params(void)
-{
-	struct ipa3_qos_config_node *node, *tmp;
-
-	mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-	list_for_each_entry_safe(node, tmp, &ipa3_ctx->qos_config_list, list) {
-		list_del(&node->list);
-		if (node->config.proc_ctx_hdl)
-			__ipa3_release_hdr_proc_ctx(node->config.proc_ctx_hdl);
-		kfree(node);
-	}
-	ipa3_ctx->num_qos_configs = 0;
-	mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-}
-
-static int ipa3_get_qos_params(struct ipa_ioc_get_qos_config *get_qos_param)
-{
-	struct ipa3_qos_config_node *node;
-	int count = 0;
-
-	mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-	get_qos_param->num_qos_configs = ipa3_ctx->num_qos_configs;
-
-	list_for_each_entry(node, &ipa3_ctx->qos_config_list, list) {
-		if (count >= IPA_QOS_PARAMS_MAX) {
-			IPAERR("Too many QoS configs, max is %d\n",
-				IPA_QOS_PARAMS_MAX);
-			break;
-		}
-		memcpy(&get_qos_param->qos_config[count], &node->config,
-			sizeof(struct ipa_ioc_qos_config));
-		get_qos_param->qos_config[count].qos_id = node->qos_id;
-		count++;
-	}
-	mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-
-	IPADBG("Copied %d qos configs\n", count);
-
-	return 0;
-}
-
-static int ipa3_send_qos_param_msg(unsigned long usr_param)
-{
-	int retval;
-	struct ipa_ioc_qos_config *qos_param;
-	struct ipa_msg_meta msg_meta;
-	void *buff;
-
-	IPADBG("Received ioctl qos\n");
-	memset(&msg_meta, 0, sizeof(msg_meta));
-
-	qos_param = kzalloc(sizeof(struct ipa_ioc_qos_config),
-		GFP_KERNEL);
-	if (!qos_param)
-		return -ENOMEM;
-
-	if (copy_from_user((u8 *)qos_param, (void __user *)usr_param,
-		sizeof(struct ipa_ioc_qos_config))) {
-		kfree(qos_param);
-		return -EFAULT;
-	}
-
-	msg_meta.msg_len = sizeof(struct ipa_ioc_qos_config);
-	buff = qos_param;
-
-	msg_meta.msg_type = qos_param->qos_param_evt_type;
-	/* null terminate the string */
-	qos_param->dev_name[IPA_RESOURCE_NAME_MAX - 1] = '\0';
-	if ((qos_param->qos_param_evt_type < IPA_QOS_PARAM_ADD_EVENT) ||
-			(qos_param->qos_param_evt_type >= IPA_QOS_PARAM_EVENT_MAX)) {
-		IPAERR_RL("invalid qos_param_evt_type =%d", qos_param->qos_param_evt_type);
-		kfree(qos_param);
-		return -EINVAL;
-	}
-
-#ifndef CONFIG_ECM_CONVERGENCE
-	retval = ipa_send_msg(&msg_meta, buff,
-		ipa3_qos_param_msg_free_cb);
-	if (retval) {
-		IPAERR("ipa_send_msg failed: %d, msg_type %d\n",
-			retval,
-			msg_meta.msg_type);
-		kfree(buff);
-		return retval;
-	}
-#else
-	if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_ADD_EVENT) {
-		struct ipa3_qos_config_node *dup;
-
-		mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-		dup = ipa3_find_duplicate_qos_config(qos_param);
-		if (dup) {
-			/* Refcount path: another caller already added this exact
-			 * filter. Bump refcount, mirror the existing node's qos_id
-			 * and qos_rule_hdl back to userspace, skip HW install. */
-			dup->refcount++;
-			qos_param->qos_id = dup->qos_id;
-			qos_param->qos_rule_hdl = dup->config.qos_rule_hdl;
-			qos_param->proc_ctx_hdl = dup->config.proc_ctx_hdl;
-			IPADBG("Duplicate QoS config; refcount bumped to %u (qos_id=%u hdl=%u)\n",
-				dup->refcount, dup->qos_id,
-				dup->config.qos_rule_hdl);
-			mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-
-			if (copy_to_user((void __user *)usr_param, qos_param,
-				sizeof(*qos_param)))
-				IPAERR("copy_to_user fails on duplicate ADD\n");
-			kfree(qos_param);
-			return 0;
-		}
-
-		/* Reserve a cache slot under the lock, atomically with the cap
-		 * check, so concurrent ADDs cannot overshoot
-		 * IPA_MAX_QOS_CACHE_RULES. Released on any path below that
-		 * ends up not creating a node.
-		 */
-		if (ipa3_ctx->num_qos_configs >= IPA_MAX_QOS_CACHE_RULES) {
-			mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-			IPAERR("QoS cache full (%u/%u): rejecting ADD\n",
-				ipa3_ctx->num_qos_configs,
-				IPA_MAX_QOS_CACHE_RULES);
-			kfree(qos_param);
-			return -ENOSPC;
-		}
-		ipa3_ctx->num_qos_configs++;
-		mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-
-		retval = ipa_be_install_qos_route_rule(qos_param);
-		if (retval) {
-			IPAERR("ipa_be_install_qos_rules failed: %d\n", retval);
-			/* No cache node will be created; release the slot
-			 * reserved above so a failing ADD does not permanently
-			 * consume cap headroom. */
-			ipa3_release_qos_cache_slot();
-			kfree(qos_param);
-			return retval;
-		}
-
-		/*
-		 * Note: msg_qos_param_lock is dropped between the dup-check
-		 * above and ipa_be_install_qos_route_rule(). In theory two
-		 * concurrent ADDs of the identical filter spec could both miss
-		 * the dup-check and install two duplicate HW rules (two cache
-		 * nodes, same spec, each refcount=1). This is benign — both
-		 * rules are valid and steer to the same TC pipe, and each is
-		 * cleanly removed by its own DELETE — and unreachable in
-		 * practice because QoSMgr serializes filter operations. Not
-		 * worth a rollback path, which can't fully unwind a multi-client
-		 * catch-all install anyway.
-		 */
-	}
-#endif
-
-	if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_DELETE_EVENT) {
-		int ret;
-		struct ipa3_qos_config_node *node = NULL, *iter;
-		bool last_ref = true;
-
-		/* Peek refcount: if more than 1 reference exists, the HW rule
-		 * stays in place. The actual decrement happens later in
-		 * ipa3_delete_qos_params(). Match by qos_rule_hdl (== qos_id
-		 * for handle-based DELETE) or by full filter spec. */
-		mutex_lock(&ipa3_ctx->msg_qos_param_lock);
-		if (qos_param->qos_rule_hdl) {
-			list_for_each_entry(iter, &ipa3_ctx->qos_config_list, list) {
-				if (iter->qos_id == qos_param->qos_rule_hdl) {
-					node = iter;
-					break;
-				}
-			}
-		} else {
-			node = ipa3_find_duplicate_qos_config(qos_param);
-		}
-		if (node && node->refcount > 1)
-			last_ref = false;
-		mutex_unlock(&ipa3_ctx->msg_qos_param_lock);
-
-		if (last_ref) {
-			/* Caller must not hold ipa_client_db_lock — deletion
-			 * functions acquire msg_qos_param_lock internally. */
-			ret = ipa_be_delete_qos_route_rule(qos_param);
-
-			if (ret && ret != -ENOENT) {
-				/* Real failure — bail out without touching cache. */
-				IPAERR("ipa_be_delete_qos_route_rule failed: %d\n", ret);
-				kfree(qos_param);
-				return ret;
-			}
-			if (ret == -ENOENT)
-				IPADBG("No HW rule for this entry (deferred/not installed); removing from cache\n");
-		} else {
-			IPADBG("Skipping HW delete; refcount > 1 (%u)\n",
-				node->refcount);
-		}
-	} else if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_FLUSH_EVENT) {
-		/* Caller must not hold ipa_client_db_lock. */
-		ipa_be_flush_qos_route_rules();
-	}
-
-	if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_ADD_EVENT)
-		ipa3_save_qos_params(qos_param);
-	else if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_DELETE_EVENT)
-		ipa3_delete_qos_params(qos_param);
-	else if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_FLUSH_EVENT)
-		ipa3_flush_qos_params();
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	/* Copy back populated fields (qos_id, qos_rule_hdl, proc_ctx_hdl) so
-	 * userspace HAL can correlate the rule and replay deletes. */
-	if (qos_param->qos_param_evt_type == IPA_QOS_PARAM_ADD_EVENT) {
-		if (copy_to_user((void __user *)usr_param, qos_param,
-			sizeof(*qos_param)))
-			IPAERR("copy_to_user fails on ADD\n");
-	}
-	kfree(qos_param);
-#endif
-	IPADBG("exit\n");
-
-	return 0;
-}
-
-static int ipa3_get_qos_param_list(struct ipa_ioc_get_qos_config *get_qos_config)
-{
-	int retval = 0;
-	struct ipa_ioc_get_qos_config *get_qos_param;
-	struct ipa_msg_meta msg_meta;
-
-	IPADBG("Received ioctl qos\n");
-	memset(&msg_meta, 0, sizeof(msg_meta));
-
-	get_qos_param = kzalloc(sizeof(struct ipa_ioc_get_qos_config),
-		GFP_KERNEL);
-	if (!get_qos_param)
-		return -ENOMEM;
-	IPADBG("kzalloc success qos\n");
-
-	if (copy_from_user((u8 *)get_qos_param, (void __user *)get_qos_config,
-		sizeof(struct ipa_ioc_get_qos_config))) {
-		IPADBG("copy_from_user failed\n");
-		kfree(get_qos_param);
-		return -EFAULT;
-	}
-
-	ipa3_get_qos_params(get_qos_param);
-
-	IPADBG("mem duplicated succeeded\n");
-	if (copy_to_user((void __user *)get_qos_config , get_qos_param,
-		sizeof(struct ipa_ioc_get_qos_config))) {
-		IPADBG("copy_from_user failed\n");
-		retval = -EFAULT;
-	}
-
-	kfree(get_qos_param);
-	IPADBG("exit\n");
-
-	return retval;
-}
-
 static int ipa3_ioctl_add_rt_rule_v2(unsigned long arg)
 {
 	int retval = 0;
@@ -2125,7 +1572,6 @@ static int ipa3_ioctl_add_rt_rule_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_add_rt_rule_v2))) {
@@ -2156,15 +1602,9 @@ static int ipa3_ioctl_add_rt_rule_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -2216,22 +1656,13 @@ static int ipa3_ioctl_add_rt_rule_v2(unsigned long arg)
 			kptr + i * sizeof(struct ipa_rt_rule_add_i),
 			((struct ipa_ioc_add_rt_rule_v2 *)
 			header)->rule_add_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
+
 free_param_kptr:
 	if (!IS_ERR(param))
 		kfree(param);
@@ -2254,7 +1685,6 @@ static int ipa3_ioctl_add_rt_rule_ext_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header,
 			(const void __user *)arg,
@@ -2288,15 +1718,9 @@ static int ipa3_ioctl_add_rt_rule_ext_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -2350,22 +1774,13 @@ static int ipa3_ioctl_add_rt_rule_ext_v2(unsigned long arg)
 			sizeof(struct ipa_rt_rule_add_ext_i),
 			((struct ipa_ioc_add_rt_rule_ext_v2 *)
 			header)->rule_add_ext_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
+
 free_param_kptr:
 	if (!IS_ERR(param))
 		kfree(param);
@@ -2388,7 +1803,6 @@ static int ipa3_ioctl_add_rt_rule_after_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_add_rt_rule_after_v2))) {
@@ -2421,15 +1835,9 @@ static int ipa3_ioctl_add_rt_rule_after_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -2480,22 +1888,13 @@ static int ipa3_ioctl_add_rt_rule_after_v2(unsigned long arg)
 			kptr + i * sizeof(struct ipa_rt_rule_add_i),
 			((struct ipa_ioc_add_rt_rule_after_v2 *)
 			header)->rule_add_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
+
 free_param_kptr:
 	if (!IS_ERR(param))
 		kfree(param);
@@ -2518,7 +1917,6 @@ static int ipa3_ioctl_mdfy_rt_rule_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_mdfy_rt_rule_v2))) {
@@ -2551,15 +1949,9 @@ static int ipa3_ioctl_mdfy_rt_rule_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -2610,21 +2002,11 @@ static int ipa3_ioctl_mdfy_rt_rule_v2(unsigned long arg)
 			kptr + i * sizeof(struct ipa_rt_rule_mdfy_i),
 			((struct ipa_ioc_mdfy_rt_rule_v2 *)
 			header)->rule_mdfy_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
 
 free_param_kptr:
@@ -2649,7 +2031,6 @@ static int ipa3_ioctl_add_flt_rule_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_add_flt_rule_v2))) {
@@ -2681,15 +2062,9 @@ static int ipa3_ioctl_add_flt_rule_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -2740,21 +2115,11 @@ static int ipa3_ioctl_add_flt_rule_v2(unsigned long arg)
 			kptr + i * sizeof(struct ipa_flt_rule_add_i),
 			((struct ipa_ioc_add_flt_rule_v2 *)
 			header)->flt_rule_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
 free_param_kptr:
 	if (!IS_ERR(param))
@@ -2778,7 +2143,6 @@ static int ipa3_ioctl_add_flt_rule_after_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_add_flt_rule_after_v2))) {
@@ -2811,15 +2175,9 @@ static int ipa3_ioctl_add_flt_rule_after_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -2870,22 +2228,13 @@ static int ipa3_ioctl_add_flt_rule_after_v2(unsigned long arg)
 			kptr + i * sizeof(struct ipa_flt_rule_add_i),
 			((struct ipa_ioc_add_flt_rule_after_v2 *)
 			header)->flt_rule_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
+
 free_param_kptr:
 	if (!IS_ERR(param))
 		kfree(param);
@@ -2908,7 +2257,6 @@ static int ipa3_ioctl_mdfy_flt_rule_v2(unsigned long arg)
 	u8 *param = NULL;
 	u8 *param2 = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_mdfy_flt_rule_v2))) {
@@ -2941,15 +2289,9 @@ static int ipa3_ioctl_mdfy_flt_rule_v2(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -3000,21 +2342,11 @@ static int ipa3_ioctl_mdfy_flt_rule_v2(unsigned long arg)
 			kptr + i * sizeof(struct ipa_flt_rule_mdfy_i),
 			((struct ipa_ioc_mdfy_flt_rule_v2 *)
 			header)->rule_mdfy_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat_copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
 
 free_param_kptr:
@@ -3034,7 +2366,7 @@ static int ipa3_ioctl_fnr_counter_alloc(unsigned long arg)
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_flt_rt_counter_alloc))) {
-		IPAERR("copy_from_user fails\n");
+		IPAERR_RL("copy_from_user fails\n");
 		return -EFAULT;
 	}
 	if (((struct ipa_ioc_flt_rt_counter_alloc *)
@@ -3043,25 +2375,25 @@ static int ipa3_ioctl_fnr_counter_alloc(unsigned long arg)
 		((struct ipa_ioc_flt_rt_counter_alloc *)
 		header)->sw_counter.num_counters >
 		IPA_FLT_RT_SW_COUNTER) {
-		IPAERR("failed: wrong sw/hw num_counters\n");
+		IPAERR_RL("failed: wrong sw/hw num_counters\n");
 		return -EPERM;
 	}
 	if (((struct ipa_ioc_flt_rt_counter_alloc *)
 		header)->hw_counter.num_counters == 0 &&
 		((struct ipa_ioc_flt_rt_counter_alloc *)
 		header)->sw_counter.num_counters == 0) {
-		IPAERR("failed: both sw/hw num_counters 0\n");
+		IPAERR_RL("failed: both sw/hw num_counters 0\n");
 		return -EPERM;
 	}
 	retval = ipa3_alloc_counter_id
 		((struct ipa_ioc_flt_rt_counter_alloc *)header);
 	if (retval < 0) {
-		IPAERR("ipa3_alloc_counter_id failed\n");
+		IPAERR_RL("ipa3_alloc_counter_id failed\n");
 		return retval;
 	}
 	if (copy_to_user((void __user *)arg, header,
 		sizeof(struct ipa_ioc_flt_rt_counter_alloc))) {
-		IPAERR("copy_to_user fails\n");
+		IPAERR_RL("copy_to_user fails\n");
 		ipa3_counter_remove_hdl(
 		((struct ipa_ioc_flt_rt_counter_alloc *)
 		header)->hdl);
@@ -3076,13 +2408,11 @@ static int ipa3_ioctl_fnr_counter_query(unsigned long arg)
 	int i;
 	u8 header[128] = { 0 };
 	int pre_entry;
-	int max_cnt_id;
 	u32 usr_pyld_sz;
 	u32 pyld_sz;
 	u64 uptr = 0;
 	u8 *param = NULL;
 	u8 *kptr = NULL;
-	void *compat_uptr = NULL;
 
 	if (copy_from_user(header, (const void __user *)arg,
 		sizeof(struct ipa_ioc_flt_rt_query))) {
@@ -3094,9 +2424,7 @@ static int ipa3_ioctl_fnr_counter_query(unsigned long arg)
 		((struct ipa_ioc_flt_rt_query *)
 		header)->end_id - ((struct ipa_ioc_flt_rt_query *)
 		header)->start_id + 1;
-	max_cnt_id = (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) ?
-		IPA_MAX_FLT_RT_CNT_INDEX_V7 : IPA_MAX_FLT_RT_CNT_INDEX;
-	if (pre_entry <= 0 || pre_entry > max_cnt_id) {
+	if (pre_entry <= 0 || pre_entry > IPA_MAX_FLT_RT_CNT_INDEX) {
 		IPAERR("IPA_IOC_FNR_COUNTER_QUERY failed: num %d\n",
 			pre_entry);
 		retval = -EPERM;
@@ -3121,15 +2449,9 @@ static int ipa3_ioctl_fnr_counter_query(unsigned long arg)
 		retval = -EPERM;
 		goto free_param_kptr;
 	}
-	compat_uptr = compat_ptr(uptr);
 	/* alloc param with same payload size as user payload */
-	if(is_compat_task()){
-		param = memdup_user(compat_uptr,usr_pyld_sz);
-	}
-	else{
-		param = memdup_user((const void __user *)uptr,
-			usr_pyld_sz);
-	}
+	param = memdup_user((const void __user *)uptr,
+		usr_pyld_sz);
 	if (IS_ERR(param)) {
 		retval = -EFAULT;
 		goto free_param_kptr;
@@ -3164,21 +2486,11 @@ static int ipa3_ioctl_fnr_counter_query(unsigned long arg)
 			kptr + i * sizeof(struct ipa_flt_rt_stats),
 			((struct ipa_ioc_flt_rt_query *)
 			header)->stats_size);
-	if(is_compat_task()){
-		if (copy_to_user(compat_ptr(uptr), param,
-			usr_pyld_sz)) {
-			IPAERR_RL("compat copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
-	}
-	else{
-		if (copy_to_user((void __user *)uptr, param,
-			usr_pyld_sz)) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			goto free_param_kptr;
-		}
+	if (copy_to_user((void __user *)uptr, param,
+		usr_pyld_sz)) {
+		IPAERR_RL("copy_to_user fails\n");
+		retval = -EFAULT;
+		goto free_param_kptr;
 	}
 
 free_param_kptr:
@@ -3232,23 +2544,6 @@ static int proc_sram_info_rqst(
 	struct ipa_nat_in_sram_info sram_info = { 0 };
 
 	if (ipa3_nat_get_sram_info(&sram_info))
-		return  -EFAULT;
-
-	if (copy_to_user(
-		(void __user *) arg,
-		&sram_info,
-		sizeof(struct ipa_nat_in_sram_info)))
-		return -EFAULT;
-
-	return 0;
-}
-
-static int proc_ct_sram_info_rqst(
-	unsigned long arg)
-{
-	struct ipa_nat_in_sram_info sram_info = { 0 };
-
-	if (ipa3_ct_get_sram_info(&sram_info))
 		return  -EFAULT;
 
 	if (copy_to_user(
@@ -3532,106 +2827,9 @@ done:
 	return res;
 }
 
-#ifdef IPA_IOCTL_SET_EXT_ROUTER_MODE
-/**
- * ipa3_send_ext_router_info() - Pass ext_router_info to the IPACM
- * @info: pointer to the ext router info
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa3_send_ext_router_info(struct ipa_ioc_ext_router_info *info)
-{
-	struct ipa_msg_meta msg_meta;
-	int res = 0;
-
-	if (!info) {
-		IPAERR("Bad arg: info is NULL\n");
-		res = -EIO;
-		goto done;
-	}
-
-	/*
-	 * Prep and send msg to ipacm
-	 */
-	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
-	msg_meta.msg_type = IPA_SET_EXT_ROUTER_MODE_EVENT;
-	msg_meta.msg_len  = sizeof(struct ipa_ioc_ext_router_info);
-
-	IPADBG("Setting IPA to Ext Router mode %d\n", info->mode);
-
-	/*
-	 * Post event to ipacm
-	 */
-	res = ipa_send_msg(&msg_meta, info, ipa3_general_free_cb);
-
-	if (res) {
-		IPAERR_RL("ipa_send_msg failed: %d\n", res);
-		kfree(info);
-		goto done;
-	}
-
-done:
-	return res;
-}
-#endif
-
-/**
- * ipa3_send_general() - Pass general event to the IPACM
- * @event_type: Type of the event
- * @param: pointer to the parameter struct
- * @size: size of the parameter struct
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa3_send_general(uint8_t event_type, void *param, size_t size)
-{
-	struct ipa_msg_meta msg_meta;
-	int res = 0;
-
-	if (!param) {
-		IPAERR("Bad arg: param is NULL\n");
-		res = -EIO;
-		goto done;
-	}
-
-	/*
-	 * Prep and send msg to ipacm
-	 */
-	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
-	msg_meta.msg_type = event_type;
-	msg_meta.msg_len  = size;
-
-	/*
-	 * Post event to ipacm
-	 */
-	res = ipa_send_msg(&msg_meta, param, ipa3_general_free_cb);
-
-	if (res != 0) {
-		IPAERR_RL("ipa_send_msg failed: %d\n", res);
-		kfree(param);
-		goto done;
-	}
-
-done:
-	return res;
-}
-
-/**
- * ipa3_send_ipsec_ul_flt() - Pass IPsec UL FLT attrib to the IPACM
- * @event_type: Type of the event - ADD or DEL
- * @uf: pointer to IPsec UL FLT attrib structure
- *
- * Returns: 0 on success, negative on failure
- */
-inline int ipa3_send_ipsec_ul_flt(enum ipa_ipsec_ul_flt_evt event_type,
-	struct ipa_ioc_ipsec_ul_flt_attr *uf) {
-	return ipa3_send_general(event_type, uf, sizeof(struct ipa_ioc_ipsec_ul_flt_attr));
-}
-
 static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	int retval = 0;
-	int val = -1;
 	u32 pyld_sz;
 	u8 header[512] = { 0 };
 	u8 *param = NULL;
@@ -3645,17 +2843,11 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	struct ipa_ioc_nat_ipv6ct_table_del table_del;
 	struct ipa_ioc_nat_pdn_entry mdfy_pdn;
 	struct ipa_ioc_nat_dma_cmd *table_dma_cmd;
-	struct ipa_ioc_table_write_cmd *table_write_cmd;
 	struct ipa_ioc_get_vlan_mode vlan_mode;
 	struct ipa_ioc_wigig_fst_switch fst_switch;
 	struct ipa_ioc_eogre_info eogre_info;
 	struct ipa_ioc_macsec_info macsec_info;
 	struct ipa_macsec_map *macsec_map;
-#ifdef IPA_IOCTL_SET_EXT_ROUTER_MODE
-	struct ipa_ioc_ext_router_info *ext_router_info;
-#endif
-	struct ipa_ioc_dscp_pcp_map_info dscp_pcp_map_info;
-	struct ipa_ioc_pdn_dscp_map_info *pdn_dscp_map_info;
 #if defined(CONFIG_IPA_TSP)
 	struct ipa_ioc_tsp_ingress_class_get ingr_tc_get;
 	struct ipa_ioc_tsp_egress_class_get egr_tc_get;
@@ -3671,9 +2863,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	int hdl;
 	unsigned long uptr = 0;
 	struct ipa_ioc_get_ep_info ep_info;
-	union ipa_ioc_uc_activation_entry uc_act;
-	struct ipa_mtu_info mtu_info;
-	int i = 0;
 
 	IPADBG("cmd=%x nr=%d\n", cmd, _IOC_NR(cmd));
 
@@ -3805,35 +2994,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			break;
 		}
 		if (ipa3_table_dma_cmd(table_dma_cmd)) {
-			retval = -EFAULT;
-			break;
-		}
-		break;
-
-	case IPA_IOC_TABLE_WRITE_CMD:
-		table_write_cmd = (struct ipa_ioc_table_write_cmd *)header;
-		if (copy_from_user(header, (const void __user *)arg,
-			sizeof(struct ipa_ioc_table_write_cmd))) {
-			retval = -EFAULT;
-			break;
-		}
-		pre_entry = table_write_cmd->entries;
-		pyld_sz = sizeof(struct ipa_ioc_table_write_cmd) +
-			pre_entry * sizeof(struct ipa_ioc_table_write_one);
-		param = memdup_user((const void __user *)arg, pyld_sz);
-		if (IS_ERR(param)) {
-			retval = PTR_ERR(param);
-			break;
-		}
-		table_write_cmd = (struct ipa_ioc_table_write_cmd *)param;
-		/* add check in case user-space module compromised */
-		if (unlikely(table_write_cmd->entries != pre_entry)) {
-			IPAERR_RL("current %d pre %d\n",
-				table_write_cmd->entries, pre_entry);
-			retval = -EFAULT;
-			break;
-		}
-		if (ipa3_table_write_cmd(table_write_cmd)) {
 			retval = -EFAULT;
 			break;
 		}
@@ -4788,43 +3948,20 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case IPA_IOC_CLEANUP:
 		/*Route and filter rules will also be clean*/
 		IPADBG("Got IPA_IOC_CLEANUP\n");
-#ifdef CONFIG_ECM_CONVERGENCE
-		/* ipa_backend owns the NAT/CT tables and the hdr entries its
-		 * rules reference, so the IPACM-restart teardown below would
-		 * destroy state that is still live and referenced by handle.
-		 */
-		ipa_be_flush_all_flows();
-		retval = 0;
-#else
 		retval = ipa3_reset_hdr(true);
-		IPA_ACTIVE_CLIENTS_INC_SPECIAL("SRAM");
-		retval = ipa3_nat_cleanup_cmd();
-		IPA_ACTIVE_CLIENTS_DEC_SPECIAL("SRAM");
+		memset(&nat_del, 0, sizeof(nat_del));
+		nat_del.table_index = 0;
+		retval = ipa3_nat_del_cmd(&nat_del);
 		if (ipa3_ctx->platform_type == IPA_PLAT_TYPE_APQ)
 			retval = ipa3_clean_mhip_dl_rule();
 		else
 			retval = ipa3_clean_modem_rule();
-#endif
-		ipa_rc_test_cleanup_rules(IPA_RC_TEST_EP_ANY);
 		ipa3_counter_id_remove_all();
-		ipa_rc_reset_drop_pkt_stats();
 		break;
 
 	case IPA_IOC_QUERY_WLAN_CLIENT:
 		IPADBG("Got IPA_IOC_QUERY_WLAN_CLIENT\n");
 		retval = ipa3_resend_wlan_msg();
-		break;
-
-	case IPA_IOC_QUERY_CACHED_DRIVER_MSG:
-		val = (uint16_t)arg;
-		IPADBG("Got IPA_IOC_QUERY_CACHED_DRIVER_MSG %d\n", val);
-
-		/* if val is 0 resending basic lan features info otherwise resend socks connections tupple info */
-		if(val == 0)
-		{
-			ipa3_ippt_resend_msg();
-			retval = ipa3_resend_driver_msg();
-		}
 		break;
 
 	case IPA_IOC_GSB_CONNECT:
@@ -4895,7 +4032,7 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			retval = -EPERM;
 			break;
 		}
-		retval = ipa3_counter_remove_hdl(hdl);
+		ipa3_counter_remove_hdl(hdl);
 		break;
 
 	case IPA_IOC_FNR_COUNTER_QUERY:
@@ -4940,10 +4077,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		retval = proc_sram_info_rqst(arg);
 		break;
 
-	case IPA_IOC_GET_CT_IN_SRAM_INFO:
-		retval = proc_ct_sram_info_rqst(arg);
-		break;
-
 	case IPA_IOC_APP_CLOCK_VOTE:
 		retval = ipa3_app_clk_vote(
 			(enum ipa_app_clock_vote_type) arg);
@@ -4955,36 +4088,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			break;
 		}
 		break;
-
-	case IPA_IOC_QOS_PARAM:
-		retval = ipa3_send_qos_param_msg(arg);
-		break;
-
-	case IPA_IOC_GET_QOS_PARAMS:
-		IPADBG("Got IPA_IOC_GET_QOS_PARAMS\n");
-		retval = ipa3_get_qos_param_list((struct ipa_ioc_get_qos_config *)arg);
-		break;
-
-	case IPA_IOC_SET_PIPE_TC_BITMAP: {
-		struct ipa_ioc_pipe_tc_bitmap param;
-
-		IPADBG("Got IPA_IOC_SET_PIPE_TC_BITMAP\n");
-		if (copy_from_user(&param, (const void __user *)arg, sizeof(param))) {
-			retval = -EFAULT;
-			break;
-		}
-		/* Defensively null-terminate dev_name — strncmp/strnlen callers
-		 * downstream tolerate a missing terminator within the field, but
-		 * any future strcmp would read past the array bound. */
-		param.dev_name[IPA_RESOURCE_NAME_MAX - 1] = '\0';
-		retval = ipa3_set_intf_tx_tc_bitmap(param.dev_name,
-						    param.tx_index,
-						    param.tc_bitmap);
-		if (retval)
-			IPAERR("Failed to set tc_bitmap for %s tx[%u]: %d\n",
-			       param.dev_name, param.tx_index, retval);
-		break;
-	}
 
 	case IPA_IOC_SET_MAC_FLT:
 		IPADBG("Got IPA_IOC_SET_MAC_FLT\n");
@@ -5055,22 +4158,14 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			retval = -EFAULT;
 			break;
 		}
-		if(is_compat_task()){
-			if (copy_to_user(compat_ptr(uptr), param,
-				ep_info.ep_pair_size)) {
-				IPAERR_RL("compat copy_to_user fails\n");
-				retval = -EFAULT;
-				break;
-			}
+
+		if (copy_to_user((void __user *)uptr, param,
+			ep_info.ep_pair_size)) {
+			IPAERR_RL("copy_to_user fails\n");
+			retval = -EFAULT;
+			break;
 		}
-		else{
-			if (copy_to_user((void __user *)uptr, param,
-				ep_info.ep_pair_size)) {
-				IPAERR_RL("copy_to_user fails\n");
-				retval = -EFAULT;
-				break;
-			}
-		}
+
 		if (copy_to_user((void __user *)arg, &ep_info,
 			sizeof(struct ipa_ioc_get_ep_info))) {
 			IPAERR_RL("copy_to_user fails\n");
@@ -5098,14 +4193,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 		retval = ipa3_check_eogre(&eogre_info, &send2uC, &send2ipacm);
 
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v6_0) {
-			/*
-			 * Making false as we are auto learning
-			 * the tunnel info
-			 */
-			send2ipacm = false;
-		}
-
 		ipa3_ctx->eogre_enabled = (retval == 0);
 
 		if (retval == 0 && send2uC == true) {
@@ -5114,11 +4201,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			 */
 			retval = ipa3_add_dscp_vlan_pcp_map(
 				&eogre_info.map_info);
-			/*
-			 * send notification to ipacm to post eogre_down
-			 * and eogre_up to get proper qmap_id
-			 */
-			retval = ipa3_send_eogre_notify(IPA_EoGRE_NOTIFY_EVENT);
 		}
 
 		if (retval == 0 && send2ipacm == true) {
@@ -5140,14 +4222,6 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		memset(&eogre_info, 0, sizeof(eogre_info));
 
 		retval = ipa3_check_eogre(&eogre_info, &send2uC, &send2ipacm);
-
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v6_0) {
-			/*
-			 * Making false as we are auto learning
-			 * the tunnel info
-			 */
-			send2ipacm = false;
-		}
 
 		if (retval == 0 && send2uC == true) {
 			/*
@@ -5216,160 +4290,12 @@ static long ipa3_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			IPA_MACSEC_ADD_EVENT : IPA_MACSEC_DEL_EVENT,
 			macsec_map);
 		break;
-	case IPA_IOC_ADD_DEL_DSCP_PCP_MAPPING:
-		IPADBG("Got IPA_IOC_ADD_DEL_DSCP_PCP_MAPPING\n");
-		memset(&dscp_pcp_map_info, 0, sizeof(dscp_pcp_map_info));
 
-		if (copy_from_user(&dscp_pcp_map_info, (const void __user *) arg,
-			sizeof(struct ipa_ioc_dscp_pcp_map_info))) {
-			IPAERR_RL("copy_from_user for dscp_pcp_map_info fails\n");
-			retval = -EFAULT;
-			break;
-		}
-
-		IPADBG("DSCP<->PCP map %s \n",(dscp_pcp_map_info.add)?"addition":"deletion");
-
-		if(ipa3_add_remove_dscp_pcp_map(&dscp_pcp_map_info.dscp_pcp_map[0],
-			dscp_pcp_map_info.add)) {
-			IPAERR_RL("DSCP<->PCP map %s failed\n",
-				(dscp_pcp_map_info.add)?"addition":"deletion");
-			retval = -EFAULT;
-			break;
-		}
-		/* Caching Mapping if succesful */
-		memcpy(&ipa3_ctx->dscp_pcp_map_info_cache, &dscp_pcp_map_info, sizeof(dscp_pcp_map_info));
-
-		break;
-
-	case IPA_IOC_ADD_DEL_PDN_DSCP_MAPPING:
-		IPADBG("Got IPA_IOC_ADD_DEL_PDN_DSCP_MAPPING\n");
-
-		pdn_dscp_map_info = kzalloc(sizeof(struct ipa_ioc_pdn_dscp_map_info), GFP_KERNEL);
-		if (!pdn_dscp_map_info) {
-			IPAERR("pdn_dscp_map_info memory allocation failed !\n");
-			retval = -ENOMEM;
-			break;
-		}
-
-		if (copy_from_user(pdn_dscp_map_info, (const void __user *) arg,
-			sizeof(struct ipa_ioc_pdn_dscp_map_info))) {
-			IPAERR_RL("copy_from_user for pdn_dscp_map_info fails\n");
-			retval = -EFAULT;
-			kfree(pdn_dscp_map_info);
-			break;
-		}
-
-		IPADBG("PDN<->DSCP map %s \n",(pdn_dscp_map_info->add) ? "addition" : "deletion");
-
-		if (ipa3_send_pdn_dscp_msg(arg)) {
-			retval = -EFAULT;
-		}
-		kfree(pdn_dscp_map_info);
-		break;
-
-	case IPA_IOC_UPDATE_PDN_DSCP_MAPPING:
-		IPADBG("Got IPA_IOC_UPDATE_PDN_DSCP_MAPPING\n");
-
-		pdn_dscp_map_info = kzalloc(sizeof(struct ipa_ioc_pdn_dscp_map_info), GFP_KERNEL);
-		if (!pdn_dscp_map_info) {
-			IPAERR("pdn_dscp_map_info memory allocation failed !\n");
-			retval = -ENOMEM;
-			break;
-		}
-
-		if (copy_from_user(pdn_dscp_map_info, (const void __user *) arg,
-			sizeof(struct ipa_ioc_pdn_dscp_map_info))) {
-			IPAERR_RL("copy_from_user for pdn_dscp_map_info fails\n");
-			retval = -EFAULT;
-			kfree(pdn_dscp_map_info);
-			break;
-		}
-
-		IPADBG("PDN<->DSCP map %s \n",(pdn_dscp_map_info->add) ? "addition" : "deletion");
-
-		//uc will only accept add and not del.
-		ipa_pdn_dscp_map.add = 1;
-
-		if(pdn_dscp_map_info->add) {
-			for(i = 0; i < IPA_UC_MAX_PDN_DSCP_VAL; i++) {
-				if(pdn_dscp_map_info->pdn_dscp_map[i] != 255) {
-					ipa_pdn_dscp_map.pdn_dscp_map[i] =
-						pdn_dscp_map_info->pdn_dscp_map[i];
-					break;
-				}
-			}
-		} else {
-			for(i = 0; i < IPA_UC_MAX_PDN_DSCP_VAL; i++) {
-				if(pdn_dscp_map_info->pdn_dscp_map[i] == 255) {
-					ipa_pdn_dscp_map.pdn_dscp_map[i] = 255;
-					break;
-				}
-			}
-		}
-
-		if(ipa3_add_remove_pdn_dscp_map(&ipa_pdn_dscp_map.pdn_dscp_map[0],
-			pdn_dscp_map_info->add)) {
-			IPAERR_RL("PDN<->DSCP map %s failed\n",
-				(pdn_dscp_map_info->add)?"addition":"deletion");
-			retval = -EFAULT;
-		} else {
-			// Caching Mapping if successful
-			memcpy(&ipa3_ctx->pdn_dscp_map_info_cache, &ipa_pdn_dscp_map,
-				sizeof(struct ipa_ioc_pdn_dscp_map_info));
-		}
-		kfree(pdn_dscp_map_info);
-		break;
-
-#ifdef IPA_IOCTL_SET_EXT_ROUTER_MODE
-	case IPA_IOC_SET_EXT_ROUTER_MODE:
-		IPADBG("Got IPA_IOC_SET_EXT_ROUTER_MODE\n");
-
-		ext_router_info = kzalloc(sizeof(struct ipa_ioc_ext_router_info), GFP_KERNEL);
-		if (!ext_router_info) {
-			IPAERR("ext_router_info memory allocation failed !\n");
-			retval = -ENOMEM;
-			break;
-		}
-
-		if (copy_from_user(ext_router_info, (const void __user *) arg,
-				sizeof(struct ipa_ioc_ext_router_info))) {
-			IPAERR_RL("copy_from_user fails\n");
-			retval = -EFAULT;
-			kfree(ext_router_info);
-			break;
-		}
-
-		if (ipa3_send_ext_router_info(ext_router_info)) {
-			IPAERR("failed to send ext_router_info!\n");
-			retval = -EFAULT;
-		}
-		break;
-#endif
 	case IPA_IOC_SET_NAT_EXC_RT_TBL_IDX:
-		/*
-		 * Once this driver programs the NAT exception suppression
-		 * routing table (see ipa3_setup_nat_exc_rt_lan_rules()) it owns
-		 * the table index - honouring this ioctl would re-point the HW
-		 * at a table of the caller and silently break the LAN
-		 * coalescing steering.  Legacy behaviour is kept when the AP
-		 * does not own the table, e.g. on unsupported hardware or setup
-		 * failure.
-		 */
-		if (ipa3_ctx->nat_exc_rt_tbl_ap_owned) {
-			IPAERR_RL("v4 nat exc rt tbl owned by the AP driver\n");
-			retval = 0;
-			break;
-		}
 		retval = ipa3_set_nat_conn_track_exc_rt_tbl(arg, IPA_IP_v4);
 		break;
 
 	case IPA_IOC_SET_CONN_TRACK_EXC_RT_TBL_IDX:
-		/* the AP owns the table index, see the v4 case above */
-		if (ipa3_ctx->nat_exc_rt_tbl_ap_owned) {
-			IPAERR_RL("v6 exc rt tbl owned by the AP driver\n");
-			retval = 0;
-			break;
-		}
 		retval = ipa3_set_nat_conn_track_exc_rt_tbl(arg, IPA_IP_v6);
 		break;
 #if defined(CONFIG_IPA_TSP)
@@ -5528,56 +4454,6 @@ send:
 		break;
 #endif
 
-	case IPA_IOC_ADD_UC_ACT_ENTRY:
-		if (copy_from_user(&uc_act, (const void __user *)arg,
-			sizeof(union ipa_ioc_uc_activation_entry))) {
-			IPAERR_RL("copy_from_user fails\n");
-			retval = -EFAULT;
-			break;
-		}
-
-		/* first field in both structs is cmd id */
-		if (uc_act.socks.cmd_id == IPA_SOCKSV5_ADD_COM_ID) {
-			retval = ipa3_add_socksv5_conn_usr(&uc_act.socks);
-		} else {
-			retval = ipa3_add_ipv6_nat_uc_activation_entry(
-				&uc_act.ipv6_nat);
-		}
-		if (retval) {
-			retval = -EFAULT;
-			break;
-		}
-		if (copy_to_user((void __user *)arg, &uc_act,
-			sizeof(union ipa_ioc_uc_activation_entry))) {
-			IPAERR_RL("copy_to_user fails\n");
-			retval = -EFAULT;
-			break;
-		}
-		break;
-	case IPA_IOC_DEL_UC_ACT_ENTRY:
-		if (ipa3_del_uc_act_entry((uint16_t)arg)) {
-			retval = -EFAULT;
-			break;
-		}
-		break;
-	case IPA_IOC_UPDATE_L2TP_CONFIG:
-		retval = ipa3_update_l2tp_config(arg);
-		break;
-
-	case IPA_IOC_NAT_CT_TIMESTAMP_FLUSH:
-		retval = ipa3_nat_ct_timestamp_flush();
-		break;
-
-	case IPA_IOC_SET_IPTYPE_MTU:
-		if (copy_from_user(&mtu_info, (const void __user *)arg,
-			sizeof(struct ipa_mtu_info))) {
-			IPAERR_RL("ipa_mtu_info - copy_from_user fails\n");
-			retval = -EFAULT;
-			break;
-		}
-		ipa3_update_mtu_config(&mtu_info);
-		break;
-
 	default:
 		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 		return -ENOTTY;
@@ -5601,39 +4477,21 @@ int ipa3_setup_dflt_rt_tables(void)
 {
 	struct ipa_ioc_add_rt_rule *rt_rule;
 	struct ipa_rt_rule_add *rt_rule_entry;
-	int num_rules = 1;
-
-	if (ipa3_ctx->lan_coal_enable) {
-		num_rules = 3;
-	}
 
 	rt_rule =
-		kzalloc(sizeof(struct ipa_ioc_add_rt_rule) + num_rules *
+		kzalloc(sizeof(struct ipa_ioc_add_rt_rule) + 1 *
 			sizeof(struct ipa_rt_rule_add), GFP_KERNEL);
 	if (!rt_rule)
 		return -ENOMEM;
 
-	/* setup a default v4 routes to point to Apps */
-	rt_rule->num_rules = num_rules;
+	/* setup a default v4 route to point to Apps */
+	rt_rule->num_rules = 1;
 	rt_rule->commit = 1;
 	rt_rule->ip = IPA_IP_v4;
 	strscpy(rt_rule->rt_tbl_name, IPA_DFLT_RT_TBL_NAME,
 		IPA_RESOURCE_NAME_MAX);
 
 	rt_rule_entry = &rt_rule->rules[0];
-	if (ipa3_ctx->lan_coal_enable) {
-		rt_rule_entry->rule.dst = IPA_CLIENT_APPS_LAN_COAL_CONS;
-		rt_rule_entry->rule.attrib.attrib_mask = IPA_FLT_PROTOCOL;
-		rt_rule_entry->rule.attrib.u.v4.protocol = (uint8_t)IPPROTO_TCP;
-
-		rt_rule_entry = &rt_rule->rules[1];
-		rt_rule_entry->rule.dst = IPA_CLIENT_APPS_LAN_COAL_CONS;
-		rt_rule_entry->rule.attrib.attrib_mask = IPA_FLT_PROTOCOL;
-		rt_rule_entry->rule.attrib.u.v4.protocol = (uint8_t)IPPROTO_UDP;
-
-		rt_rule_entry = &rt_rule->rules[2];
-	}
-
 	rt_rule_entry->at_rear = 1;
 	rt_rule_entry->rule.dst = IPA_CLIENT_APPS_LAN_CONS;
 	rt_rule_entry->rule.hdr_hdl = ipa3_ctx->excp_hdr_hdl;
@@ -5644,53 +4502,18 @@ int ipa3_setup_dflt_rt_tables(void)
 		kfree(rt_rule);
 		return -EPERM;
 	}
+	IPADBG("dflt v4 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
+	ipa3_ctx->dflt_v4_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
 
-	if (ipa3_ctx->lan_coal_enable) {
-		rt_rule_entry = &rt_rule->rules[0];
-		ipa3_ctx->dflt_lan_coal_v4_tcp_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-		IPADBG("dflt LAN Coal TCP v4 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
-		rt_rule_entry = &rt_rule->rules[1];
-		ipa3_ctx->dflt_lan_coal_v4_udp_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-		IPADBG("dflt LAN Coal UDP v4 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
-		rt_rule_entry = &rt_rule->rules[2];
-		ipa3_ctx->dflt_v4_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-	}
-	else {
-		ipa3_ctx->dflt_v4_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-		IPADBG("dflt v4 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
-	}
-
-	/* setup a default v6 routes to point to A5 */
+	/* setup a default v6 route to point to A5 */
 	rt_rule->ip = IPA_IP_v6;
-	if (ipa3_ctx->lan_coal_enable) {
-		rt_rule_entry = &rt_rule->rules[0];
-		rt_rule_entry->rule.attrib.attrib_mask = IPA_FLT_NEXT_HDR;
-		rt_rule_entry->rule.attrib.u.v6.next_hdr = (uint8_t)IPPROTO_TCP;
-		rt_rule_entry = &rt_rule->rules[1];
-		rt_rule_entry->rule.attrib.attrib_mask = IPA_FLT_NEXT_HDR;
-		rt_rule_entry->rule.attrib.u.v6.next_hdr = (uint8_t)IPPROTO_UDP;
-	}
-
 	if (ipa_add_rt_rule(rt_rule)) {
 		IPAERR("fail to add dflt v6 rule\n");
 		kfree(rt_rule);
 		return -EPERM;
 	}
-
-	if (ipa3_ctx->lan_coal_enable) {
-		rt_rule_entry = &rt_rule->rules[0];
-		ipa3_ctx->dflt_lan_coal_v6_tcp_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-		IPADBG("dflt LAN Coal TCP v6 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
-		rt_rule_entry = &rt_rule->rules[1];
-		ipa3_ctx->dflt_lan_coal_v6_udp_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-		IPADBG("dflt LAN Coal UDP v6 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
-		rt_rule_entry = &rt_rule->rules[2];
-		ipa3_ctx->dflt_v6_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-	}
-	else {
-		ipa3_ctx->dflt_v6_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
-		IPADBG("dflt v6 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
-	}
+	IPADBG("dflt v6 rt rule hdl=%x\n", rt_rule_entry->rt_rule_hdl);
+	ipa3_ctx->dflt_v6_rt_rule_hdl = rt_rule_entry->rt_rule_hdl;
 
 	/*
 	 * because these tables are the very first to be added, they will both
@@ -5701,329 +4524,6 @@ int ipa3_setup_dflt_rt_tables(void)
 	kfree(rt_rule);
 
 	return 0;
-}
-
-/**
- * ipa3_nat_exc_rt_lan_supported() - Can the AP own the NAT/conn-track
- * exception suppression routing table?
- *
- * Needs the HW mechanism (IPA >= 5.5) and the default LAN consumer pipe.
- * Coalescing-specific rules are selected only when LAN coalescing is up.
- */
-static bool ipa3_nat_exc_rt_lan_supported(void)
-{
-	if (ipa3_ctx->ipa_hw_type < IPA_HW_v5_5)
-		return false;
-
-	return ipa_get_ep_mapping(IPA_CLIENT_APPS_LAN_CONS) !=
-		IPA_EP_NOT_ALLOCATED;
-}
-
-/*
- * Fill in one LAN side rule of IPA_NAT_EXC_RT_TBL_NAME.  Every rule is
- * appended, so the caller's array order is the HW match order.
- */
-static void ipa3_nat_exc_rt_fill_lan_rule(struct ipa_rt_rule_add_ext_v2 *entry,
-	enum ipa3_nat_exc_rt_lan_rule idx, enum ipa_ip_type ip_type)
-{
-	bool lan_coal_enabled = ipa3_ctx->lan_coal_enable &&
-		ipa_get_ep_mapping(IPA_CLIENT_APPS_LAN_COAL_CONS) !=
-		IPA_EP_NOT_ALLOCATED;
-
-	entry->at_rear = 1;
-
-	if (lan_coal_enabled && (idx == IPA_NAT_EXC_RT_LAN_COAL_TCP ||
-		idx == IPA_NAT_EXC_RT_LAN_COAL_UDP)) {
-		entry->rule.dst = IPA_CLIENT_APPS_LAN_COAL_CONS;
-		entry->rule.hdr_hdl = ipa3_ctx->excp_hdr_hdl;
-		entry->rule.retain_hdr = 1;
-	} else {
-		entry->rule.dst = IPA_CLIENT_APPS_LAN_CONS;
-		entry->rule.hdr_hdl = ipa3_ctx->excp_hdr_hdl;
-		entry->rule.retain_hdr = 1;
-	}
-
-	if (!lan_coal_enabled) {
-		/* Keep the LAN fallback ahead of WAN rules without catching all WAN traffic. */
-		entry->rule.attrib.attrib_mask = IPA_FLT_META_DATA;
-		entry->rule.attrib.meta_data = IPA_METADATA_BE_FLOW_BIT;
-		entry->rule.attrib.meta_data_mask = IPA_METADATA_BE_FLOW_BIT;
-		return;
-	}
-
-	/* Every coalescing LAN rule is keyed on metadata[29]. */
-	entry->rule.attrib.attrib_mask = IPA_FLT_META_DATA;
-	entry->rule.attrib.meta_data = IPA_METADATA_BE_FLOW_BIT;
-	entry->rule.attrib.meta_data_mask = IPA_METADATA_BE_FLOW_BIT;
-
-	if (idx == IPA_NAT_EXC_RT_LAN_META_OTHER)
-		return;
-
-	if (ip_type == IPA_IP_v4) {
-		entry->rule.attrib.attrib_mask |= IPA_FLT_PROTOCOL;
-		entry->rule.attrib.u.v4.protocol =
-			(idx == IPA_NAT_EXC_RT_LAN_COAL_TCP) ?
-				(uint8_t)IPPROTO_TCP : (uint8_t)IPPROTO_UDP;
-	} else {
-		entry->rule.attrib.attrib_mask |= IPA_FLT_NEXT_HDR;
-		entry->rule.attrib.u.v6.next_hdr =
-			(idx == IPA_NAT_EXC_RT_LAN_COAL_TCP) ?
-				(uint8_t)IPPROTO_TCP : (uint8_t)IPPROTO_UDP;
-	}
-}
-
-/* Restore the legacy exception route before releasing the AP-owned table. */
-static int ipa3_reset_nat_exc_rt_tbl_to_default(void)
-{
-	struct ipa_ioc_get_rt_tbl rt_lookup;
-	enum ipa_ip_type ip_type;
-	int ret;
-
-	for (ip_type = IPA_IP_v4; ip_type <= IPA_IP_v6; ip_type++) {
-		memset(&rt_lookup, 0, sizeof(rt_lookup));
-		rt_lookup.ip = ip_type;
-		strscpy(rt_lookup.name, IPA_DFLT_RT_TBL_NAME,
-			IPA_RESOURCE_NAME_MAX);
-		ret = ipa3_get_rt_tbl(&rt_lookup);
-		if (ret)
-			return ret;
-
-		ret = ipa3_set_nat_conn_track_exc_rt_tbl(rt_lookup.hdl,
-			ip_type);
-		if (ipa_put_rt_tbl(rt_lookup.hdl))
-			IPAERR("ipa_put_rt_tbl() failure\n");
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-}
-
-/*
- * Remove the AP-owned LAN rules before their exception header or the LAN
- * pipes go away.  The exception engines are first returned to their default
- * tables, so no engine can reference a table that is about to be reclaimed.
- */
-static int ipa3_del_nat_exc_rt_lan_rules(void)
-{
-	struct ipa_ioc_del_rt_rule *rt_rule;
-	struct ipa_rt_rule_del *rt_rule_entry;
-	enum ipa_ip_type ip_type;
-	int i, j, num_hdls, ret = 0;
-	int rule_idx[IPA_NAT_EXC_RT_LAN_RULES_TOTAL];
-	bool rules_present = false;
-
-	for (ip_type = IPA_IP_v4; ip_type <= IPA_IP_v6; ip_type++) {
-		for (i = 0; i < IPA_NAT_EXC_RT_LAN_RULES_TOTAL; i++) {
-			if (ipa3_ctx->nat_exc_rt_lan_hdl[ip_type][i]) {
-				rules_present = true;
-				break;
-			}
-		}
-		if (rules_present)
-			break;
-	}
-
-	if (!rules_present && !ipa3_ctx->nat_exc_rt_tbl_ap_owned)
-		return 0;
-
-	ret = ipa3_reset_nat_exc_rt_tbl_to_default();
-	if (ret)
-		return ret;
-
-	rt_rule = kzalloc(sizeof(*rt_rule) +
-		IPA_NAT_EXC_RT_LAN_RULES_TOTAL * sizeof(*rt_rule_entry),
-		GFP_KERNEL);
-	if (!rt_rule)
-		return -ENOMEM;
-
-	rt_rule->commit = 1;
-	rt_rule_entry = rt_rule->hdl;
-	for (ip_type = IPA_IP_v4; ip_type <= IPA_IP_v6; ip_type++) {
-		num_hdls = 0;
-		for (i = 0; i < IPA_NAT_EXC_RT_LAN_RULES_TOTAL; i++) {
-			if (!ipa3_ctx->nat_exc_rt_lan_hdl[ip_type][i])
-				continue;
-			rt_rule_entry[num_hdls].hdl =
-				ipa3_ctx->nat_exc_rt_lan_hdl[ip_type][i];
-			rule_idx[num_hdls++] = i;
-		}
-
-		if (!num_hdls)
-			continue;
-
-		rt_rule->ip = ip_type;
-		rt_rule->num_hdls = num_hdls;
-		if (ipa3_del_rt_rule(rt_rule)) {
-			IPAERR("fail to delete nat exc lan rules, ip type %d\n",
-				ip_type);
-			ret = -EPERM;
-			continue;
-		}
-
-		for (j = 0; j < num_hdls; j++) {
-			if (rt_rule_entry[j].status) {
-				IPAERR("fail to delete nat exc lan rt rule %d, ip type %d\n",
-					rule_idx[j], ip_type);
-				ret = -EPERM;
-				continue;
-			}
-			ipa3_ctx->nat_exc_rt_lan_hdl[ip_type][rule_idx[j]] = 0;
-		}
-	}
-
-	kfree(rt_rule);
-	if (!ret)
-		ipa3_ctx->nat_exc_rt_tbl_ap_owned = false;
-
-	return ret;
-}
-
-/*
- * Append all the LAN side rules of IPA_NAT_EXC_RT_TBL_NAME and record their
- * handles.  The table is created by the first add.
- */
-static int ipa3_nat_exc_rt_add_lan_rules(enum ipa_ip_type ip_type)
-{
-	struct ipa_ioc_add_rt_rule_ext_v2 *rt_rule;
-	struct ipa_rt_rule_add_ext_v2 *rt_rule_entry;
-	int num_rules = (ipa3_ctx->lan_coal_enable &&
-		ipa_get_ep_mapping(IPA_CLIENT_APPS_LAN_COAL_CONS) !=
-		IPA_EP_NOT_ALLOCATED) ?
-		IPA_NAT_EXC_RT_LAN_RULES_TOTAL : 1;
-	int i, ret = 0;
-
-	rt_rule = kzalloc(sizeof(*rt_rule), GFP_KERNEL);
-	if (!rt_rule)
-		return -ENOMEM;
-
-	rt_rule->rules = (uint64_t)kcalloc(num_rules,
-		sizeof(struct ipa_rt_rule_add_ext_v2), GFP_KERNEL);
-	if (!rt_rule->rules) {
-		kfree(rt_rule);
-		return -ENOMEM;
-	}
-
-	rt_rule->commit = 1;
-	rt_rule->ip = ip_type;
-	rt_rule->num_rules = num_rules;
-	rt_rule->rule_add_ext_size = sizeof(struct ipa_rt_rule_add_ext_v2);
-	strscpy(rt_rule->rt_tbl_name, IPA_NAT_EXC_RT_TBL_NAME,
-		IPA_RESOURCE_NAME_MAX);
-
-	rt_rule_entry = (struct ipa_rt_rule_add_ext_v2 *)rt_rule->rules;
-	for (i = 0; i < num_rules; i++)
-		ipa3_nat_exc_rt_fill_lan_rule(&rt_rule_entry[i], i, ip_type);
-
-	ret = ipa3_add_rt_rule_ext_v2(rt_rule, false);
-	if (ret) {
-		IPAERR("fail to add nat exc lan rt rules, ip type %d\n",
-			ip_type);
-		ret = -EPERM;
-	}
-
-	for (i = 0; i < num_rules; i++) {
-		if (rt_rule_entry[i].status) {
-			IPAERR("fail to add nat exc lan rt rule %d, ip type %d\n",
-				i, ip_type);
-			ret = -EPERM;
-			continue;
-		}
-		IPADBG("nat exc ip %d lan rt rule hdl[%d]=%x\n", ip_type, i,
-			rt_rule_entry[i].rt_rule_hdl);
-		ipa3_ctx->nat_exc_rt_lan_hdl[ip_type][i] =
-			rt_rule_entry[i].rt_rule_hdl;
-	}
-
-	if (ret && ipa3_del_nat_exc_rt_lan_rules())
-		IPAERR("fail to clean up nat exc lan rules\n");
-
-	kfree((void *)(rt_rule->rules));
-	kfree(rt_rule);
-
-	return ret;
-}
-
-/**
- * ipa3_setup_nat_exc_rt_lan_rules() - Build NAT/conn-track exception
- * suppression routing table and point engine at it
- *
- * On NAT miss (or closed connection), consumer pipe with
- * NAT_EXC_SUPPRESS set does not raise exception. Packet routes through
- * global routing table instead (IPA HPG 2.14.8.4, IPA >= 5.5).
- *
- * IPA_NAT_EXC_RT_TBL_NAME is that table. It is created here, at probe,
- * with LAN-side rules only. When LAN coalescing is enabled, table contains
- * metadata-marked LAN consumer rules:
- *    metadata[29] + TCP      -> IPA_CLIENT_APPS_LAN_COAL_CONS
- *    metadata[29] + UDP      -> IPA_CLIENT_APPS_LAN_COAL_CONS
- *    metadata[29]            -> IPA_CLIENT_APPS_LAN_CONS
- * so LAN-bound TCP and UDP packets get LAN coalescing, while other
- * metadata-marked LAN-bound packets use default LAN consumer. When LAN
- * coalescing is disabled, only metadata-marked IPA_CLIENT_APPS_LAN_CONS
- * rule is installed. Default routing table is left alone.
- *
- * Exception routing table index is programmed once, here, and never
- * changes afterwards: rmnet_ipa appends WAN rules to this same table when
- * WAN comes up (see ipa3_setup_nat_exc_rt_wan_rules()) rather than
- * swapping in table of its own.
- *
- * Return codes:
- * 0: success, or nothing to do on this target
- * -EPERM: failed to install LAN rules
- * -EINVAL: failed to look up or program exception routing table
- * -ENOMEM: allocation failure
- */
-static int ipa3_setup_nat_exc_rt_lan_rules(void)
-{
-	struct ipa_ioc_get_rt_tbl rt_lookup;
-	enum ipa_ip_type ip_type;
-	int ret;
-
-	if (!ipa3_nat_exc_rt_lan_supported())
-		return 0;
-
-	for (ip_type = IPA_IP_v4; ip_type <= IPA_IP_v6; ip_type++) {
-		ret = ipa3_nat_exc_rt_add_lan_rules(ip_type);
-		if (ret)
-			goto cleanup;
-
-		/*
-		 * The reference taken here is what
-		 * ipa3_set_nat_conn_track_exc_rt_tbl() requires; the rules
-		 * installed above keep the table alive once it is dropped.
-		 */
-		memset(&rt_lookup, 0, sizeof(rt_lookup));
-		rt_lookup.ip = ip_type;
-		strscpy(rt_lookup.name, IPA_NAT_EXC_RT_TBL_NAME,
-			IPA_RESOURCE_NAME_MAX);
-		if (ipa3_get_rt_tbl(&rt_lookup)) {
-			IPAERR("%s lookup failed, ip type %d\n",
-				IPA_NAT_EXC_RT_TBL_NAME, ip_type);
-			ret = -EINVAL;
-			goto cleanup;
-		}
-
-		ret = ipa3_set_nat_conn_track_exc_rt_tbl(rt_lookup.hdl,
-			ip_type);
-		if (ret)
-			IPAERR("fail to set nat exc rt tbl, ip type %d\n",
-				ip_type);
-		if (ipa_put_rt_tbl(rt_lookup.hdl))
-			IPAERR("ipa_put_rt_tbl() failure\n");
-
-		if (ret)
-			goto cleanup;
-	}
-
-	/* Both IP versions are live; the AP now owns the exception table index. */
-	ipa3_ctx->nat_exc_rt_tbl_ap_owned = true;
-	return 0;
-
-cleanup:
-	if (ipa3_del_nat_exc_rt_lan_rules())
-		IPAERR("fail to clean up nat exc lan rules\n");
-	return ret;
 }
 
 static int ipa3_setup_exception_path(void)
@@ -6378,7 +4878,8 @@ static int ipa3_q6_clean_q6_flt_tbls(enum ipa_ip_type ip,
 	struct ipahal_reg_valmask valmask;
 	struct ipahal_imm_cmd_register_write reg_write_coal_close;
 	int coal_ep = IPA_EP_NOT_ALLOCATED;
-	int ee;
+	gfp_t mem_flag;
+	uint8_t retry_count = 0;
 
 	IPADBG("Entry\n");
 
@@ -6396,14 +4897,30 @@ static int ipa3_q6_clean_q6_flt_tbls(enum ipa_ip_type ip,
 		return retval;
 	}
 
-	/* Up to filtering pipes we have filtering tables + 1 for coal close */
-	desc = kcalloc(ipa3_ctx->ep_flt_num + 1, sizeof(struct ipa3_desc),
-		GFP_KERNEL);
+	if (in_atomic()) {
+		mem_flag = GFP_ATOMIC;
+		ipa3_ctx->stats.ssr_mem_alloc_atomic++;
+	} else {
+		mem_flag = GFP_KERNEL;
+		ipa3_ctx->stats.ssr_mem_alloc_non_atomic++;
+	}
+
+	for (retry_count = 0; retry_count < MAX_RETRY_ALLOC; retry_count++) {
+		/* Up to filtering pipes we have filtering tables + 1 for coal close */
+		desc = kcalloc(ipa3_ctx->ep_flt_num + 1, sizeof(struct ipa3_desc),
+			mem_flag);
+		if (desc)
+			break;
+	}
 	if (!desc)
 		return -ENOMEM;
 
-	cmd_pyld = kcalloc(ipa3_ctx->ep_flt_num + 1,
-		sizeof(struct ipahal_imm_cmd_pyld *), GFP_KERNEL);
+	for (retry_count = 0; retry_count < MAX_RETRY_ALLOC; retry_count++) {
+		cmd_pyld = kcalloc(ipa3_ctx->ep_flt_num + 1,
+			sizeof(struct ipahal_imm_cmd_pyld *), mem_flag);
+		if (cmd_pyld)
+			break;
+	}
 	if (!cmd_pyld) {
 		retval = -ENOMEM;
 		goto free_desc;
@@ -6428,7 +4945,7 @@ static int ipa3_q6_clean_q6_flt_tbls(enum ipa_ip_type ip,
 	}
 
 	retval = ipahal_flt_generate_empty_img(1, lcl_hdr_sz, lcl_hdr_sz,
-		0, &mem, true);
+		0, &mem, (mem_flag == GFP_ATOMIC) ? true : false);
 	if (retval) {
 		IPAERR("failed to generate flt single tbl empty img\n");
 		goto free_cmd_pyld;
@@ -6456,7 +4973,7 @@ static int ipa3_q6_clean_q6_flt_tbls(enum ipa_ip_type ip,
 			&reg_write_coal_close, false);
 		if (!cmd_pyld[num_cmds]) {
 			IPAERR("failed to construct coal close IC\n");
-			retval = -ENOMEM;
+			retval = -EINVAL;
 			goto free_empty_img;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmds], cmd_pyld[num_cmds]);
@@ -6467,17 +4984,12 @@ static int ipa3_q6_clean_q6_flt_tbls(enum ipa_ip_type ip,
 		if (!ipa_is_ep_support_flt(pipe_idx))
 			continue;
 
-		ee = ipa3_get_ee_by_pipe(pipe_idx);
-		if (ee < 0) {
-			continue;
-		}
-
 		/*
 		 * Iterating over all the filtering pipes which are either
-		 * invalid but belong to EE_Q6, or valid but not configured by AP.
+		 * invalid but connected or connected but not configured by AP.
 		 */
-		if ((!ipa3_ctx->ep[pipe_idx].valid && ee == IPA_EE_Q6) ||
-			(ipa3_ctx->ep[pipe_idx].valid && ipa3_ctx->ep[pipe_idx].skip_ep_cfg)) {
+		if (!ipa3_ctx->ep[pipe_idx].valid ||
+		    ipa3_ctx->ep[pipe_idx].skip_ep_cfg) {
 
 			/*
 			 * When coal pipe is valid send close coalescing frame
@@ -6504,7 +5016,7 @@ static int ipa3_q6_clean_q6_flt_tbls(enum ipa_ip_type ip,
 				IPA_IMM_CMD_DMA_SHARED_MEM, &cmd, false);
 			if (!cmd_pyld[num_cmds]) {
 				IPAERR("fail construct dma_shared_mem cmd\n");
-				retval = -ENOMEM;
+				retval = -EINVAL;
 				goto free_empty_img;
 			}
 			ipa3_init_imm_cmd_desc(&desc[num_cmds],
@@ -6549,6 +5061,8 @@ static int ipa3_q6_clean_q6_rt_tbls(enum ipa_ip_type ip,
 	struct ipahal_reg_valmask valmask;
 	struct ipahal_imm_cmd_register_write reg_write_coal_close;
 	int i;
+	gfp_t mem_flag;
+	uint8_t retry_count = 0;
 
 	IPADBG("Entry\n");
 
@@ -6588,21 +5102,37 @@ static int ipa3_q6_clean_q6_rt_tbls(enum ipa_ip_type ip,
 		}
 	}
 
+	if (in_atomic()) {
+		mem_flag = GFP_ATOMIC;
+		ipa3_ctx->stats.ssr_mem_alloc_atomic++;
+	} else {
+		mem_flag = GFP_KERNEL;
+		ipa3_ctx->stats.ssr_mem_alloc_non_atomic++;
+	}
+
 	retval = ipahal_rt_generate_empty_img(
 		modem_rt_index_hi - modem_rt_index_lo + 1,
-		lcl_hdr_sz, lcl_hdr_sz, &mem, true);
+		lcl_hdr_sz, lcl_hdr_sz, &mem, (mem_flag == GFP_ATOMIC) ? true : false);
 	if (retval) {
 		IPAERR("fail generate empty rt img\n");
 		return -ENOMEM;
 	}
 
-	desc = kcalloc(2, sizeof(struct ipa3_desc), GFP_KERNEL);
+	for (retry_count = 0; retry_count < MAX_RETRY_ALLOC; retry_count++) {
+		desc = kcalloc(2, sizeof(struct ipa3_desc), mem_flag);
+		if (desc)
+			break;
+	}
 	if (!desc) {
 		retval = -ENOMEM;
 		goto free_empty_img;
 	}
 
-	cmd_pyld = kcalloc(2, sizeof(struct ipahal_imm_cmd_pyld *), GFP_KERNEL);
+	for (retry_count = 0; retry_count < MAX_RETRY_ALLOC; retry_count++) {
+		cmd_pyld = kcalloc(2, sizeof(struct ipahal_imm_cmd_pyld *), mem_flag);
+		if (cmd_pyld)
+			break;
+	}
 	if (!cmd_pyld) {
 		retval = -ENOMEM;
 		goto free_desc;
@@ -6631,7 +5161,7 @@ static int ipa3_q6_clean_q6_rt_tbls(enum ipa_ip_type ip,
 			&reg_write_coal_close, false);
 		if (!cmd_pyld[num_cmds]) {
 			IPAERR("failed to construct coal close IC\n");
-			retval = -ENOMEM;
+			retval = -EINVAL;
 			goto free_cmd_pyld;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmds], cmd_pyld[num_cmds]);
@@ -6650,7 +5180,7 @@ static int ipa3_q6_clean_q6_rt_tbls(enum ipa_ip_type ip,
 			IPA_IMM_CMD_DMA_SHARED_MEM, &cmd, false);
 	if (!cmd_pyld[num_cmds]) {
 		IPAERR("failed to construct dma_shared_mem imm cmd\n");
-		retval = -ENOMEM;
+		retval = -EINVAL;
 		goto free_cmd_pyld;
 	}
 	ipa3_init_imm_cmd_desc(&desc[num_cmds], cmd_pyld[num_cmds]);
@@ -6729,11 +5259,11 @@ static int ipa3_q6_clean_q6_tables(void)
 	if (ipa3_ctx->ipa_fltrt_not_hashable)
 		return retval;
 	/* Flush rules cache */
-	desc = kcalloc(2, sizeof(struct ipa3_desc), GFP_KERNEL);
+	desc = kcalloc(2, sizeof(struct ipa3_desc), GFP_ATOMIC);
 	if (!desc)
 		return -ENOMEM;
 
-	cmd_pyld = kcalloc(2, sizeof(struct ipahal_imm_cmd_pyld *), GFP_KERNEL);
+	cmd_pyld = kcalloc(2, sizeof(struct ipahal_imm_cmd_pyld *), GFP_ATOMIC);
 	if (!cmd_pyld) {
 		retval = -ENOMEM;
 		goto bail_desc;
@@ -6834,9 +5364,23 @@ static int ipa3_q6_set_ex_path_to_apps(void)
 	struct ipahal_reg_valmask valmask;
 	struct ipahal_imm_cmd_register_write reg_write_coal_close;
 	int i;
+	gfp_t mem_flag;
+	uint8_t retry_count = 0;
 
-	desc = kcalloc(ipa3_ctx->ipa_num_pipes + 1, sizeof(struct ipa3_desc),
-			GFP_KERNEL);
+	if (in_atomic()) {
+		mem_flag = GFP_ATOMIC;
+		ipa3_ctx->stats.ssr_mem_alloc_atomic++;
+	} else {
+		mem_flag = GFP_KERNEL;
+		ipa3_ctx->stats.ssr_mem_alloc_non_atomic++;
+	}
+
+	for (retry_count = 0; retry_count < MAX_RETRY_ALLOC; retry_count++) {
+		desc = kcalloc(ipa3_ctx->ipa_num_pipes + 1, sizeof(struct ipa3_desc),
+			mem_flag);
+		if (desc)
+			break;
+	}
 	if (!desc)
 		return -ENOMEM;
 
@@ -6864,7 +5408,7 @@ static int ipa3_q6_set_ex_path_to_apps(void)
 		if (!cmd_pyld) {
 			IPAERR("failed to construct coal close IC\n");
 			ipa_assert();
-			return -ENOMEM;
+			return -EINVAL;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_descs], cmd_pyld);
 		desc[num_descs].callback = ipa3_destroy_imm;
@@ -6884,8 +5428,6 @@ static int ipa3_q6_set_ex_path_to_apps(void)
 			(IPA_CLIENT_IS_PROD(client_idx) &&
 			ipa3_ctx->ep[ep_idx].valid &&
 			ipa3_ctx->ep[ep_idx].skip_ep_cfg) ||
-			ipa3_ctx->ep[ep_idx].client == IPA_CLIENT_IPSEC_ENCAP_PROD ||
-			ipa3_ctx->ep[ep_idx].client == IPA_CLIENT_IPSEC_DECAP_PROD ||
 			(ipa3_ctx->ep[ep_idx].client == IPA_CLIENT_APPS_WAN_PROD
 			&& ipa3_ctx->modem_cfg_emb_pipe_flt))) {
 			ipa_assert_on(num_descs >= ipa3_ctx->ipa_num_pipes);
@@ -6904,7 +5446,7 @@ static int ipa3_q6_set_ex_path_to_apps(void)
 			if (!cmd_pyld) {
 				IPAERR("fail construct register_write cmd\n");
 				ipa_assert();
-				return -ENOMEM;
+				return -EINVAL;
 			}
 
 			ipa3_init_imm_cmd_desc(&desc[num_descs], cmd_pyld);
@@ -6970,12 +5512,19 @@ void ipa3_q6_pre_shutdown_cleanup(void)
 	if (ipa3_ctx->ipa_config_is_mhi) {
 		ipa3_set_reset_client_cons_pipe_sus_holb(true,
 		IPA_CLIENT_MHI_CONS);
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_5)
-			ipa3_set_reset_client_cons_pipe_sus_holb(true, IPA_CLIENT_MHI_COAL_CONS);
-		ipa3_set_reset_client_cons_pipe_sus_holb(true, IPA_CLIENT_MHI_LOW_LAT_CONS);
 		if (ipa3_ctx->ipa_config_is_auto)
 			ipa3_set_reset_client_cons_pipe_sus_holb(true,
 				IPA_CLIENT_MHI2_CONS);
+	}
+	if (ipa3_ctx->ipa_wdi_opt_dpath){
+
+		struct ipa_wlan_opt_dp_remove_all_filter_req_msg_v01 req;
+		struct ipa_wlan_opt_dp_remove_all_filter_resp_msg_v01 resp;
+
+		memset(&req, 0, sizeof(struct ipa_wlan_opt_dp_remove_all_filter_req_msg_v01));
+
+		ipa_wdi_opt_dpath_remove_all_filter_req(&req, &resp);
+		ipa_wdi_opt_dpath_remove_all_ctrl_filter_req();
 	}
 
 	if (ipa3_q6_clean_q6_tables()) {
@@ -7073,7 +5622,6 @@ void ipa3_q6_post_shutdown_cleanup(void)
 				 */
 			}
 		}
-
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 	IPADBG_LOW("Exit with success\n");
 }
@@ -7125,229 +5673,10 @@ void ipa3_client_prod_post_shutdown_cleanup(void)
 	IPADBG_LOW("Exit with success\n");
 }
 
-#ifdef CONFIG_ARCH_SA525_HOSTVM
-static void ipa3_v2x_vm_pipe_flow_control(bool delay)
-{
-	int client_id = IPA_CLIENT_APPS_WAN_V2X_PROD;
-	unsigned int ee = IPA_EE_V2X;
-	int ep_idx;
-	int code = 0, result;
-	const struct ipa_gsi_ep_config *gsi_ep_cfg;
-
-	ep_idx = ipa_get_ep_mapping(client_id);
-	if (ep_idx == -1)
-		return;
-	gsi_ep_cfg = ipa_get_gsi_ep_info(client_id);
-	if (!gsi_ep_cfg) {
-		IPAERR("failed to get GSI config\n");
-		ipa_assert();
-		return;
-	}
-	IPADBG("pipe setting V2 flow control\n");
-	/* Configuring primary flow control on v2x pipes*/
-	result = gsi_flow_control_ee(
-			gsi_ep_cfg->ipa_gsi_chan_num, ep_idx,
-			ee, delay, false, &code);
-	if (result == GSI_STATUS_SUCCESS) {
-		IPADBG("success gsi ch %d with code %d\n",
-			gsi_ep_cfg->ipa_gsi_chan_num, code);
-	} else {
-		IPADBG("failed  gsi ch %d code %d\n",
-			gsi_ep_cfg->ipa_gsi_chan_num, code);
-	}
-}
-
-static void ipa3_v2x_vm_pipe_delay(bool delay)
-{
-	int client_id = IPA_CLIENT_APPS_WAN_V2X_PROD;
-	int ep_idx;
-	struct ipa_ep_cfg_ctrl ep_ctrl;
-
-	memset(&ep_ctrl, 0, sizeof(struct ipa_ep_cfg_ctrl));
-	ep_ctrl.ipa_ep_delay = delay;
-
-	ep_idx = ipa_get_ep_mapping(client_id);
-	if (ep_idx == -1)
-		return;
-
-	ipahal_write_reg_n_fields(IPA_ENDP_INIT_CTRL_n,
-		ep_idx, &ep_ctrl);
-}
-
-static void ipa3_v2x_vm_avoid_holb(void)
-{
-	int client_id = IPA_CLIENT_APPS_WAN_V2X_CONS;
-	int ep_idx;
-	struct ipa_ep_cfg_ctrl ep_suspend;
-	struct ipa_ep_cfg_holb ep_holb;
-
-	memset(&ep_suspend, 0, sizeof(ep_suspend));
-	memset(&ep_holb, 0, sizeof(ep_holb));
-
-	ep_suspend.ipa_ep_suspend = true;
-	ep_holb.tmr_val = 0;
-	ep_holb.en = 1;
-
-	if (ipa3_ctx->ipa_hw_type == IPA_HW_v4_2)
-		ipa3_cal_ep_holb_scale_base_val(ep_holb.tmr_val, &ep_holb);
-
-	ep_idx = ipa_get_ep_mapping(client_id);
-	if (ep_idx == -1)
-		return;
-
-	/* from IPA 4.0 pipe suspend is not supported */
-	if (ipa3_ctx->ipa_hw_type < IPA_HW_v4_0)
-		ipahal_write_reg_n_fields(
-		IPA_ENDP_INIT_CTRL_n,
-		ep_idx, &ep_suspend);
-
-	/*
-	 * ipa3_cfg_ep_holb is not used here because we are
-	 * setting HOLB on Q6 pipes, and from APPS perspective
-	 * they are not valid, therefore, the above function
-	 * will fail.
-	 * Also don't reset the HOLB timer to 0 for Q6 pipes.
-	 */
-	ipahal_write_reg_n_fields(
-		IPA_ENDP_INIT_HOL_BLOCK_EN_n,
-		ep_idx, &ep_holb);
-
-	/* For targets > IPA_4.0 issue requires HOLB_EN to
-	 * be written twice.
-	 */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_0)
-		ipahal_write_reg_n_fields(
-			IPA_ENDP_INIT_HOL_BLOCK_EN_n,
-			ep_idx, &ep_holb);
-}
-
-static void ipa3_halt_v2x_vm_gsi_channels(bool prod)
-{
-	int ep_idx;
-	int client_idx;
-	int client_id;
-	const struct ipa_gsi_ep_config *gsi_ep_cfg;
-	int i;
-	int ret;
-	int code = 0;
-	int num_clients = 2;
-	int clients[2] = {IPA_CLIENT_APPS_WAN_V2X_PROD,
-			  IPA_CLIENT_APPS_WAN_V2X_CONS};
-	unsigned int ee = IPA_EE_V2X;
-
-	/* if prod flag is true, then we halt the producer channels also */
-	for (client_idx = 0; client_idx < num_clients; client_idx++) {
-		client_id = clients[client_idx];
-		if ((client_id == IPA_CLIENT_APPS_WAN_V2X_CONS) ||
-			((client_id == IPA_CLIENT_APPS_WAN_V2X_PROD) && prod)) {
-			ep_idx = ipa_get_ep_mapping(client_id);
-			if (ep_idx == -1)
-				continue;
-
-			gsi_ep_cfg = ipa_get_gsi_ep_info(client_id);
-			if (!gsi_ep_cfg) {
-				IPAERR("failed to get GSI config\n");
-				ipa_assert();
-				return;
-			}
-
-			ret = gsi_halt_channel_ee(
-				gsi_ep_cfg->ipa_gsi_chan_num, ee,
-				&code);
-			for (i = 0; i < IPA_GSI_CHANNEL_STOP_MAX_RETRY &&
-				ret == -GSI_STATUS_AGAIN; i++) {
-				IPADBG(
-				"ch %d ee %d with code %d\n is busy try again",
-					gsi_ep_cfg->ipa_gsi_chan_num,
-					ee,
-					code);
-				usleep_range(IPA_GSI_CHANNEL_HALT_MIN_SLEEP,
-					IPA_GSI_CHANNEL_HALT_MAX_SLEEP);
-				ret = gsi_halt_channel_ee(
-					gsi_ep_cfg->ipa_gsi_chan_num,
-					ee, &code);
-			}
-			if (ret == GSI_STATUS_SUCCESS)
-				IPADBG("halted gsi ch %d ee %d with code %d\n",
-				gsi_ep_cfg->ipa_gsi_chan_num,
-				ee,
-				code);
-			else
-				IPAERR("failed to halt ch %d ee %d code %d\n",
-				gsi_ep_cfg->ipa_gsi_chan_num,
-				ee,
-				code);
-		}
-	}
-}
-
-/*
- * ipa3_v2x_vm_shutdown_cleanup() - A cleanup for all v2x related configuration
- * in IPA HW. This is performed in case of GVM SSR.
- */
-void ipa3_v2x_vm_shutdown_cleanup(void)
-{
-	bool prod = false;
-
-	IPADBG_LOW("ENTER\n");
-
-	if (!atomic_read(&ipa3_ctx->v2x_vm_ready)) {
-		return;
-	}
-
-	atomic_set(&ipa3_ctx->v2x_vm_ready, 0);
-	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-
-	if (ipa3_ctx->ipa_endp_delay_wa_v2)
-		ipa3_v2x_vm_pipe_flow_control(true);
-	else if (!ipa3_ctx->ipa_endp_delay_wa)
-		ipa3_v2x_vm_pipe_delay(true);
-
-	ipa3_v2x_vm_avoid_holb();
-
-	/* Remove delay from PRODs to avoid pending descriptors
-	 * on pipe reset procedure
-	 */
-	if (ipa3_ctx->ipa_endp_delay_wa_v2) {
-		ipa3_v2x_vm_pipe_flow_control(false);
-	} else if (!ipa3_ctx->ipa_endp_delay_wa) {
-		ipa3_v2x_vm_pipe_delay(false);
-	}
-
-	/* Halt both prod and cons channels starting at IPAv4 */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_0) {
-		prod = true;
-		ipa3_halt_v2x_vm_gsi_channels(prod);
-		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-		IPADBG("Exit without consumer check\n");
-		return;
-	}
-
-	ipa3_halt_v2x_vm_gsi_channels(prod);
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-
-	/* Force devote for GVM client. */
-	ipa_pm_deactivate_sync(ipa3_ctx->pvm_v2x_pm_hdl);
-
-	IPADBG_LOW("Exit with success\n");
-}
-#endif /* CONFIG_ARCH_SA525_HOSTVM */
-
 static inline void ipa3_sram_set_canary(u32 *sram_mmio, int offset)
 {
 	/* Set 4 bytes of CANARY before the offset */
 	sram_mmio[(offset - 4) / 4] = IPA_MEM_CANARY_VAL;
-}
-
-static inline void ipa3_sram_set_canary_extended(u32 *sram_mmio, int offset, int size_bytes)
-{
-    int i;
-    int num_words = size_bytes / 4;  // Convert bytes to 32-bit words
-
-    /* Set 'size_bytes' of CANARY before the offset */
-    for (i = 0; i < num_words; i++) {
-        sram_mmio[(offset - size_bytes) / 4 + i] = IPA_MEM_CANARY_VAL;
-    }
 }
 
 /**
@@ -7357,7 +5686,6 @@ static inline void ipa3_sram_set_canary_extended(u32 *sram_mmio, int offset, int
  */
 int _ipa_init_sram_v3(void)
 {
-	int offset;
 	u32 *ipa_sram_mmio;
 	unsigned long phys_addr;
 
@@ -7457,68 +5785,17 @@ int _ipa_init_sram_v3(void)
 			IPA_MEM_PART(stats_fnr_ofst));
 	}
 
-	if (ipa_get_hw_type() >= IPA_HW_v5_0 && ipa_get_hw_type() < IPA_HW_v6_0) {
+	if (ipa_get_hw_type() >= IPA_HW_v5_0) {
 		ipa3_sram_set_canary(ipa_sram_mmio,
 			IPA_MEM_PART(pdn_config_ofst - 4));
 		ipa3_sram_set_canary(ipa_sram_mmio,
 			IPA_MEM_PART(pdn_config_ofst));
-	} else if (ipa_get_hw_type() < IPA_HW_v5_0) {
+	} else {
 		ipa3_sram_set_canary(ipa_sram_mmio,
 			(ipa_get_hw_type() >= IPA_HW_v3_5) ?
 			IPA_MEM_PART(uc_descriptor_ram_ofst) :
 			IPA_MEM_PART(end_ofst));
 	}
-
-	if (ipa_get_hw_type() == IPA_HW_v6_0) {
-		ipa3_sram_set_canary_extended(ipa_sram_mmio,
-			IPA_MEM_PART(ct_tbl_ofst), IPA_CT_TBL_CANARY_SIZE);
-	}
-
-	if (ipa_get_hw_type() >= IPA_HW_v6_0) {
-		ipa3_sram_set_canary(ipa_sram_mmio,
-				IPA_MEM_PART(apps_v4_flt_nhash_ofst) - 4);
-		ipa3_sram_set_canary(ipa_sram_mmio,
-				IPA_MEM_PART(apps_v4_flt_nhash_ofst));
-
-		if(IPA_MEM_PART(pre_sa_contexts_canary_ofst) != 0) {
-			/* Set CANARY on whole pre_sa_contexts_canary */
-			for (offset = IPA_MEM_PART(pre_sa_contexts_canary_ofst) / 4;
-				offset < IPA_MEM_PART(sa_contexts_ofst) / 4; offset++)
-				ipa_sram_mmio[offset] = IPA_MEM_CANARY_VAL;
-		}
-	}
-
-	if (ipa_get_hw_type() >= IPA_HW_v7_0) {
-		/* Initialize new registers to 0. */
-		if (IPA_MEM_PART(stats_tethering_cfg_size))
-			memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(stats_tethering_cfg_ofst),
-				0, IPA_MEM_PART(stats_tethering_cfg_size));
-
-		if (IPA_MEM_PART(stats_fnr_cfg_ofst))
-			memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(stats_fnr_cfg_ofst),
-				0, IPA_MEM_PART(stats_fnr_cfg_size));
-
-		if (IPA_MEM_PART(stats_flt_nonip_ofst))
-			memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(stats_flt_nonip_ofst),
-				0, IPA_MEM_PART(stats_flt_nonip_size));
-
-		if (IPA_MEM_PART(stats_rt_nonip_ofst))
-			memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(stats_rt_nonip_ofst),
-				0, IPA_MEM_PART(stats_rt_nonip_size));
-
-		if (IPA_MEM_PART(stats_flt_nonip_cfg_ofst))
-			memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(stats_flt_nonip_cfg_ofst),
-				0, IPA_MEM_PART(stats_flt_nonip_cfg_size));
-
-		if (IPA_MEM_PART(stats_rt_nonip_cfg_ofst))
-			memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(stats_rt_nonip_cfg_ofst),
-				0, IPA_MEM_PART(stats_rt_nonip_cfg_size));
-	}
-
-	/* Initialize empty flt/rt table.*/
-	if (IPA_MEM_PART(apps_fltrt_empty_tbl_size))
-		memset_io((u8*)ipa_sram_mmio + IPA_MEM_PART(apps_fltrt_empty_tbl_ofst),
-			0, IPA_MEM_PART(apps_fltrt_empty_tbl_size));
 
 	iounmap(ipa_sram_mmio);
 
@@ -7545,24 +5822,6 @@ int _ipa_init_hdr_v3_0(void)
 	int i;
 
 	mem.size = IPA_MEM_PART(modem_hdr_size) + IPA_MEM_PART(apps_hdr_size);
-	/*
-	 * WA: HW bug - HDR_INIT_LOCAL encodes size in 12 bits but IPA7 can
-	 * expose a much larger local APPS header partition. Cap to the max
-	 * encodable field value (0xFFF); the APPS partition is populated later
-	 * via DMA_SHARED_MEM commits.
-	 */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 && mem.size > 0xFFF)
-		mem.size = 0xFFF;
-
-	if ((ipa3_ctx->ipa_hw_type <= IPA_HW_v6_0) && (mem.size > 0x7FF)) {
-	/* Max size supported of header table for is 2^11 Bytes.
-	 * The calculation:
-	 * The hdr_offset field in the routing rule hw is 9 bits,
-	 * The offsets are in 4 bytes jump so 2^9 * 2^2 = 2^11 */
-		IPAERR("HDR Table SIZE SRAM 0x%x is too big\n", mem.size);
-		return -ENOMEM;
-	}
-
 	mem.base = dma_alloc_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base,
 		GFP_KERNEL);
 	if (!mem.base) {
@@ -7630,15 +5889,6 @@ int _ipa_init_hdr_v3_0(void)
 
 	mem.size = IPA_MEM_PART(modem_hdr_proc_ctx_size) +
 		IPA_MEM_PART(apps_hdr_proc_ctx_size);
-	if ((ipa3_ctx->ipa_hw_type <= IPA_HW_v6_0) && (mem.size > 0x3FFF)) {
-	/* Max size supported of HPC table is 2^14 Bytes.
-	 * The calculation:
-	 * The hdr_offset field in the routing rule hw is 9 bits,
-	 * The offsets are in 32 bytes jump so 2^9 * 2^5 = 2^14 */
-		IPAERR("HPC Table SIZE SRAM 0x%x is too big\n", mem.size);
-		return -ENOMEM;
-	}
-
 	mem.base = dma_alloc_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base,
 		GFP_KERNEL);
 	if (!mem.base) {
@@ -8062,11 +6312,7 @@ static int ipa3_setup_apps_pipes(void)
 	IPADBG("SRAM initialized\n");
 
 	IPADBG("Will initialize HDR\n");
-	result = ipa3_ctx->ctrl->ipa_init_hdr();
-	if (result) {
-		IPAERR("failed to initialize HDR.\n");
-		goto fail_ch20_wa;
-	}
+	ipa3_ctx->ctrl->ipa_init_hdr();
 	IPADBG("HDR initialized\n");
 
 	IPADBG("Will initialize V4 RT\n");
@@ -8185,17 +6431,8 @@ static int ipa3_setup_apps_pipes(void)
 		}
 	}
 
-	/*
-	 * Build the NAT exception suppression routing table after the LAN input
-	 * setup.  Coalescing rules are used when enabled; otherwise the table
-	 * gets the LAN consumer fallback.  rmnet_ipa appends WAN rules later.
-	 * Non-fatal: the datapath works without the exception table.
-	 */
-	if (ipa3_setup_nat_exc_rt_lan_rules())
-		IPAERR(":fail to setup nat exc rt lan rules\n");
-
 	/* LAN OUT (AP->IPA) */
-	if (!ipa3_ctx->ipa_config_is_mhi || ipa3_ctx->ipa_mhi_eth) {
+	if (!ipa3_ctx->ipa_config_is_mhi) {
 		memset(&sys_in, 0, sizeof(struct ipa_sys_connect_params));
 		sys_in.client = IPA_CLIENT_APPS_LAN_PROD;
 		sys_in.desc_fifo_sz = IPA_SYS_TX_DATA_DESC_FIFO_SZ;
@@ -8205,12 +6442,9 @@ static int ipa3_setup_apps_pipes(void)
 				ENDP_INIT_ULSO_CFG_IP_ID_MIN_MAX_VAL_IDX_LINUX;
 			sys_in.ipa_ep_cfg.ulso.is_ulso_pipe = true;
 			sys_in.ipa_ep_cfg.cfg.cs_offload_en = IPA_ENABLE_CS_OFFLOAD_UL;
-			sys_in.ipa_ep_cfg.hdr.hdr_len = QMAP_HDR_LEN;
-			sys_in.ipa_ep_cfg.hdr_ext.hdr_bytes_to_remove_valid = false;
-			if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-				sys_in.ipa_ep_cfg.hdr_ext.hdr_bytes_to_remove = QMAP_HDR_LEN;
-			else
-				sys_in.ipa_ep_cfg.hdr_ext.hdr_bytes_to_remove = QMAP_HDR_LEN + ETH_HLEN;
+			sys_in.ipa_ep_cfg.hdr.hdr_len = QMAP_HDR_LEN + ETH_HLEN;
+			sys_in.ipa_ep_cfg.hdr_ext.hdr_bytes_to_remove_valid = true;
+			sys_in.ipa_ep_cfg.hdr_ext.hdr_bytes_to_remove = QMAP_HDR_LEN;
 		}
 		if (ipa_setup_sys_pipe(&sys_in,
 			&ipa3_ctx->clnt_hdl_data_out)) {
@@ -8230,18 +6464,6 @@ fail_flt_hash_tuple:
 		__ipa3_del_rt_rule(ipa3_ctx->dflt_v6_rt_rule_hdl);
 	if (ipa3_ctx->dflt_v4_rt_rule_hdl)
 		__ipa3_del_rt_rule(ipa3_ctx->dflt_v4_rt_rule_hdl);
-	if(ipa3_ctx->lan_coal_enable) {
-		if (ipa3_ctx->dflt_lan_coal_v6_udp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v6_udp_rt_rule_hdl);
-		if (ipa3_ctx->dflt_lan_coal_v6_tcp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v6_tcp_rt_rule_hdl);
-		if (ipa3_ctx->dflt_lan_coal_v4_udp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v4_udp_rt_rule_hdl);
-		if (ipa3_ctx->dflt_lan_coal_v4_tcp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v4_tcp_rt_rule_hdl);
-	}
-	if (ipa3_del_nat_exc_rt_lan_rules())
-		IPAERR("fail to clean up nat exc lan rules\n");
 	if (ipa3_ctx->excp_hdr_hdl)
 		__ipa3_del_hdr(ipa3_ctx->excp_hdr_hdl, false);
 	ipa_teardown_sys_pipe(ipa3_ctx->clnt_hdl_cmd);
@@ -8255,22 +6477,8 @@ static void ipa3_teardown_apps_pipes(void)
 		ipa_teardown_sys_pipe(ipa3_ctx->clnt_hdl_data_out);
 	if ( ipa3_ctx->clnt_hdl_data_in )
 		ipa_teardown_sys_pipe(ipa3_ctx->clnt_hdl_data_in);
-	if (ipa3_ctx->dflt_v6_rt_rule_hdl)
-		__ipa3_del_rt_rule(ipa3_ctx->dflt_v6_rt_rule_hdl);
-	if (ipa3_ctx->dflt_v4_rt_rule_hdl)
-		__ipa3_del_rt_rule(ipa3_ctx->dflt_v4_rt_rule_hdl);
-	if(ipa3_ctx->lan_coal_enable) {
-		if (ipa3_ctx->dflt_lan_coal_v6_udp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v6_udp_rt_rule_hdl);
-		if (ipa3_ctx->dflt_lan_coal_v6_tcp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v6_tcp_rt_rule_hdl);
-		if (ipa3_ctx->dflt_lan_coal_v4_udp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v4_udp_rt_rule_hdl);
-		if (ipa3_ctx->dflt_lan_coal_v4_tcp_rt_rule_hdl)
-			__ipa3_del_rt_rule(ipa3_ctx->dflt_lan_coal_v4_tcp_rt_rule_hdl);
-	}
-	if (ipa3_del_nat_exc_rt_lan_rules())
-		IPAERR("fail to clean up nat exc lan rules\n");
+	__ipa3_del_rt_rule(ipa3_ctx->dflt_v6_rt_rule_hdl);
+	__ipa3_del_rt_rule(ipa3_ctx->dflt_v4_rt_rule_hdl);
 	__ipa3_del_hdr(ipa3_ctx->excp_hdr_hdl, false);
 	ipa_teardown_sys_pipe(ipa3_ctx->clnt_hdl_cmd);
 	ipa3_dealloc_common_event_ring();
@@ -8312,582 +6520,163 @@ long compat_ipa3_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct ipa3_ioc_nat_alloc_mem32 nat_mem32;
 	struct ipa_ioc_nat_alloc_mem nat_mem;
 
-	IPADBG("compat_ipa3_ioctl cmd=%x nr=%d\n", cmd, _IOC_NR(cmd));
-
-	if (_IOC_TYPE(cmd) != IPA_IOC_MAGIC)
-		return -ENOTTY;
-
-	if (!ipa_is_ready()) {
-		IPAERR("IPA not ready, waiting for init completion\n");
-		wait_for_completion(&ipa3_ctx->init_completion_obj);
-	}
-
-	switch (_IOC_NR(cmd)) {
-		case IPA_IOCTL_ADD_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_HDR;
-			break;
-		case IPA_IOCTL_COAL_EVICT_POLICY:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_COAL_EVICT_POLICY))
-				return -EPERM;
-			cmd = IPA_IOC_COAL_EVICT_POLICY;
-			break;
-		case IPA_IOCTL_ADD_FLT_RULE_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_FLT_RULE_V2))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_FLT_RULE_V2;
-			break;
-		case IPA_IOCTL_ADD_FLT_RULE_AFTER_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_FLT_RULE_AFTER_V2))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_FLT_RULE_AFTER_V2;
-			break;
-		case IPA_IOCTL_DEL_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_HDR;
-			break;
-		case IPA_IOCTL_ADD_RT_RULE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_RT_RULE))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_RT_RULE;
-			break;
-		case IPA_IOCTL_ADD_RT_RULE_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_RT_RULE_V2))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_RT_RULE_V2;
-			break;
-		case IPA_IOCTL_ADD_RT_RULE_EXT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_RT_RULE_EXT))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_RT_RULE_EXT;
-			break;
-		case IPA_IOCTL_DEL_RT_RULE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_RT_RULE))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_RT_RULE;
-			break;
-		case IPA_IOCTL_ADD_FLT_RULE_AFTER:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_FLT_RULE_AFTER))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_FLT_RULE_AFTER;
-			break;
-		case IPA_IOCTL_ADD_RT_RULE_EXT_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_RT_RULE_EXT_V2))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_RT_RULE_EXT_V2;
-			break;
-		case IPA_IOCTL_ADD_RT_RULE_AFTER:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_RT_RULE_AFTER))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_RT_RULE_AFTER;
-			break;
-		case IPA_IOCTL_ADD_RT_RULE_AFTER_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_RT_RULE_AFTER_V2))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_RT_RULE_AFTER_V2;
-			break;
-		case IPA_IOCTL_DEL_FLT_RULE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_FLT_RULE))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_FLT_RULE;
-			break;
-		case IPA_IOCTL_ADD_FLT_RULE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_FLT_RULE))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_FLT_RULE;
-			break;
-		case IPA_IOCTL_COMMIT_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_COMMIT_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_COMMIT_HDR;
-			break;
-		case IPA_IOCTL_RESET_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_RESET_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_RESET_HDR;
-			break;
-		case IPA_IOCTL_COMMIT_RT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_COMMIT_RT))
-				return -EPERM;
-			cmd = IPA_IOC_COMMIT_RT;
-			break;
-		case IPA_IOCTL_RESET_RT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_RESET_RT))
-				return -EPERM;
-			cmd = IPA_IOC_RESET_RT;
-			break;
-		case IPA_IOCTL_COMMIT_FLT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_COMMIT_FLT))
-				return -EPERM;
-			cmd = IPA_IOC_COMMIT_FLT;
-			break;
-		case IPA_IOCTL_RESET_FLT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_RESET_FLT))
-				return -EPERM;
-			cmd = IPA_IOC_RESET_FLT;
-			break;
-		case IPA_IOCTL_DUMP:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DUMP))
-				return -EPERM;
-			cmd = IPA_IOC_DUMP;
-			break;
-		case IPA_IOCTL_GET_RT_TBL:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_RT_TBL))
-				return -EPERM;
-			cmd = IPA_IOC_GET_RT_TBL;
-			break;
-		case IPA_IOCTL_PUT_RT_TBL:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_PUT_RT_TBL))
-				return -EPERM;
-			cmd = IPA_IOC_PUT_RT_TBL;
-			break;
-		case IPA_IOCTL_COPY_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_COPY_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_COPY_HDR;
-			break;
-		case IPA_IOCTL_QUERY_INTF:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_INTF))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_INTF;
-			break;
-		case IPA_IOCTL_QUERY_INTF_TX_PROPS:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_INTF_TX_PROPS))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_INTF_TX_PROPS;
-			break;
-		case IPA_IOCTL_QUERY_INTF_RX_PROPS:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_INTF_RX_PROPS))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_INTF_RX_PROPS;
-			break;
-		case IPA_IOCTL_QUERY_INTF_EXT_PROPS:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_INTF_EXT_PROPS))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_INTF_EXT_PROPS;
-			break;
-		case IPA_IOCTL_GET_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_GET_HDR;
-			break;
-		case IPA_IOCTL_PUT_HDR:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_PUT_HDR))
-				return -EPERM;
-			cmd = IPA_IOC_PUT_HDR;
-			break;
-		case IPA_IOCTL_ALLOC_NAT_MEM:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ALLOC_NAT_MEM))
-				return -EPERM;
-			cmd = IPA_IOC_ALLOC_NAT_MEM;
-			retval = copy_from_user(&nat_mem32, (const void __user *)arg,
-				sizeof(struct ipa3_ioc_nat_alloc_mem32));
-			if (retval)
-				return retval;
-			memcpy(nat_mem.dev_name, nat_mem32.dev_name,
-					IPA_RESOURCE_NAME_MAX);
-			nat_mem.size = (size_t)nat_mem32.size;
-			nat_mem.offset = (off_t)nat_mem32.offset;
-
-			/* null terminate the string */
-			nat_mem.dev_name[IPA_RESOURCE_NAME_MAX - 1] = '\0';
-
-			retval = ipa3_allocate_nat_device(&nat_mem);
-			if (retval)
-				return retval;
-			nat_mem32.offset = (compat_off_t)nat_mem.offset;
-			retval = copy_to_user((void __user *)arg, &nat_mem32,
-				sizeof(struct ipa3_ioc_nat_alloc_mem32));
+	switch (cmd) {
+	case IPA_IOC_ADD_HDR32:
+		cmd = IPA_IOC_ADD_HDR;
+		break;
+	case IPA_IOC_DEL_HDR32:
+		cmd = IPA_IOC_DEL_HDR;
+		break;
+	case IPA_IOC_ADD_RT_RULE32:
+		cmd = IPA_IOC_ADD_RT_RULE;
+		break;
+	case IPA_IOC_DEL_RT_RULE32:
+		cmd = IPA_IOC_DEL_RT_RULE;
+		break;
+	case IPA_IOC_ADD_FLT_RULE32:
+		cmd = IPA_IOC_ADD_FLT_RULE;
+		break;
+	case IPA_IOC_DEL_FLT_RULE32:
+		cmd = IPA_IOC_DEL_FLT_RULE;
+		break;
+	case IPA_IOC_GET_RT_TBL32:
+		cmd = IPA_IOC_GET_RT_TBL;
+		break;
+	case IPA_IOC_COPY_HDR32:
+		cmd = IPA_IOC_COPY_HDR;
+		break;
+	case IPA_IOC_QUERY_INTF32:
+		cmd = IPA_IOC_QUERY_INTF;
+		break;
+	case IPA_IOC_QUERY_INTF_TX_PROPS32:
+		cmd = IPA_IOC_QUERY_INTF_TX_PROPS;
+		break;
+	case IPA_IOC_QUERY_INTF_RX_PROPS32:
+		cmd = IPA_IOC_QUERY_INTF_RX_PROPS;
+		break;
+	case IPA_IOC_QUERY_INTF_EXT_PROPS32:
+		cmd = IPA_IOC_QUERY_INTF_EXT_PROPS;
+		break;
+	case IPA_IOC_GET_HDR32:
+		cmd = IPA_IOC_GET_HDR;
+		break;
+	case IPA_IOC_ALLOC_NAT_MEM32:
+		retval = copy_from_user(&nat_mem32, (const void __user *)arg,
+			sizeof(struct ipa3_ioc_nat_alloc_mem32));
+		if (retval)
 			return retval;
-		case IPA_IOCTL_ALLOC_NAT_TABLE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ALLOC_NAT_TABLE))
-				return -EPERM;
-			cmd = IPA_IOC_ALLOC_NAT_TABLE;
-			return compat_ipa3_nat_ipv6ct_alloc_table(arg,
-					ipa3_allocate_nat_table);
-		case IPA_IOCTL_ALLOC_IPV6CT_TABLE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ALLOC_IPV6CT_TABLE))
-				return -EPERM;
-			cmd = IPA_IOC_ALLOC_IPV6CT_TABLE;
-			return compat_ipa3_nat_ipv6ct_alloc_table(arg,
-				ipa3_allocate_ipv6ct_table);
-		case IPA_IOCTL_V4_INIT_NAT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_V4_INIT_NAT))
-				return -EPERM;
-			cmd = IPA_IOC_V4_INIT_NAT;
-			break;
-		case IPA_IOCTL_INIT_IPV6CT_TABLE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_INIT_IPV6CT_TABLE))
-				return -EPERM;
-			cmd = IPA_IOC_INIT_IPV6CT_TABLE;
-			break;
-		case IPA_IOCTL_TABLE_DMA_CMD:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_TABLE_DMA_CMD))
-				return -EPERM;
-			cmd = IPA_IOC_TABLE_DMA_CMD;
-			break;
-		case IPA_IOCTL_V4_DEL_NAT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_V4_DEL_NAT))
-				return -EPERM;
-			cmd = IPA_IOC_V4_DEL_NAT;
-			break;
-		case IPA_IOCTL_DEL_NAT_TABLE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_NAT_TABLE))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_NAT_TABLE;
-			break;
-		case IPA_IOCTL_DEL_IPV6CT_TABLE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_IPV6CT_TABLE))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_IPV6CT_TABLE;
-			break;
-		case IPA_IOCTL_GET_NAT_OFFSET:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_NAT_OFFSET))
-				return -EPERM;
-			cmd = IPA_IOC_GET_NAT_OFFSET;
-			break;
-		case IPA_IOCTL_NAT_MODIFY_PDN:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_NAT_MODIFY_PDN))
-				return -EPERM;
-			cmd = IPA_IOC_NAT_MODIFY_PDN;
-			break;
-		case IPA_IOCTL_SET_FLT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_FLT))
-				return -EPERM;
-			cmd = IPA_IOC_SET_FLT;
-			break;
-		case IPA_IOCTL_PULL_MSG:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_PULL_MSG))
-				return -EPERM;
-			cmd = IPA_IOC_PULL_MSG;
-			break;
-		case IPA_IOCTL_RM_ADD_DEPENDENCY:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_RM_ADD_DEPENDENCY))
-				return -EPERM;
-			cmd = IPA_IOC_RM_ADD_DEPENDENCY;
-			break;
-		case IPA_IOCTL_RM_DEL_DEPENDENCY:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_RM_DEL_DEPENDENCY))
-				return -EPERM;
-			cmd = IPA_IOC_RM_DEL_DEPENDENCY;
-			break;
-		case IPA_IOCTL_GENERATE_FLT_EQ:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GENERATE_FLT_EQ))
-				return -EPERM;
-			cmd = IPA_IOC_GENERATE_FLT_EQ;
-			break;
-		case IPA_IOCTL_QUERY_EP_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_EP_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_EP_MAPPING;
-			break;
-		case IPA_IOCTL_QUERY_RT_TBL_INDEX:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_RT_TBL_INDEX))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_RT_TBL_INDEX;
-			break;
-		case IPA_IOCTL_WRITE_QMAPID:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_WRITE_QMAPID))
-				return -EPERM;
-			cmd = IPA_IOC_WRITE_QMAPID;
-			break;
-		case IPA_IOCTL_MDFY_FLT_RULE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_MDFY_FLT_RULE))
-				return -EPERM;
-			cmd = IPA_IOC_MDFY_FLT_RULE;
-			break;
-		case IPA_IOCTL_MDFY_FLT_RULE_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_MDFY_FLT_RULE_V2))
-				return -EPERM;
-			cmd = IPA_IOC_MDFY_FLT_RULE_V2;
-			break;
-		case IPA_IOCTL_MDFY_RT_RULE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_MDFY_RT_RULE))
-				return -EPERM;
-			cmd = IPA_IOC_MDFY_RT_RULE;
-			break;
-		case IPA_IOCTL_MDFY_RT_RULE_V2:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_MDFY_RT_RULE_V2))
-				return -EPERM;
-			cmd = IPA_IOC_MDFY_RT_RULE_V2;
-			break;
-		case IPA_IOCTL_NOTIFY_WAN_UPSTREAM_ROUTE_ADD:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_ADD))
-				return -EPERM;
-			cmd = IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_ADD;
-			break;
-		case IPA_IOCTL_NOTIFY_WAN_UPSTREAM_ROUTE_DEL:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_DEL))
-				return -EPERM;
-			cmd = IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_DEL;
-			break;
-		case IPA_IOCTL_NOTIFY_WAN_EMBMS_CONNECTED:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_NOTIFY_WAN_EMBMS_CONNECTED))
-				return -EPERM;
-			cmd = IPA_IOC_NOTIFY_WAN_EMBMS_CONNECTED;
-			break;
-		case IPA_IOCTL_ADD_HDR_PROC_CTX:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_HDR_PROC_CTX))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_HDR_PROC_CTX;
-			break;
-		case IPA_IOCTL_DEL_HDR_PROC_CTX:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_HDR_PROC_CTX))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_HDR_PROC_CTX;
-			break;
-		case IPA_IOCTL_GET_HW_VERSION:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_HW_VERSION))
-				return -EPERM;
-			cmd = IPA_IOC_GET_HW_VERSION;
-			break;
-		case IPA_IOCTL_ADD_VLAN_IFACE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_VLAN_IFACE))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_VLAN_IFACE;
-			break;
-		case IPA_IOCTL_DEL_VLAN_IFACE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_VLAN_IFACE))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_VLAN_IFACE;
-			break;
-		case IPA_IOCTL_ADD_L2TP_VLAN_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_L2TP_VLAN_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_L2TP_VLAN_MAPPING;
-			break;
-		case IPA_IOCTL_DEL_L2TP_VLAN_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_L2TP_VLAN_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_L2TP_VLAN_MAPPING;
-			break;
-		case IPA_IOCTL_GET_VLAN_MODE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_VLAN_MODE))
-				return -EPERM;
-			cmd = IPA_IOC_GET_VLAN_MODE;
-			break;
-		case IPA_IOCTL_ADD_BRIDGE_VLAN_MAPPING :
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_BRIDGE_VLAN_MAPPING ))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_BRIDGE_VLAN_MAPPING ;
-			break;
-		case IPA_IOCTL_DEL_BRIDGE_VLAN_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_BRIDGE_VLAN_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_BRIDGE_VLAN_MAPPING;
-			break;
-		case IPA_IOCTL_CLEANUP:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_CLEANUP))
-				return -EPERM;
-			cmd = IPA_IOC_CLEANUP;
-			break;
-		case IPA_IOCTL_QUERY_WLAN_CLIENT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_WLAN_CLIENT))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_WLAN_CLIENT;
-			break;
-		case IPA_IOCTL_ODL_QUERY_ADAPL_EP_INFO:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ODL_QUERY_ADAPL_EP_INFO))
-				return -EPERM;
-			cmd = IPA_IOC_ODL_QUERY_ADAPL_EP_INFO;
-			break;
-		case IPA_IOCTL_ODL_GET_AGG_BYTE_LIMIT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ODL_GET_AGG_BYTE_LIMIT))
-				return -EPERM;
-			cmd = IPA_IOC_ODL_GET_AGG_BYTE_LIMIT;
-			break;
-		case IPA_IOCTL_ODL_QUERY_MODEM_CONFIG:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ODL_QUERY_MODEM_CONFIG))
-				return -EPERM;
-			cmd = IPA_IOC_ODL_QUERY_MODEM_CONFIG;
-			break;
-		case IPA_IOCTL_GSB_CONNECT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GSB_CONNECT))
-				return -EPERM;
-			cmd = IPA_IOC_GSB_CONNECT;
-			break;
-		case IPA_IOCTL_GSB_DISCONNECT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GSB_DISCONNECT))
-				return -EPERM;
-			cmd = IPA_IOC_GSB_DISCONNECT;
-			break;
-		case IPA_IOCTL_WIGIG_FST_SWITCH :
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_WIGIG_FST_SWITCH ))
-				return -EPERM;
-			cmd = IPA_IOC_WIGIG_FST_SWITCH ;
-			break;
-		case IPA_IOCTL_FNR_COUNTER_ALLOC:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_FNR_COUNTER_ALLOC))
-				return -EPERM;
-			cmd = IPA_IOC_FNR_COUNTER_ALLOC;
-			break;
-		case IPA_IOCTL_FNR_COUNTER_DEALLOC:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_FNR_COUNTER_DEALLOC))
-				return -EPERM;
-			cmd = IPA_IOC_FNR_COUNTER_DEALLOC;
-			break;
-		case IPA_IOCTL_FNR_COUNTER_QUERY:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_FNR_COUNTER_QUERY))
-				return -EPERM;
-			cmd = IPA_IOC_FNR_COUNTER_QUERY;
-			break;
-		case IPA_IOCTL_SET_FNR_COUNTER_INFO:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_FNR_COUNTER_INFO))
-				return -EPERM;
-			cmd = IPA_IOC_SET_FNR_COUNTER_INFO;
-			break;
-		case IPA_IOCTL_GET_NAT_IN_SRAM_INFO:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_NAT_IN_SRAM_INFO))
-				return -EPERM;
-			cmd = IPA_IOC_GET_NAT_IN_SRAM_INFO;
-			break;
-		case IPA_IOCTL_APP_CLOCK_VOTE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_APP_CLOCK_VOTE))
-				return -EPERM;
-			cmd = IPA_IOC_APP_CLOCK_VOTE;
-			break;
-		case IPA_IOCTL_PDN_CONFIG:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_PDN_CONFIG))
-				return -EPERM;
-			cmd = IPA_IOC_PDN_CONFIG;
-			break;
-		case IPA_IOCTL_SET_MAC_FLT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_MAC_FLT))
-				return -EPERM;
-			cmd = IPA_IOC_SET_MAC_FLT;
-			break;
-		case IPA_IOCTL_GET_PHERIPHERAL_EP_INFO:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_PHERIPHERAL_EP_INFO))
-				return -EPERM;
-			cmd = IPA_IOC_GET_PHERIPHERAL_EP_INFO;
-			break;
-		case IPA_IOCTL_ADD_UC_ACT_ENTRY:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_UC_ACT_ENTRY))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_UC_ACT_ENTRY;
-			break;
-		case IPA_IOCTL_DEL_UC_ACT_ENTRY:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_UC_ACT_ENTRY))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_UC_ACT_ENTRY;
-			break;
-		case IPA_IOCTL_QUERY_CACHED_DRIVER_MSG:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QUERY_CACHED_DRIVER_MSG))
-				return -EPERM;
-			cmd = IPA_IOC_QUERY_CACHED_DRIVER_MSG;
-			break;
-		case IPA_IOCTL_SET_SW_FLT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_SW_FLT))
-				return -EPERM;
-			cmd = IPA_IOC_SET_SW_FLT;
-			break;
-		case IPA_IOCTL_SET_PKT_THRESHOLD:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_PKT_THRESHOLD))
-				return -EPERM;
-			cmd = IPA_IOC_SET_PKT_THRESHOLD;
-			break;
-		case IPA_IOCTL_ADD_EoGRE_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_EoGRE_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_EoGRE_MAPPING;
-			break;
-		case IPA_IOCTL_DEL_EoGRE_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_EoGRE_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_EoGRE_MAPPING;
-			break;
-		case IPA_IOCTL_SET_IPPT_SW_FLT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_IPPT_SW_FLT))
-				return -EPERM;
-			cmd = IPA_IOC_SET_IPPT_SW_FLT;
-			break;
-		case IPA_IOCTL_ADD_MACSEC_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_MACSEC_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_MACSEC_MAPPING;
-			break;
-		case IPA_IOCTL_DEL_MACSEC_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_DEL_MACSEC_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_DEL_MACSEC_MAPPING;
-			break;
-		case IPA_IOCTL_SET_NAT_EXC_RT_TBL_IDX:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_NAT_EXC_RT_TBL_IDX))
-				return -EPERM;
-			cmd = IPA_IOC_SET_NAT_EXC_RT_TBL_IDX;
-			break;
-		case IPA_IOCTL_FLT_MEM_PERIPHERAL_SET_PRIO_HIGH:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_FLT_MEM_PERIPHERAL_SET_PRIO_HIGH ))
-				return -EPERM;
-			cmd = IPA_IOC_FLT_MEM_PERIPHERAL_SET_PRIO_HIGH ;
-			break;
-		case IPA_IOCTL_SET_CONN_TRACK_EXC_RT_TBL_IDX:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_CONN_TRACK_EXC_RT_TBL_IDX))
-				return -EPERM;
-			cmd = IPA_IOC_SET_CONN_TRACK_EXC_RT_TBL_IDX;
-			break;
-		case IPA_IOCTL_SET_EXT_ROUTER_MODE:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_EXT_ROUTER_MODE))
-				return -EPERM;
-			cmd = IPA_IOC_SET_EXT_ROUTER_MODE;
-			break;
-		case IPA_IOCTL_GET_HW_FEATURE_SUPPORT:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_HW_FEATURE_SUPPORT))
-				return -EPERM;
-			cmd = IPA_IOC_GET_HW_FEATURE_SUPPORT;
-			break;
-		case IPA_IOCTL_ADD_DEL_DSCP_PCP_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_DEL_DSCP_PCP_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_DEL_DSCP_PCP_MAPPING;
-			break;
-		case IPA_IOCTL_ADD_DEL_PDN_DSCP_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_ADD_DEL_PDN_DSCP_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_ADD_DEL_PDN_DSCP_MAPPING;
-			break;
-		case IPA_IOCTL_UPDATE_PDN_DSCP_MAPPING:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_UPDATE_PDN_DSCP_MAPPING))
-				return -EPERM;
-			cmd = IPA_IOC_UPDATE_PDN_DSCP_MAPPING;
-			break;
-		case IPA_IOCTL_GET_CT_IN_SRAM_INFO:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_CT_IN_SRAM_INFO))
-				return -EPERM;
-			cmd = IPA_IOC_GET_CT_IN_SRAM_INFO;
-			break;
-		case IPA_IOCTL_UPDATE_L2TP_CONFIG:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_UPDATE_L2TP_CONFIG))
-				return -EPERM;
-			cmd = IPA_IOC_UPDATE_L2TP_CONFIG;
-			break;
-		case IPA_IOCTL_QOS_PARAM:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_QOS_PARAM))
-				return -EPERM;
-			cmd = IPA_IOC_QOS_PARAM;
-			break;
-		case IPA_IOCTL_FLUSH_QOS_PARAM:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_FLUSH_QOS_PARAM))
-				return -EPERM;
-			cmd = IPA_IOC_FLUSH_QOS_PARAM;
-			break;
-		case IPA_IOCTL_GET_QOS_PARAMS:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_GET_QOS_PARAMS))
-				return -EPERM;
-			cmd = IPA_IOC_GET_QOS_PARAMS;
-			break;
-		case IPA_IOCTL_SET_IPTYPE_MTU:
-			if(_IOC_DIR(cmd) != _IOC_DIR(IPA_IOC_SET_IPTYPE_MTU))
-				return -EPERM;
-			cmd = IPA_IOC_SET_IPTYPE_MTU;
-			break;
+		memcpy(nat_mem.dev_name, nat_mem32.dev_name,
+				IPA_RESOURCE_NAME_MAX);
+		nat_mem.size = (size_t)nat_mem32.size;
+		nat_mem.offset = (off_t)nat_mem32.offset;
+
+		/* null terminate the string */
+		nat_mem.dev_name[IPA_RESOURCE_NAME_MAX - 1] = '\0';
+
+		retval = ipa3_allocate_nat_device(&nat_mem);
+		if (retval)
+			return retval;
+		nat_mem32.offset = (compat_off_t)nat_mem.offset;
+		retval = copy_to_user((void __user *)arg, &nat_mem32,
+			sizeof(struct ipa3_ioc_nat_alloc_mem32));
+		return retval;
+	case IPA_IOC_ALLOC_NAT_TABLE32:
+		return compat_ipa3_nat_ipv6ct_alloc_table(arg,
+			ipa3_allocate_nat_table);
+	case IPA_IOC_ALLOC_IPV6CT_TABLE32:
+		return compat_ipa3_nat_ipv6ct_alloc_table(arg,
+			ipa3_allocate_ipv6ct_table);
+	case IPA_IOC_V4_INIT_NAT32:
+		cmd = IPA_IOC_V4_INIT_NAT;
+		break;
+	case IPA_IOC_INIT_IPV6CT_TABLE32:
+		cmd = IPA_IOC_INIT_IPV6CT_TABLE;
+		break;
+	case IPA_IOC_TABLE_DMA_CMD32:
+		cmd = IPA_IOC_TABLE_DMA_CMD;
+		break;
+	case IPA_IOC_V4_DEL_NAT32:
+		cmd = IPA_IOC_V4_DEL_NAT;
+		break;
+	case IPA_IOC_DEL_NAT_TABLE32:
+		cmd = IPA_IOC_DEL_NAT_TABLE;
+		break;
+	case IPA_IOC_DEL_IPV6CT_TABLE32:
+		cmd = IPA_IOC_DEL_IPV6CT_TABLE;
+		break;
+	case IPA_IOC_NAT_MODIFY_PDN32:
+		cmd = IPA_IOC_NAT_MODIFY_PDN;
+		break;
+	case IPA_IOC_GET_NAT_OFFSET32:
+		cmd = IPA_IOC_GET_NAT_OFFSET;
+		break;
+	case IPA_IOC_PULL_MSG32:
+		cmd = IPA_IOC_PULL_MSG;
+		break;
+	case IPA_IOC_RM_ADD_DEPENDENCY32:
+		cmd = IPA_IOC_RM_ADD_DEPENDENCY;
+		break;
+	case IPA_IOC_RM_DEL_DEPENDENCY32:
+		cmd = IPA_IOC_RM_DEL_DEPENDENCY;
+		break;
+	case IPA_IOC_GENERATE_FLT_EQ32:
+		cmd = IPA_IOC_GENERATE_FLT_EQ;
+		break;
+	case IPA_IOC_QUERY_RT_TBL_INDEX32:
+		cmd = IPA_IOC_QUERY_RT_TBL_INDEX;
+		break;
+	case IPA_IOC_WRITE_QMAPID32:
+		cmd = IPA_IOC_WRITE_QMAPID;
+		break;
+	case IPA_IOC_MDFY_FLT_RULE32:
+		cmd = IPA_IOC_MDFY_FLT_RULE;
+		break;
+	case IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_ADD32:
+		cmd = IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_ADD;
+		break;
+	case IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_DEL32:
+		cmd = IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_DEL;
+		break;
+	case IPA_IOC_NOTIFY_WAN_EMBMS_CONNECTED32:
+		cmd = IPA_IOC_NOTIFY_WAN_EMBMS_CONNECTED;
+		break;
+	case IPA_IOC_MDFY_RT_RULE32:
+		cmd = IPA_IOC_MDFY_RT_RULE;
+		break;
+	case IPA_IOC_GET_NAT_IN_SRAM_INFO32:
+		cmd = IPA_IOC_GET_NAT_IN_SRAM_INFO;
+		break;
+	case IPA_IOC_APP_CLOCK_VOTE32:
+		cmd = IPA_IOC_APP_CLOCK_VOTE;
+		break;
+	case IPA_IOC_ADD_EoGRE_MAPPING32:
+		cmd = IPA_IOC_ADD_EoGRE_MAPPING;
+		break;
+	case IPA_IOC_DEL_EoGRE_MAPPING32:
+		cmd = IPA_IOC_DEL_EoGRE_MAPPING;
+		break;
+	case IPA_IOC_SET_NAT_EXC_RT_TBL_IDX32:
+		cmd = IPA_IOC_SET_NAT_EXC_RT_TBL_IDX;
+		break;
+	case IPA_IOC_SET_CONN_TRACK_EXC_RT_TBL_IDX32:
+		cmd = IPA_IOC_SET_CONN_TRACK_EXC_RT_TBL_IDX;
+		break;
+	case IPA_IOC_COMMIT_HDR:
+	case IPA_IOC_RESET_HDR:
+	case IPA_IOC_COMMIT_RT:
+	case IPA_IOC_RESET_RT:
+	case IPA_IOC_COMMIT_FLT:
+	case IPA_IOC_RESET_FLT:
+	case IPA_IOC_DUMP:
+	case IPA_IOC_PUT_RT_TBL:
+	case IPA_IOC_PUT_HDR:
+	case IPA_IOC_SET_FLT:
+	case IPA_IOC_QUERY_EP_MAPPING:
+		break;
 	default:
 		return -ENOIOCTLCMD;
 	}
-	retval = ipa3_ioctl(file, cmd, (unsigned long) compat_ptr(arg));
-	return retval;
+	return ipa3_ioctl(file, cmd, (unsigned long) compat_ptr(arg));
 }
 #endif
 
@@ -8904,18 +6693,6 @@ static const struct file_operations ipa3_drv_fops = {
 	.compat_ioctl = compat_ipa3_ioctl,
 #endif
 };
-
-static int ipa3_get_qmp(struct device *dev)
-{
-	ipa3_ctx->qmp = qmp_get(dev);
-	if (IS_ERR(ipa3_ctx->qmp)) {
-		if (PTR_ERR(ipa3_ctx->qmp) != -ENODEV)
-			IPAERR("fail to get QMP Node: %d\n", PTR_ERR(ipa3_ctx->qmp));
-		ipa3_ctx->qmp = NULL;
-		return PTR_ERR(ipa3_ctx->qmp);
-	}
-	return 0;
-}
 
 static int ipa3_get_clks(struct device *dev)
 {
@@ -8945,32 +6722,15 @@ static int ipa3_get_clks(struct device *dev)
  */
 void _ipa_enable_clks_v3_0(void)
 {
-#ifdef CONFIG_GH_MSGQ
-	int ret;
-
-	/* GVM remote ipa-driver can't vote, send msg to main ipa-driver in PVM. */
-	if (ipa3_ctx->ipa_v2x_vm) {
-		init_completion(&ipa3_ctx->msgq_desc.req_complete);
-		ret = ipa3_msgq_send(IPA_MSG_TYPE_CLK_VOTE_REQ, 0);
-		if (ret == 0) {
-			wait_for_completion(&ipa3_ctx->msgq_desc.req_complete);
-		} else {
-			complete(&ipa3_ctx->msgq_desc.req_complete);
-			IPAERR("clock vote failed %d\n", ret);
-		}
-	} else
-#endif
-	{
-		IPADBG_LOW("curr_ipa_clk_rate=%d", ipa3_ctx->curr_ipa_clk_rate);
-		if (ipa3_clk) {
-			IPADBG_LOW("enabling gcc_ipa_clk\n");
-			clk_prepare(ipa3_clk);
-			clk_enable(ipa3_clk);
-			clk_set_rate(ipa3_clk, ipa3_ctx->curr_ipa_clk_rate);
-		}
-
-		ipa3_uc_notify_clk_state(true);
+	IPADBG_LOW("curr_ipa_clk_rate=%d", ipa3_ctx->curr_ipa_clk_rate);
+	if (ipa3_clk) {
+		IPADBG_LOW("enabling gcc_ipa_clk\n");
+		clk_prepare(ipa3_clk);
+		clk_enable(ipa3_clk);
+		clk_set_rate(ipa3_clk, ipa3_ctx->curr_ipa_clk_rate);
 	}
+
+	ipa3_uc_notify_clk_state(true);
 }
 
 static unsigned int ipa3_get_bus_vote(void)
@@ -8988,12 +6748,6 @@ static unsigned int ipa3_get_bus_vote(void)
 	} else if (ipa3_ctx->curr_ipa_clk_rate ==
 			ipa3_ctx->ctrl->ipa_clk_rate_turbo) {
 		idx = 4;
-	} else if (ipa3_ctx->curr_ipa_clk_rate ==
-			ipa3_ctx->ctrl->ipa_clk_rate_turbo_l1) {
-		idx = 5;
-	} else if (ipa3_ctx->curr_ipa_clk_rate ==
-			ipa3_ctx->ctrl->ipa_clk_rate_turbo_l3) {
-		idx = 6;
 	} else {
 		WARN(1, "unexpected clock rate");
 	}
@@ -9046,27 +6800,10 @@ void ipa3_enable_clks(void)
  */
 void _ipa_disable_clks_v3_0(void)
 {
-#ifdef CONFIG_GH_MSGQ
-	int ret;
-
-	/* GVM remote ipa-driver can't devote, send msg to main ipa-driver in PVM. */
-	if (ipa3_ctx->ipa_v2x_vm) {
-		init_completion(&ipa3_ctx->msgq_desc.req_complete);
-		ret = ipa3_msgq_send(IPA_MSG_TYPE_CLK_DEVOTE_REQ, 0);
-		if (ret == 0) {
-			wait_for_completion(&ipa3_ctx->msgq_desc.req_complete);
-		} else {
-			complete(&ipa3_ctx->msgq_desc.req_complete);
-			IPAERR("clock vote failed %d\n", ret);
-		}
-	} else
-#endif
-	{
-		ipa3_uc_notify_clk_state(false);
-		if (ipa3_clk) {
-			IPADBG_LOW("disabling gcc_ipa_clk\n");
-			clk_disable_unprepare(ipa3_clk);
-		}
+	ipa3_uc_notify_clk_state(false);
+	if (ipa3_clk) {
+		IPADBG_LOW("disabling gcc_ipa_clk\n");
+		clk_disable_unprepare(ipa3_clk);
 	}
 }
 
@@ -9105,6 +6842,7 @@ void ipa3_disable_clks(void)
 			IPAERR("unexpected gsi irq type: %d\n", type);
 			/* increase ipa3_active_clients for smp2p response */
 			atomic_inc(&ipa3_ctx->ipa3_active_clients.cnt);
+			atomic_set(&ipa3_ctx->ipa_clk_vote, 1);
 			ipa_assert();
 		}
 	}
@@ -9366,36 +7104,29 @@ static void __ipa3_dec_client_disable_clks(void)
 	if (ret)
 		goto bail;
 
-	if (!ipa3_ctx->ipa_v2x_vm) {
-		/* Send force close coalsecing frame command in LPM mode before taking
-		* mutex lock and otherwise observing race condition.
-		*/
-		if (atomic_read(&ipa3_ctx->ipa3_active_clients.cnt) == 1 &&
-			!ipa3_ctx->tag_process_before_gating) {
-			ipa3_force_close_coal(true, true);
-			/* While sending force close command setting
-			* tag process as true to make configure to
-			* original state
-			*/
-			ipa3_ctx->tag_process_before_gating = false;
-		}
-		/* seems like this is the only client holding the clocks */
-		mutex_lock(&ipa3_ctx->ipa3_active_clients.mutex);
-		if (atomic_read(&ipa3_ctx->ipa3_active_clients.cnt) == 1 &&
-			ipa3_ctx->tag_process_before_gating) {
-			ipa3_ctx->tag_process_before_gating = false;
-			/*
-			* When TAG process ends, active clients will be
-			* decreased
-			*/
-			queue_work(ipa3_ctx->power_mgmt_wq, &ipa3_tag_work);
-			goto unlock_mutex;
-		}
-	} else {
-		/* inside the GVM */
-		mutex_lock(&ipa3_ctx->ipa3_active_clients.mutex);
-		if (atomic_read(&ipa3_ctx->ipa3_active_clients.cnt) == 1)
-			ipa3_ctx->tag_process_before_gating = false;
+	/* Send force close coalsecing frame command in LPM mode before taking
+	 * mutex lock and otherwise observing race condition.
+	 */
+	if (atomic_read(&ipa3_ctx->ipa3_active_clients.cnt) == 1 &&
+		!ipa3_ctx->tag_process_before_gating) {
+		ipa3_force_close_coal(true, true);
+		/* While sending force close command setting
+		 * tag process as true to make configure to
+		 * original state
+		 */
+		ipa3_ctx->tag_process_before_gating = false;
+	}
+	/* seems like this is the only client holding the clocks */
+	mutex_lock(&ipa3_ctx->ipa3_active_clients.mutex);
+	if (atomic_read(&ipa3_ctx->ipa3_active_clients.cnt) == 1 &&
+	    ipa3_ctx->tag_process_before_gating) {
+		ipa3_ctx->tag_process_before_gating = false;
+		/*
+		 * When TAG process ends, active clients will be
+		 * decreased
+		 */
+		queue_work(ipa3_ctx->power_mgmt_wq, &ipa3_tag_work);
+		goto unlock_mutex;
 	}
 
 	/* a different context might increase the clock reference meanwhile */
@@ -9581,10 +7312,6 @@ int ipa3_set_clock_plan_from_pm(int idx)
 		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_nominal;
 	else if (idx == 4)
 		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_turbo;
-	else if (idx == 5)
-		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_turbo_l1;
-	else if (idx == 6)
-		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_turbo_l3;
 	else {
 		IPAERR("bad voltage\n");
 		WARN_ON(1);
@@ -9677,12 +7404,6 @@ int ipa3_set_required_perf_profile(enum ipa_voltage_level floor_voltage,
 	case IPA_VOLTAGE_TURBO:
 		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_turbo;
 		break;
-	case IPA_VOLTAGE_TURBO_L1:
-		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_turbo_l1;
-		break;
-	case IPA_VOLTAGE_TURBO_L3:
-		clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_turbo_l3;
-		break;
 	default:
 		IPAERR("bad voltage\n");
 		WARN_ON(1);
@@ -9725,45 +7446,6 @@ static void ipa3_process_irq_schedule_rel(void)
 	queue_delayed_work(ipa3_ctx->transport_power_mgmt_wq,
 		&ipa3_transport_release_resource_work,
 		msecs_to_jiffies(IPA_TRANSPORT_PROD_TIMEOUT_MSEC));
-}
-
-/**
- * ipa3_error_fatal_handler() - Handles the error fatal interrupt
- * @interrupt:		Interrupt type
- * @private_data:	The client's private data
- * @interrupt_data:	Interrupt specific information data
- */
-void ipa3_error_fatal_handler(enum ipa_irq_type interrupt,
-				void *private_data,
-				void *interrupt_data)
-{
-	u32 ipa_ee = ipa3_ctx->ee;
-
-	IPAERR("IPA Error Fatal Interrupt occurred!\n");
-
-	ipa3_ctx->ipa_fatal_err_irq_regs.ipa_irq_stts_ee_error_fatal =
-		ipahal_read_reg_n(IPA_IRQ_STTS_EE_n, ipa_ee);
-	ipa3_ctx->ipa_fatal_err_irq_regs.ipa_fec_fatal_addr_ee =
-		ipahal_read_reg_n(IPA_FEC_FATAL_ADDR_EE_n, ipa_ee);
-	ipa3_ctx->ipa_fatal_err_irq_regs.ipa_fec_fatal_addr_msb_ee =
-		ipahal_read_reg_n(IPA_FEC_FATAL_ADDR_MSB_EE_n, ipa_ee);
-	ipa3_ctx->ipa_fatal_err_irq_regs.ipa_fec_fatal_attr_ee =
-		ipahal_read_reg_n(IPA_FEC_FATAL_ATTR_EE_n, ipa_ee);
-	ipa3_ctx->ipa_fatal_err_irq_regs.ipa_snoc_fec_ee =
-		ipahal_read_reg_n(IPA_SNOC_FEC_EE_n, ipa_ee);
-
-	IPAERR("IPA_IRQ_STTS_EE_ERROR_FATAL_n: 0x%x\n",
-		ipa3_ctx->ipa_fatal_err_irq_regs.ipa_irq_stts_ee_error_fatal);
-	IPAERR("IPA_FEC_FATAL_ADDR_EE_n: 0x%x\n",
-		ipa3_ctx->ipa_fatal_err_irq_regs.ipa_fec_fatal_addr_ee);
-	IPAERR("IPA_FEC_FATAL_ADDR_MSB_EE_n: 0x%x\n",
-		ipa3_ctx->ipa_fatal_err_irq_regs.ipa_fec_fatal_addr_msb_ee);
-	IPAERR("IPA_FEC_FATAL_ATTR_EE_n: 0x%x\n",
-		ipa3_ctx->ipa_fatal_err_irq_regs.ipa_fec_fatal_attr_ee);
-	IPAERR("IPA_SNOC_FEC_EE_n: 0x%x\n",
-		ipa3_ctx->ipa_fatal_err_irq_regs.ipa_snoc_fec_ee);
-
-	ipa_assert();
 }
 
 /**
@@ -9874,10 +7556,11 @@ int ipa3_init_interrupts(void)
 {
 	int result;
 
-	/*IPA IRQ pre_init config*/
-	result = ipa3_interrupts_pre_init(ipa3_ctx->ee);
+	/*register IPA IRQ handler*/
+	result = ipa3_interrupts_init(ipa3_res.ipa_irq, 0,
+			&ipa3_ctx->master_pdev->dev);
 	if (result) {
-		IPAERR("ipa interrupts pre initialization failed\n");
+		IPAERR("ipa interrupts initialization failed\n");
 		return -ENODEV;
 	}
 
@@ -9886,26 +7569,15 @@ int ipa3_init_interrupts(void)
 			ipa3_suspend_handler, false, NULL);
 	if (result) {
 		IPAERR("register handler for suspend interrupt failed\n");
-		return -ENODEV;
-	}
-
-	/*add handler for error fatal interrupt*/
-	result = ipa_add_interrupt_handler(IPA_ERROR_FATAL_IRQ,
-			ipa3_error_fatal_handler, false, NULL);
-	if (result) {
-		IPAERR("register handler for error fatal interrupt failed\n");
-		return -ENODEV;
-	}
-
-	/*register IPA IRQ handler*/
-	result = ipa3_interrupts_init(ipa3_res.ipa_irq,
-			&ipa3_ctx->master_pdev->dev);
-	if (result) {
-		IPAERR("ipa interrupts initialization failed\n");
-		return -ENODEV;
+		result = -ENODEV;
+		goto fail_add_interrupt_handler;
 	}
 
 	return 0;
+
+fail_add_interrupt_handler:
+	ipa3_interrupts_destroy(ipa3_res.ipa_irq, &ipa3_ctx->master_pdev->dev);
+	return result;
 }
 
 /**
@@ -9917,7 +7589,6 @@ static void ipa3_destroy_flt_tbl_idrs(void)
 {
 	int i;
 	struct ipa3_flt_tbl *flt_tbl;
-	struct idr *idr;
 
 	idr_destroy(&ipa3_ctx->flt_rule_ids[IPA_IP_v4]);
 	idr_destroy(&ipa3_ctx->flt_rule_ids[IPA_IP_v6]);
@@ -9927,23 +7598,9 @@ static void ipa3_destroy_flt_tbl_idrs(void)
 			continue;
 
 		flt_tbl = &ipa3_ctx->flt_tbl[i][IPA_IP_v4];
-		idr = flt_tbl->rule_ids;
-		idr_destroy(flt_tbl->rule_ids);
-		if(idr)
-		{
-			kfree(idr);
-		}
 		flt_tbl->rule_ids = NULL;
-
 		flt_tbl = &ipa3_ctx->flt_tbl[i][IPA_IP_v6];
-		idr = flt_tbl->rule_ids;
-		idr_destroy(flt_tbl->rule_ids);
-		if(idr)
-		{
-			kfree(idr);
-		}
 		flt_tbl->rule_ids = NULL;
-
 	}
 }
 
@@ -10061,6 +7718,12 @@ static void ipa3_register_panic_hdlr(void)
 		&ipa3_panic_blk);
 }
 
+static void ipa3_unregister_panic_hdlr(void)
+{
+	atomic_notifier_chain_unregister(&panic_notifier_list,
+		&ipa3_panic_blk);
+}
+
 static void ipa3_uc_is_loaded(void)
 {
 	IPADBG("\n");
@@ -10110,12 +7773,6 @@ static enum gsi_ver ipa3_get_gsi_ver(enum ipa_hw_type ipa_hw_type)
 		break;
 	case IPA_HW_v5_5:
 		gsi_ver = GSI_VER_5_5;
-		break;
-	case IPA_HW_v6_0:
-		gsi_ver = GSI_VER_6_0;
-		break;
-	case IPA_HW_v7_0:
-		gsi_ver = GSI_VER_7_0;
 		break;
 	default:
 		IPAERR("No GSI version for ipa type %d\n", ipa_hw_type);
@@ -10253,11 +7910,7 @@ static void ipa_gsi_map_unmap_gsi_msi_addr(bool map)
 	int res;
 	int prot = IOMMU_READ | IOMMU_WRITE | IOMMU_MMIO;
 
-	if (ipa3_ctx->ipa_v2x_vm) {
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_V2X);
-	} else {
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
-	}
+	cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
 	rounddown_addr = rounddown(ipa3_ctx->gsi_msi_addr, PAGE_SIZE);
 	if (map) {
 		res = ipa3_iommu_map(cb->iommu_domain,
@@ -10273,397 +7926,6 @@ static void ipa_gsi_map_unmap_gsi_msi_addr(bool map)
 	}
 }
 
-#ifdef CONFIG_GH_MSGQ
-int ipa3_msgq_send(enum ipa_msg_type_e msg_type, int data)
-{
-	struct ipa_msgq_desc *msgq_desc = &ipa3_ctx->msgq_desc;
-	struct ipa_msg msg;
-	int ret = -EINVAL;
-	int i;
-
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_hdr.msg_size = sizeof(msg);
-	msg.msg_hdr.msg_type = msg_type;
-	msg.data = data;
-
-	if (!msgq_desc->msgq_hdl)
-		IPAERR("msgq_hdl is invalid %d for msg_type %d assert!\n", msgq_desc->msgq_hdl, msg_type);
-	else {
-		for (i = 0; i < IPA_MSGQ_MAX_RETRY && ret; i++) {
-			usleep_range(IPA_MSGQ_MIN_SLEEP,
-					IPA_MSGQ_MAX_SLEEP);
-			ret = gh_msgq_send(msgq_desc->msgq_hdl, &msg, sizeof(msg), 0);
-			if(ret < 0)
-				IPAERR("send msgq failed %d time ret %d for msg_type %d\n", i, ret, msg_type);
-		}
-	}
-
-	if (ret && ipa3_ctx->ipa_v2x_vm) {
-		IPAERR("send msgq failed ret %d for msg_type %d on v2x-vm\n", ret, msg_type);
-		ipa_assert();
-	} else
-		IPADBG("send msgq success msg_type %d\n", msg_type);
-	return ret;
-}
-
-static int ipa3_msgq_proc(struct ipa_msg_hdr *msg)
-{
-	struct ipa_msgq_desc *msgq_desc = &ipa3_ctx->msgq_desc;
-	int ret;
-
-	IPADBG("msg_type %d msg_size %d", msg->msg_type, msg->msg_size);
-
-	if (ipa3_ctx->ipa_v2x_vm) {
-		/* Messages V2X VM receives */
-		switch (msg->msg_type) {
-			case IPA_MSG_TYPE_CLK_VOTE_RESP:
-				IPADBG("Received IPA_MSG_TYPE_CLK_VOTE_RESP, ret %d\n",
-					((struct ipa_msg *)msg)->data);
-				complete(&msgq_desc->req_complete);
-				break;
-
-			case IPA_MSG_TYPE_CLK_DEVOTE_RESP:
-				IPADBG("Received IPA_MSG_TYPE_CLK_DEVOTE_RESP, ret %d\n",
-					((struct ipa_msg *)msg)->data);
-				complete(&msgq_desc->req_complete);
-				break;
-
-			case IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_REQ:
-				IPADBG("Received IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_REQ on GVM\n");
-				/* Before shutdown sequence triggers vote request which is a blocking operation waiting
-				   on a response message from PVM. We need to queue it so we can exit this function and
-				   start a new receive loop */
-				queue_work(msgq_desc->msgq_wq, &ipa3_msgq_ssr_before_shutdown_work);
-				break;
-
-			case IPA_MSG_TYPE_SSR_AFTER_POWERUP_REQ:
-				IPADBG("Received IPA_MSG_TYPE_SSR_AFTER_POWERUP_REQ on GVM\n");
-				queue_work(msgq_desc->msgq_wq, &ipa3_msgq_ssr_after_powerup_work);
-				break;
-
-			default:
-				IPADBG("Invalid or unsupported msg type %d\n", msg->msg_type);
-				break;
-		}
-
-	} else {
-		/* Messages PVM receives */
-		switch (msg->msg_type) {
-			case IPA_MSG_TYPE_V2X_VM_INIT_DONE_IND:
-				IPADBG("Received IPA_MSG_TYPE_V2X_VM_INIT_DONE_IND");
-				atomic_set(&ipa3_ctx->v2x_vm_ready, 1);
-				break;
-
-			case IPA_MSG_TYPE_CLK_VOTE_REQ:
-				IPADBG("Received IPA_MSG_TYPE_CLK_VOTE_REQ");
-				ret = ipa_pm_activate_sync(ipa3_ctx->pvm_v2x_pm_hdl);
-				ipa3_msgq_send(IPA_MSG_TYPE_CLK_VOTE_RESP, ret);
-				break;
-
-			case IPA_MSG_TYPE_CLK_DEVOTE_REQ:
-				IPADBG("Received IPA_MSG_TYPE_CLK_DEVOTE_REQ");
-				ret = ipa_pm_deactivate_sync(ipa3_ctx->pvm_v2x_pm_hdl);
-				ipa3_msgq_send(IPA_MSG_TYPE_CLK_DEVOTE_RESP, ret);
-				break;
-
-			case IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_RESP:
-				IPADBG("Received IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_RESP\n");
-				break;
-
-			case IPA_MSG_TYPE_SSR_AFTER_POWERUP_RESP:
-				IPADBG("Received IPA_MSG_TYPE_SSR_AFTER_POWERUP_RESP\n");
-				break;
-
-			default:
-				IPADBG("Invalid or unsupported msg type %d\n", msg->msg_type);
-				break;
-		}
-	}
-
-	return 0;
-}
-
-static int ipa3_msgq_recv_thread(void *data)
-{
-	struct ipa_msgq_desc *msgq_desc = data;
-	void *buf;
-	size_t size;
-	int ret;
-
-	IPADBG("recv thread started msgq_desc %d\n", msgq_desc);
-	buf = kzalloc(GH_MSGQ_MAX_MSG_SIZE_BYTES, GFP_KERNEL);
-
-	if (!buf ) {
-		IPAERR("mem allocation failed!\n");
-		return -ENOMEM;
-	}
-
-	while (!kthread_should_stop()) {
-		ret = gh_msgq_recv(msgq_desc->msgq_hdl, buf, GH_MSGQ_MAX_MSG_SIZE_BYTES,
-			&size, 0);
-		IPADBG("gh_msgq_recv() size %d buf %d\n", size, buf);
-
-		if (ret < 0) {
-			IPAERR("failed to receive message, ret %d\n", ret);
-		} else {
-			ipa3_msgq_proc((struct ipa_msg_hdr*)buf);
-		}
-	}
-
-	kfree(buf);
-	return 0;
-}
-
-static int ipa3_msgq_init(void)
-{
-	int ret;
-	struct ipa_msgq_desc *msgq_desc = &ipa3_ctx->msgq_desc;
-
-	/* Only applicable in PVM + GVM mode. */
-	if (msgq_desc->gunyah_label == 0)
-		return 0;
-
-	msgq_desc->msgq_hdl = gh_msgq_register(msgq_desc->gunyah_label);
-
-	if (IS_ERR_OR_NULL(msgq_desc->msgq_hdl)) {
-		ret = PTR_ERR(msgq_desc->msgq_hdl);
-		IPAERR("failed to get gunyah msgq hdl %d assert ! \n", ret);
-		ipa_assert();
-		return ret;
-	}
-
-	IPADBG("gunyah msgq hdl %d\n", msgq_desc->msgq_hdl);
-
-	msgq_desc->recv_thread = kthread_run(ipa3_msgq_recv_thread, msgq_desc, "ipa_msgq_rcvr");
-
-	if (IS_ERR(msgq_desc->recv_thread)) {
-		ret = PTR_ERR(msgq_desc->recv_thread);
-		IPAERR("Failed to create msgq receiver thread, ret: %d\n", ret);
-		goto err_thr_create;
-	}
-
-	msgq_desc->msgq_wq = create_singlethread_workqueue("msgq_wq");
-
-	if (!msgq_desc->msgq_wq) {
-		IPAERR("failed to create msgq wq\n");
-		ret = -ENOMEM;
-		goto err_wq_create;
-	}
-
-	return 0;
-
-err_wq_create:
-	kthread_stop(msgq_desc->recv_thread);
-err_thr_create:
-	gh_msgq_unregister(msgq_desc->msgq_hdl);
-	return ret;
-}
-
-static void ipa3_msgq_deinit(void)
-{
-	struct ipa_msgq_desc *msgq_desc = &ipa3_ctx->msgq_desc;
-
-	/* Only applicable in PVM + GVM mode. */
-	if (msgq_desc->gunyah_label == 0)
-		return;
-
-	destroy_workqueue(msgq_desc->msgq_wq);
-	kthread_stop(msgq_desc->recv_thread);
-	gh_msgq_unregister(msgq_desc->msgq_hdl);
-	/* memset msgq_desc */
-	memset(msgq_desc, 0, sizeof(struct ipa_msgq_desc));
-}
-
-static void ipa3_msgq_ssr_before_shutdown_delay(struct work_struct *work)
-{
-	ipa3_mdm_ssr_before_shutdown_v2x_proc();
-	ipa3_msgq_send(IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_RESP, 0);
-}
-
-static void ipa3_msgq_ssr_after_powerup_delay(struct work_struct *work)
-{
-	ipa3_mdm_ssr_after_powerup_v2x_proc();
-	ipa3_msgq_send(IPA_MSG_TYPE_SSR_AFTER_POWERUP_RESP, 0);
-}
-
-#endif /* CONFIG_GH_MSGQ */
-
-#ifdef CONFIG_ARCH_SA525_HOSTVM
-static int ipa3_pvm_register_v2x_pm(void)
-{
-	int result;
-	struct ipa_pm_register_params pm_reg;
-
-	memset(&pm_reg, 0, sizeof(pm_reg));
-	pm_reg.name = "V2X VM";
-	pm_reg.group = IPA_PM_GROUP_DEFAULT;
-	pm_reg.skip_clk_vote = false;
-	result = ipa_pm_register(&pm_reg, &ipa3_ctx->pvm_v2x_pm_hdl);
-
-	if (result) {
-		IPAERR("failed to create IPA PM client %d\n", result);
-		return result;
-	}
-
-	return 0;
-}
-
-static void ipa3_pvm_deregister_v2x_pm(void)
-{
-	ipa_pm_deactivate_sync(ipa3_ctx->pvm_v2x_pm_hdl);
-	ipa_pm_deregister(ipa3_ctx->pvm_v2x_pm_hdl);
-}
-#endif /* CONFIG_ARCH_SA525_HOSTVM */
-/**
- * ipa3_v2x_vm_post_init() - Initialize the IPA Driver (Part II).
- * This part contains all initialization which requires interaction with
- * IPA HW (via GSI).
- *
- * @resource_p:	contain platform specific values from DST file
- * @pdev:	The platform device structure representing the IPA driver
- *
- * Function initialization process:
- * - Initialize endpoints bitmaps
- * - Initialize interrupts
- * - Register GSI
- * - Trigger IPA ready callbacks (to all subscribers)
- * - Trigger IPA completion object (to all who wait on it)
- */
-static int ipa3_v2x_vm_post_init(const struct ipa3_plat_drv_res *resource_p,
-			  struct device *ipa_dev)
-{
-	int result;
-	struct gsi_per_props gsi_props;
-
-	if (ipa3_ctx == NULL) {
-		IPAERR("IPA driver haven't initialized\n");
-		return -ENXIO;
-	}
-
-	/* Prevent consequent calls from trying to load the FW again. */
-	if (ipa3_ctx->ipa_initialization_complete)
-		return 0;
-
-	/*
-	 * IPA version 3.0 IPAHAL initialized at pre_init as there is no SMMU.
-	 * In normal mode need to wait until SMMU is attached and
-	 * thus initialization done here
-	 */
-	if (ipa3_ctx->ipa_hw_type != IPA_HW_v3_0) {
-		if (ipahal_init(ipa3_ctx->ipa_hw_type, ipa3_ctx->mmio,
-				ipa3_ctx->ipa_cfg_offset, ipa3_ctx->pdev)) {
-			IPAERR("fail to init ipahal\n");
-			result = -EFAULT;
-			goto fail_ipahal;
-		}
-	}
-
-	ipa3_ctx->ipa_num_pipes = ipa3_get_num_pipes();
-	IPADBG("IPA Pipes num %u\n", ipa3_ctx->ipa_num_pipes);
-	if (ipa3_ctx->ipa_num_pipes > IPA_MAX_NUM_PIPES) {
-		IPAERR("IPA has more pipes then supported has %d, max %d\n",
-			ipa3_ctx->ipa_num_pipes, IPA_MAX_NUM_PIPES);
-		result = -ENODEV;
-		goto fail_init_hw;
-	}
-
-	if (ipa3_ctx->smem_reqd_sz > ipa3_ctx->smem_sz) {
-		IPAERR("SW expect more core memory, needed %u, avail %u\n",
-			ipa3_ctx->smem_reqd_sz, ipa3_ctx->smem_sz);
-		result = -ENOMEM;
-		goto fail_init_hw;
-	}
-
-	result = ipa3_allocate_dma_task_for_gsi();
-	if (result) {
-		IPAERR("failed to allocate dma task\n");
-		goto fail_dma_task;
-	}
-
-	result = ipa3_alloc_pkt_init();
-	if (result) {
-		IPAERR("Failed to alloc pkt_init payload\n");
-		result = -ENODEV;
-		goto fail_alloc_pkt_init;
-	}
-
-	if (!ipa3_ctx->apply_rg10_wa) {
-		result = ipa3_init_interrupts();
-		if (result) {
-			IPAERR("ipa initialization of interrupts failed\n");
-			result = -ENODEV;
-			goto fail_init_interrupts;
-		}
-	} else {
-		IPAERR("Initialization of ipa interrupts skipped\n");
-	}
-
-	memset(&gsi_props, 0, sizeof(gsi_props));
-	gsi_props.ver = ipa3_ctx->gsi_ver;
-	gsi_props.ee = resource_p->ee;
-	gsi_props.intr = GSI_INTR_IRQ;
-	gsi_props.phys_addr = resource_p->transport_mem_base;
-	gsi_props.size = resource_p->transport_mem_size;
-	if (ipa3_ctx->ipa3_hw_mode == IPA_HW_MODE_EMULATION) {
-		gsi_props.irq = resource_p->emulator_irq;
-		gsi_props.emulator_intcntrlr_client_isr = ipa3_get_isr();
-		gsi_props.emulator_intcntrlr_addr =
-		    resource_p->emulator_intcntrlr_mem_base;
-		gsi_props.emulator_intcntrlr_size =
-		    resource_p->emulator_intcntrlr_mem_size;
-	} else {
-		gsi_props.irq = resource_p->transport_irq;
-	}
-	gsi_props.notify_cb = ipa_gsi_notify_cb;
-	gsi_props.req_clk_cb = NULL;
-	gsi_props.rel_clk_cb = NULL;
-	gsi_props.clk_status_cb = ipa3_active_clks_status;
-	gsi_props.enable_clk_bug_on = ipa3_handle_gsi_differ_irq;
-	gsi_props.vote_clk_cb = ipa3_inc_client_enable_clks_no_log;
-	gsi_props.unvote_clk_cb = ipa3_dec_client_disable_clks_no_log;
-
-	if (ipa3_ctx->ipa_config_is_mhi) {
-		gsi_props.mhi_er_id_limits_valid = true;
-		gsi_props.mhi_er_id_limits[0] = resource_p->mhi_evid_limits[0];
-		gsi_props.mhi_er_id_limits[1] = resource_p->mhi_evid_limits[1];
-	}
-	gsi_props.skip_ieob_mask_wa = resource_p->skip_ieob_mask_wa;
-	gsi_props.tx_poll = resource_p->tx_poll;
-
-	result = gsi_register_device(&gsi_props,
-		&ipa3_ctx->gsi_dev_hdl);
-	if (result != GSI_STATUS_SUCCESS) {
-		IPAERR(":gsi register error - %d\n", result);
-		result = -ENODEV;
-		goto fail_register_device;
-	}
-
-	IPADBG("IPA gsi is registered\n");
-
-	mutex_lock(&ipa3_ctx->lock);
-	ipa3_ctx->ipa_initialization_complete = true;
-	mutex_unlock(&ipa3_ctx->lock);
-	complete_all(&ipa3_ctx->init_completion_obj);
-
-	IPAERR("IPA driver initialization was successful.\n");
-
-	return 0;
-
-fail_register_device:
-fail_init_interrupts:
-	ipa3_remove_interrupt_handler(IPA_ERROR_FATAL_IRQ);
-	ipa3_remove_interrupt_handler(IPA_TX_SUSPEND_IRQ);
-	ipa3_interrupts_destroy(ipa3_res.ipa_irq, &ipa3_ctx->master_pdev->dev);
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_0)
-		ipa3_free_pkt_init_ex();
-fail_alloc_pkt_init:
-	ipa3_free_dma_task_for_gsi();
-fail_dma_task:
-fail_init_hw:
-	ipahal_destroy();
-fail_ipahal:
-	return result;
-}
 
 /**
  * ipa3_post_init() - Initialize the IPA Driver (Part II).
@@ -10746,22 +8008,12 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 
 	ipa3_ctx->ipa_num_pipes = ipa3_get_num_pipes();
 	IPADBG("IPA Pipes num %u\n", ipa3_ctx->ipa_num_pipes);
-	if (ipa3_ctx->ipa_num_pipes > IPA_MAX_NUM_PIPES) {
+	if (ipa3_ctx->ipa_num_pipes > IPA5_MAX_NUM_PIPES) {
 		IPAERR("IPA has more pipes then supported has %d, max %d\n",
-			ipa3_ctx->ipa_num_pipes, IPA_MAX_NUM_PIPES);
+			ipa3_ctx->ipa_num_pipes, IPA5_MAX_NUM_PIPES);
 		result = -ENODEV;
 		goto fail_init_hw;
 	}
-
-	/*
-	 * IPA_TIERING_CFG_WR_ONCE_INDICATION set to 1 give us the indication
-	 * that IPA_TIERING_CFG has been configured by the TZ.
-	 */
-	if (1 == ipahal_read_reg(IPA_TIERING_CFG_WR_ONCE_INDICATION))
-		ipa3_ctx->ipa_tiering_value = ipahal_read_reg(IPA_TIERING_CFG);
-	else
-		ipa3_ctx->ipa_tiering_value = 0;
-	IPADBG("IPA Tiering value: 0x%x\n", ipa3_ctx->ipa_tiering_value);
 
 	ipa3_ctx->ctrl->ipa_sram_read_settings();
 	IPADBG("SRAM, size: 0x%x, restricted bytes: 0x%x\n",
@@ -10782,7 +8034,7 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 		ipa3_ctx->flt_tbl_nhash_lcl[IPA_IP_v6]);
 
 	if (ipa3_ctx->smem_reqd_sz > ipa3_ctx->smem_sz) {
-		IPAERR("SW expect more core memory, needed %u, avail %u\n",
+		IPAERR("SW expect more core memory, needed %d, avail %d\n",
 			ipa3_ctx->smem_reqd_sz, ipa3_ctx->smem_sz);
 		result = -ENOMEM;
 		goto fail_init_hw;
@@ -10836,10 +8088,7 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 		ipa3_ctx->ep_flt_bitmap, ipa3_ctx->ep_flt_num);
 
 	/* Assign resource limitation to each group */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-		ipa3_set_resorce_groups_min_max_limits_v7_0();
-	else
-		ipa3_set_resorce_groups_min_max_limits();
+	ipa3_set_resorce_groups_min_max_limits();
 
 	/* Initialize general resource group parameters */
 	ipa3_set_resorce_groups_config();
@@ -10852,15 +8101,8 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 	INIT_LIST_HEAD(&ipa3_ctx->flt_tbl_nhash_lcl_list[IPA_IP_v4]);
 	INIT_LIST_HEAD(&ipa3_ctx->flt_tbl_nhash_lcl_list[IPA_IP_v6]);
 
-	/* Per-EP SW-routing rule tracking lists. */
-	for (i = 0; i < IPA_MAX_NUM_PIPES; i++) {
-		INIT_LIST_HEAD(&ipa3_ctx->ep[i].sw_routing_flt4_hdl_list);
-		INIT_LIST_HEAD(&ipa3_ctx->ep[i].sw_routing_flt6_hdl_list);
-	}
-
-	for (i = 0; i < IPA_MAX_FLT_TBLS; i++) {
-		if ((i < ipa3_ctx->ipa_num_pipes && !ipa_is_ep_support_flt(i)) ||
-		    (i >= ipa3_ctx->ipa_num_pipes && !IPA_IS_Q6_NXT_FLT(i) && !IPA_IS_NXT_FLT(i)))
+	for (i = 0; i < ipa3_ctx->ipa_num_pipes; i++) {
+		if (!ipa_is_ep_support_flt(i))
 			continue;
 
 		for (ip = IPA_IP_v4; ip < IPA_IP_MAX; ip++) {
@@ -10871,14 +8113,13 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 			/*	For ETH client place Non-Hash FLT table in SRAM if allowed, for
 				all other EPs always place the table in DDR */
 			if (ipa3_ctx->flt_tbl_nhash_lcl[ip] &&
-			    (IPA_CLIENT_IS_ETH_PROD(i) || IPA_IS_NXT_FLT(i) ||
-				 IPA_CLIENT_IS_WLAN_PROD(i) ||
+			    (IPA_CLIENT_IS_ETH_PROD(i) ||
 			     ((ipa3_ctx->ipa3_hw_mode == IPA_HW_MODE_TEST) &&
 			      (i == ipa_get_ep_mapping(IPA_CLIENT_TEST_PROD))))) {
 				flt_tbl->in_sys[IPA_RULE_NON_HASHABLE] = false;
 				lcl_tbl = kcalloc(1, sizeof(struct ipa3_flt_tbl_nhash_lcl),
 						  GFP_KERNEL);
-				WARN_ON((lcl_tbl == NULL));
+				WARN_ON(lcl_tbl);
 				if (likely(lcl_tbl)) {
 					lcl_tbl->tbl = flt_tbl;
 					/* Add to the head of the list, to be pulled first */
@@ -10891,17 +8132,8 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 			/* Init force sys to false */
 			flt_tbl->force_sys[IPA_RULE_HASHABLE] = false;
 			flt_tbl->force_sys[IPA_RULE_NON_HASHABLE] = false;
-			idr = kzalloc(sizeof(struct idr), GFP_KERNEL);
-			if(idr)
-			{
-				idr_init(idr);
-				flt_tbl->rule_ids = idr;
-			}
-			else
-			{
-				IPAERR("failed to allocate the seperate rule id counter for each pipe\n");
-				return -ENODEV;
-			}
+
+			flt_tbl->rule_ids = &ipa3_ctx->flt_rule_ids[ip];
 		}
 	}
 
@@ -10973,7 +8205,7 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 	/* GSI 2.2 requires to allocate all EE GSI channel
 	 * during device bootup.
 	 */
-	if (gsi_props.ver == GSI_VER_2_2) {
+	if (gsi_props.ver == GSI_VER_2_2 && !ipa3_ctx->gsi_status) {
 		result = ipa3_alloc_gsi_channel();
 		if (result) {
 			IPAERR("Failed to alloc the GSI channels\n");
@@ -10982,6 +8214,7 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 		}
 	}
 
+	ipa3_enable_napi_lan_rx();
 	/* setup the AP-IPA pipes */
 	if (ipa3_setup_apps_pipes()) {
 		IPAERR(":failed to setup IPA-Apps pipes\n");
@@ -10989,19 +8222,6 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 		goto fail_setup_apps_pipes;
 	}
 	IPADBG("IPA GPI pipes were connected\n");
-
-	/*
-	 * Add the common empty (hdr_len=0) HPC header used by all ULSO
-	 * consumer pipes. Done here (after the header tables are set up by
-	 * ipa3_setup_apps_pipes) so every ULSO CONS can point its pkt_init_ex
-	 * at it from ipa3_cfg_ep. Non-fatal: on failure ULSO CONS fall back to
-	 * their configured hdr_len (which may double-insert an L2 header).
-	 */
-	if (ipa3_ctx->ulso_supported &&
-		ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-		if (ipa3_setup_ulso_empty_hdr())
-			IPAERR("failed to setup ULSO empty HPC hdr\n");
-	}
 
 	if (ipa3_ctx->use_ipa_teth_bridge) {
 		/* Initialize the tethering bridge driver */
@@ -11016,9 +8236,9 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 
 	result = ipa3_uc_interface_init();
 	if (result)
-		IPAERR("IPA Uc interface init failed (%d)\n", -result);
+		IPAERR(":ipa Uc interface init failed (%d)\n", -result);
 	else
-		IPADBG("IPA Uc interface init ok\n");
+		IPADBG(":ipa Uc interface init ok\n");
 	uc_hdlrs.ipa_uc_loaded_hdlr = ipa3_uc_is_loaded;
 	uc_hdlrs.ipa_uc_holb_enabled_hdlr = ipa3_uc_holb_client_handler;
 	ipa3_uc_register_handlers(IPA_HW_FEATURE_COMMON, &uc_hdlrs);
@@ -11055,24 +8275,6 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 	else
 		IPADBG(":TSP init ok\n");
 #endif
-#if defined(CONFIG_IPA_IPSEC)
-	if (!ipa3_ctx->ipa_config_is_mhi) {
-		result = ipa_ipsec_init();
-		if (result)
-			IPAERR(":IPSEC init failed (%d)\n", -result);
-		else
-			IPADBG(":IPSEC init ok\n");
-		ipa3_ctx->ipsec_debug = 0;
-		/* Incase post init happens after ipsec config updated */
-		if (ipa3_ctx->ipa_config_is_ipsec) {
-			result = ipa_ipsec_enable();
-			if (result)
-				IPAERR(":IPSEC enable failed (%d)\n", -result);
-			else
-				IPADBG(":IPSEC enable ok\n");
-		}
-	}
-#endif
 
 	result = ipa_hw_stats_init();
 	if (result)
@@ -11094,46 +8296,27 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 	else
 		IPADBG(":stats init ok\n");
 
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 && !ipa3_ctx->ipa_disable_per_flow_stats) {
-		result = ipa_init_nat_ct_stats();
-		if (result)
-			IPAERR("fail to init NAT and CT stats %d\n", result);
-		else
-			IPADBG(":NAT and CT stats init ok\n");
-	}
-
 	/* 1st ipa3_panic_notifier*/
 	ipa3_register_panic_hdlr();
 
-#ifndef CONFIG_DEBUG_FS
-	ipa_sysfs_init();
-#else
 	ipa3_debugfs_init();
-#endif
+
 	result = ipa_mpm_init();
 	if (result)
 		IPAERR("fail to init mpm %d\n", result);
 	else
 		IPADBG(":mpm init init ok\n");
 
-	ipa3_usb_init();
-#ifdef CONFIG_IPA_QDSS
-	ipa3_qdss_init();
-#endif
-	if(ipa3_ctx->ipa_config_is_mhi)
-		ipa_dma_mhi_provide_ops();
 	mutex_lock(&ipa3_ctx->lock);
 	ipa3_ctx->ipa_initialization_complete = true;
 	mutex_unlock(&ipa3_ctx->lock);
-	ipa3_enable_napi_lan_rx();
 	/* init uc-activation tbl*/
 	ipa3_setup_uc_act_tbl();
 	ipa_trigger_ipa_ready_cbs();
+
 	complete_all(&ipa3_ctx->init_completion_obj);
 
 	ipa_ut_module_init();
-	ipa_rc_init();
-
 
 	/* Query MSI address. */
 	gsi_query_device_msi_addr(&ipa3_ctx->gsi_msi_addr);
@@ -11144,25 +8327,13 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 	if(!ipa_tlpd_stats_init())
 		IPADBG("Fail to init tlpd ipa lnx module");
 
-#ifdef CONFIG_ECM_CONVERGENCE
-	result = ipa_be_init_if();
-	if (result)
-		IPAERR("fail to init Backend module %d\n", result);
-	else
-		IPAERR(":Backend module init ok\n");
-#endif
+	ipa_ssr_driver_dump_init();
+	ipa_ssr_driver_dump_register_region("ipa_ctx", ipa3_ctx,
+	 sizeof(struct ipa3_context));
+	ipa_ssr_driver_dump_register_region("ipc_logs", ipa3_ctx->logbuf,
+	((struct ipc_log_context *)(ipa3_ctx->logbuf))->write_avail);
+	ipa_ssr_driver_dump_register_region("gsi_ctx", gsi_ctx, sizeof(struct gsi_ctx));
 
-#ifdef CONFIG_ARCH_SA525_HOSTVM
-	/*
-	 * Only required in PVM + GVM mode.
-	 * Register v2x pm client to vote on behalf of GVM.
-	 */
-	result = ipa3_pvm_register_v2x_pm();
-	if (result) {
-		IPAERR("Fail to register V2X VM pm client\n");
-		goto fail_v2x_pm;
-	}
-#endif
 
 	pr_info("IPA driver initialization was successful.\n");
 #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
@@ -11177,9 +8348,6 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
 #endif
 	return 0;
 
-#ifdef CONFIG_ARCH_SA525_HOSTVM
-fail_v2x_pm:
-#endif
 fail_teth_bridge_driver_init:
 	ipa3_teardown_apps_pipes();
 fail_alloc_gsi_channel:
@@ -11188,7 +8356,6 @@ fail_setup_apps_pipes:
 fail_register_device:
 	ipa3_destroy_flt_tbl_idrs();
 fail_init_interrupts:
-	ipa3_remove_interrupt_handler(IPA_ERROR_FATAL_IRQ);
 	ipa3_remove_interrupt_handler(IPA_TX_SUSPEND_IRQ);
 	ipa3_interrupts_destroy(ipa3_res.ipa_irq, &ipa3_ctx->master_pdev->dev);
 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_0)
@@ -11335,10 +8502,9 @@ static int ipa_firmware_load(const char *sub_sys)
 	ret = qcom_mdt_load(dev, fw, fw_name, pas_id, virt, phys, size, NULL);
 	if (ret)
 		dev_err(dev, "error %d loading \"%s\"\n", ret, fw_name);
-#if IS_ENABLED(CONFIG_QCOM_SCM1)
 	else if ((ret = qcom_scm_pas_auth_and_reset(pas_id)))
 		dev_err(dev, "error %d authenticating \"%s\"\n", ret, fw_name);
-#endif
+
 	memunmap(virt);
 
 out_release_firmware:
@@ -11367,7 +8533,7 @@ static int ipa3_mdt_load_ipa_fws(const char *sub_sys)
 
 static int ipa3_pil_load_ipa_fws(const char *sub_sys)
 {
-#ifndef CONFIG_ARCH_QTI_VM
+
 	IPADBG("PIL FW loading process initiated sub_sys=%s\n",
 		sub_sys);
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
@@ -11378,7 +8544,6 @@ static int ipa3_pil_load_ipa_fws(const char *sub_sys)
 	}
 #endif
 	IPADBG("PIL FW loading process is complete sub_sys=%s\n", sub_sys);
-#endif
 	return 0;
 }
 #endif /* IS_ENABLED(CONFIG_QCOM_MDT_LOADER) */
@@ -11386,7 +8551,6 @@ static int ipa3_pil_load_ipa_fws(const char *sub_sys)
 #if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
 static int ipa3_pil_unload_ipa_fws(void)
 {
-
 #if !IS_ENABLED(CONFIG_QCOM_MDT_LOADER)
 	IPADBG("PIL FW unloading process initiated sub_sys\n");
 
@@ -11396,38 +8560,6 @@ static int ipa3_pil_unload_ipa_fws(void)
 	IPADBG("PIL FW unloading process is complete sub_sys\n");
 #endif
 	return 0;
-}
-#endif
-
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
-static void ipa3_xbl_ipa_init(struct work_struct *work)
-{
-	int result;
-
-	IPAERR("Using XBL boot load for IPA FW\n");
-
-	result = ipa3_attach_to_smmu();
-	if (result) {
-		IPAERR("IPA attach to smmu failed %d\n",
-				result);
-		return;
-	}
-#ifdef CONFIG_ECM_CONVERGENCE
-	mutex_lock(&ipa3_ctx->fw_load_data.lock);
-	if(!ipa3_ctx->fw_load_data.is_ipa_ini_init_done)
-	{
-		IPAERR("INI File not loaded avoid post init\n");
-		mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-		return;
-	}
-	mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-#endif
-	result = ipa3_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
-	if (result) {
-		IPAERR("IPA post init failed %d\n", result);
-		return;
-
-	}
 }
 #endif
 
@@ -11449,54 +8581,53 @@ static void ipa3_load_ipa_fw(struct work_struct *work)
 		return;
 	}
 
-	if (ipa3_ctx->ipa3_hw_mode != IPA_HW_MODE_EMULATION &&
-	    ((ipa3_ctx->platform_type != IPA_PLAT_TYPE_MDM) ||
-	    (ipa3_ctx->ipa_hw_type >= IPA_HW_v3_5))) {
-		/* some targets sharing same lunch option but
-		 * using different signing images, adding support to
-		 * load specific FW image to based on dt entry.
-		 */
+	ipa3_ctx->gsi_status = gsi_status_enabled();
+
+	if (!ipa3_ctx->gsi_status) {
+		if (ipa3_ctx->ipa3_hw_mode != IPA_HW_MODE_EMULATION &&
+			((ipa3_ctx->platform_type != IPA_PLAT_TYPE_MDM) ||
+			(ipa3_ctx->ipa_hw_type >= IPA_HW_v3_5))) {
+			/* some targets sharing same lunch option but
+			 * using different signing images, adding support to
+			 * load specific FW image to based on dt entry.
+			 */
 #if IS_ENABLED(CONFIG_QCOM_MDT_LOADER)
-		if (ipa3_ctx->gsi_fw_file_name)
-			result = ipa3_mdt_load_ipa_fws(
-						ipa3_ctx->gsi_fw_file_name);
-		else
-			result = ipa3_mdt_load_ipa_fws(IPA_SUBSYSTEM_NAME);
+			if (ipa3_ctx->gsi_fw_file_name)
+				result = ipa3_mdt_load_ipa_fws(
+							ipa3_ctx->gsi_fw_file_name);
+			else
+				result = ipa3_mdt_load_ipa_fws(IPA_SUBSYSTEM_NAME);
 #else /* IS_ENABLED(CONFIG_QCOM_MDT_LOADER) */
-		if (ipa3_ctx->gsi_fw_file_name)
-			result = ipa3_pil_load_ipa_fws(
-						ipa3_ctx->gsi_fw_file_name);
-		else
-			result = ipa3_pil_load_ipa_fws(IPA_SUBSYSTEM_NAME);
+			if (ipa3_ctx->gsi_fw_file_name)
+				result = ipa3_pil_load_ipa_fws(
+							ipa3_ctx->gsi_fw_file_name);
+			else
+				result = ipa3_pil_load_ipa_fws(IPA_SUBSYSTEM_NAME);
 #endif /* IS_ENABLED(CONFIG_QCOM_MDT_LOADER) */
-	} else {
-		result = ipa3_manual_load_ipa_fws();
-	}
+		} else {
+			result = ipa3_manual_load_ipa_fws();
+		}
 
-
-	if (result) {
-
-		ipa3_ctx->ipa_pil_load++;
-		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-		IPADBG("IPA firmware loading deffered to a work queue\n");
-		queue_delayed_work(ipa3_ctx->transport_power_mgmt_wq,
-			&ipa3_fw_load_failure_handle,
-			msecs_to_jiffies(DELAY_BEFORE_FW_LOAD));
-		return;
-	}
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-	mutex_lock(&ipa3_ctx->fw_load_data.lock);
-	ipa3_ctx->fw_load_data.state = IPA_FW_LOAD_STATE_LOADED;
-	pr_info("IPA FW loaded successfully\n");
-#ifdef CONFIG_ECM_CONVERGENCE
-	if(!ipa3_ctx->fw_load_data.is_ipa_ini_init_done)
-	{
-		IPAERR("INI File not loaded avoid post init\n");
+		if (result) {
+			ipa3_ctx->ipa_pil_load++;
+			IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
+			IPADBG("IPA firmware loading deferred to a work queue\n");
+			queue_delayed_work(ipa3_ctx->transport_power_mgmt_wq,
+				&ipa3_fw_load_failure_handle,
+				msecs_to_jiffies(DELAY_BEFORE_FW_LOAD));
+			return;
+		}
+		mutex_lock(&ipa3_ctx->fw_load_data.lock);
+		ipa3_ctx->fw_load_data.state = IPA_FW_LOAD_STATE_LOADED;
 		mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-		return;
+		pr_info("IPA FW loaded successfully\n");
+	} else {
+		pr_info("IPA FW is already loaded\n");
+		/*uC is already loaded. Marking this as after SSR boot to avoid loading uc again*/
+		ipa3_ctx->uc_ctx.uc_loaded = true;
 	}
-#endif
-	mutex_unlock(&ipa3_ctx->fw_load_data.lock);
+
+	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 
 	result = ipa3_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
 	if (result) {
@@ -11584,15 +8715,8 @@ out:
 sched_fw_load:
 	IPADBG("Scheduled a work to load IPA FW\n");
 	mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-	if (ipa3_ctx->use_xbl_boot) {
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
-		queue_work(ipa3_ctx->transport_power_mgmt_wq,
-				&ipa3_xbl_init_work);
-#endif
-	} else {
-		queue_work(ipa3_ctx->transport_power_mgmt_wq,
-				&ipa3_fw_loading_work);
-	}
+	queue_work(ipa3_ctx->transport_power_mgmt_wq,
+		&ipa3_fw_loading_work);
 }
 
 static ssize_t ipa3_write(struct file *file, const char __user *buf,
@@ -11600,14 +8724,12 @@ static ssize_t ipa3_write(struct file *file, const char __user *buf,
 {
 	unsigned long missing;
 
-	char dbg_buff[300] = { 0 };
+	char dbg_buff[32] = { 0 };
 	int i = 0;
 
 	if (count >= sizeof(dbg_buff))
-	{
-		IPAERR("Count is greater than dbg_buff, return error\n");
 		return -EFAULT;
-	}
+
 	missing = copy_from_user(dbg_buff, buf, count);
 
 	if (missing) {
@@ -11631,73 +8753,9 @@ static ssize_t ipa3_write(struct file *file, const char __user *buf,
 		return count;
 	}
 
-#ifdef CONFIG_ECM_CONVERGENCE
-	return strlen(dbg_buff);
-#else
-	return ipa3_update_config(dbg_buff);
-#endif
-}
-
-ssize_t ipa3_update_config(const char *buff)
-{
-	char dbg_buff[300] = { 0 };
-	int i = 0;
-	size_t count = strlen(buff);
-#if defined(CONFIG_IPA_IPSEC)
-	int res;
-#endif
-
-	if (count >= sizeof(dbg_buff))
-		return -EFAULT;
-
- 	if (count > 0) {
-		memcpy(dbg_buff, buff, count);
-		dbg_buff[count] = '\0';
-	}
-
-	IPADBG("Mod Param String is %s\n", dbg_buff);
-
-	/*Ignore empty mod param*/
-	for (i = 0 ; i < count ; ++i) {
-		if (!isspace(dbg_buff[i]))
-			break;
-	}
-
-	if (i == count) {
-		IPADBG("Empty Mod Param String\n");
-		return count;
-	}
-
 	/* Check MHI configuration on MDM devices */
 	if (ipa3_ctx->platform_type == IPA_PLAT_TYPE_MDM) {
-		/* Check MHI mode configuration */
-		if (strnstr(dbg_buff, STR_MHI_ETH_IFACE, strlen(dbg_buff)))
-		{
-			IPAERR("ipa3_ctx->ipa_config_is_mhi = %d\n", ipa3_ctx->ipa_config_is_mhi);
-			ipa3_ctx->ipa_config_is_mhi = true;
-			ipa3_ctx->ipa_mhi_eth = true;
-		}
 
-		if (strnstr(dbg_buff, "rdkb", strlen(dbg_buff)))
-		{
-			IPADBG("Platform type is RDKB\n");
-			ipa3_ctx->ipa_config_is_rdkb = true;
-			ipa3_ctx->enable_napi_chain = 0;
-		}
-
-#if IPA_ETH_API_VER >= 4
-		if (strnstr(dbg_buff, "ethqos", strlen(dbg_buff))) {
-			ipa3_ctx->eth_qos = IPA_ETH_QOS_ENABLE;
-			IPADBG("ETH QOS enabled: %d\n", ipa3_ctx->eth_qos);
-		}
-#endif
-		if (strnstr(dbg_buff, "lanstats", strlen(dbg_buff))) {
-			/* Enable lan stats. */
-			ipa3_ctx->lan_stats_enabled = true;
-			IPADBG("Lan stats enabled: %d\n", ipa3_ctx->lan_stats_enabled);
-		}
-
-		/* Check Vlan configuration */
 		if (strnstr(dbg_buff, "vlan", strlen(dbg_buff))) {
 			if (strnstr(dbg_buff, STR_ETH_IFACE, strlen(dbg_buff)))
 				ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_EMAC] =
@@ -11720,12 +8778,6 @@ ssize_t ipa3_update_config(const char *buff)
 			if (strnstr(dbg_buff, STR_ECM_IFACE, strlen(dbg_buff)))
 				ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ECM] =
 				true;
-			if (strnstr(dbg_buff, STR_MHI_ETH_IFACE, strlen(dbg_buff)))
-			{
-				ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_MHI_ETH] =
-				true;
-				ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_EMAC] = false;
-			}
 
 			/*
 			 * when vlan mode is passed to our dev we expect
@@ -11733,43 +8785,10 @@ ssize_t ipa3_update_config(const char *buff)
 			 */
 			return count;
 		}
-#if IPA_ETH_API_VER >= 3
-		else if (strnstr(dbg_buff, "ezmesh", strlen(dbg_buff))) {
-			/* Enable ezmesh only for Single NIC */
-			if (strnstr(dbg_buff, STR_ETH0_IFACE, strlen(dbg_buff))) {
-				ipa3_ctx->spcl_iface[IPA_VLAN_IF_ETH0] = true;
-			}
-			return count;
-		}
-
-		else if (strnstr(dbg_buff, "tsn", strlen(dbg_buff))) {
-			/* Enable tsn mode. */
-			ipa3_ctx->tsn_iface = true;
-			return count;
-		}
-#endif
 
 		/* trim ending newline character if any */
 		if (count && (dbg_buff[count - 1] == '\n'))
 			dbg_buff[count - 1] = '\0';
-
-#if defined(CONFIG_IPA_IPSEC)
-		if (strnstr(dbg_buff, "ipsec", strlen(dbg_buff)))
-		{
-			if (ipa3_ctx->ipa_config_is_mhi) {
-				IPADBG("In MHI mode IPSEC enable not required\n");
-				goto last;
-			}
-			IPADBG("IPsec HW offload is configured.\n");
-			ipa3_ctx->ipa_config_is_ipsec = true;
-			res = ipa_ipsec_enable();
-			if (res)
-				IPAERR(":IPSEC enable failed (%d)\n", -res);
-			else
-				IPADBG(":IPSEC enable ok\n");
-			goto last;
-		}
-#endif
 
 		/*
 		 * This logic enforeces MHI mode based on userspace input.
@@ -11778,6 +8797,8 @@ ssize_t ipa3_update_config(const char *buff)
 		 */
 		if (!strcasecmp(dbg_buff, "MHI")) {
 			ipa3_ctx->ipa_config_is_mhi = true;
+		} else if(!strcmp(dbg_buff, "DBS")) {
+			ipa3_ctx->is_wdi3_tx1_needed = true;
 		} else if (strcmp(dbg_buff, "1")) {
 			IPAERR("got invalid string %s not loading FW\n",
 				dbg_buff);
@@ -11789,12 +8810,9 @@ ssize_t ipa3_update_config(const char *buff)
 
 	/* Prevent consequent calls from trying to load the FW again. */
 	if (ipa_is_ready())
-		goto last;
+		return count;
 
 	ipa_fw_load_sm_handle_event(IPA_FW_LOAD_EVNT_FWFILE_READY);
-last:
-	if (rc_ctx && rc_ctx->rc_wq)
-		queue_delayed_work(rc_ctx->rc_wq, &rc_ctx->dwork, msecs_to_jiffies(IPA_COLLECT_INTERVAL_MS));
 
 	return count;
 }
@@ -11842,7 +8860,6 @@ int ipa3_tz_unlock_reg(struct ipa_tz_unlock_reg_info *reg_info, u16 num_regs)
 	cmd_buf.iovec_buf = virt_to_phys((void *)ipa_tz_unlock_vec);
 	cmd_buf.size_bytes = size;
 
-#if IS_ENABLED(CONFIG_QCOM_SCM1)
 	ret = qcom_scm_mem_protect_region_id(
 			virt_to_phys((void *)ipa_tz_unlock_vec),
 			size);
@@ -11852,7 +8869,6 @@ int ipa3_tz_unlock_reg(struct ipa_tz_unlock_reg_info *reg_info, u16 num_regs)
 		kfree(ipa_tz_unlock_vec);
 		return -EFAULT;
 	}
-#endif
 	kfree(ipa_tz_unlock_vec);
 	return 0;
 }
@@ -11917,87 +8933,6 @@ static void ipa3_free_pkt_init_ex(void)
 		ipa3_ctx->pkt_init_ex_mem.phys_base);
 }
 
-/*
- * ipa3_setup_ulso_empty_hdr() - add the common empty (hdr_len=0) HPC header
- * shared by all ULSO consumer pipes and cache its handle in ipa3_ctx.
- *
- * The ULSO SW TX frame already carries its own Ethernet header
- * (QMAP|ETH|IP|L4). Every ULSO CONS keeps a non-zero hdr_len for its normal
- * offload path, so by default HW would insert a second L2 header ahead of the
- * existing one (pkt_init_ex, driven by hdr_len) and corrupt the wire frame.
- * ipa3_cfg_ep() points each ULSO CONS pkt_init_ex at this zero-length header
- * so HW inserts nothing. Added once at boot and reused by ETH, WLAN, etc.
- * Mirrors ecm_ipa_hdrs_hpc_cfg().
- */
-static int ipa3_setup_ulso_empty_hdr(void)
-{
-	struct ipa_ioc_add_hdr *hdrs;
-	struct ipa_hdr_add *empty_hdr;
-	int result = 0;
-
-	if (ipa3_ctx->ulso_empty_hdr_valid)
-		return 0;
-
-	hdrs = kzalloc(sizeof(*hdrs) + sizeof(*empty_hdr), GFP_KERNEL);
-	if (!hdrs)
-		return -ENOMEM;
-	empty_hdr = &hdrs->hdr[0];
-	strscpy(empty_hdr->name, IPA_ULSO_EMPTY_HDR_NAME, sizeof(empty_hdr->name));
-	empty_hdr->hdr_len = 0;
-	empty_hdr->hdr_hdl = -1;
-	empty_hdr->is_partial = false;
-	empty_hdr->status = -1;
-	hdrs->num_hdrs = 1;
-	hdrs->commit = 1;
-
-	result = ipa3_add_hdr_hpc(hdrs);
-	if (result || empty_hdr->status) {
-		IPAERR("fail to add ULSO empty HPC hdr (%d/%d)\n",
-			result, empty_hdr->status);
-		result = result ? result : empty_hdr->status;
-		kfree(hdrs);
-		return result;
-	}
-
-	ipa3_ctx->ulso_empty_hdr_hdl = empty_hdr->hdr_hdl;
-	ipa3_ctx->ulso_empty_hdr_valid = true;
-	kfree(hdrs);
-	IPADBG("ULSO empty HPC hdr added, hdl=%u\n",
-		ipa3_ctx->ulso_empty_hdr_hdl);
-	return 0;
-}
-
-/*
- * ipa_pkt_init_ex_set_common_fields() - populate the IP_PACKET_INIT_EX fields
- * shared by every pkt_init_ex_imm[] slot (per-pipe and the shared common
- * slot alike), so ipa_alloc_pkt_init_ex() and the two hdr_ofst setters below
- * don't drift out of sync with each other.
- *
- * Callers still own rt_hdr_offset, rt_proc_ctx and rt_pipe_dest_idx, since
- * those differ per slot/caller.
- */
-static void ipa_pkt_init_ex_set_common_fields(
-	struct ipahal_imm_cmd_ip_packet_init_ex *cmd,
-	struct ipahal_imm_cmd_ip_packet_init_ex *cmd_mask)
-{
-	cmd->frag_disable = true;
-	cmd_mask->frag_disable = true;
-	cmd->nat_disable = true;
-	cmd_mask->nat_disable = true;
-	cmd->filter_disable = true;
-	cmd_mask->filter_disable = true;
-	cmd->route_disable = true;
-	cmd_mask->route_disable = true;
-	cmd->hdr_removal_insertion_disable = false;
-	cmd_mask->hdr_removal_insertion_disable = true;
-	cmd->cs_disable = false;
-	cmd_mask->cs_disable = true;
-	cmd->flt_retain_hdr = true;
-	cmd_mask->flt_retain_hdr = true;
-	cmd->rt_retain_hdr = true;
-	cmd_mask->rt_retain_hdr = true;
-}
-
 static int ipa_alloc_pkt_init_ex(void)
 {
 	struct ipa_mem_buffer *mem = &ipa3_ctx->pkt_init_ex_mem;
@@ -12014,11 +8949,8 @@ static int ipa_alloc_pkt_init_ex(void)
 	}
 	ipa3_ctx->pkt_init_ex_imm_opcode = cmd_pyld->opcode;
 
-	/* one cmd for each pipe for ULSO + one shared "eth" slot for
-	 * no-cookie ICMP/IPsec-encap traffic + one shared "wlan" slot
-	 * for cookie-bearing ICMP/non-GSO ULSO traffic
-	 */
-	mem->size = cmd_pyld->len * (ipa3_ctx->ipa_num_pipes + 2);
+	/* one cmd for each pipe for ULSO + one common for ICMP */
+	mem->size = cmd_pyld->len * (ipa3_ctx->ipa_num_pipes + 1);
 	mem->base = dma_alloc_coherent(ipa3_ctx->pdev, mem->size,
 		&mem->phys_base, GFP_KERNEL);
 	if (!mem->base) {
@@ -12028,7 +8960,22 @@ static int ipa_alloc_pkt_init_ex(void)
 	}
 
 	memset(mem->base, 0, mem->size);
-	ipa_pkt_init_ex_set_common_fields(&cmd, &cmd_mask);
+	cmd.frag_disable = true;
+	cmd_mask.frag_disable = true;
+	cmd.nat_disable = true;
+	cmd_mask.nat_disable = true;
+	cmd.filter_disable = true;
+	cmd_mask.filter_disable = true;
+	cmd.route_disable = true;
+	cmd_mask.route_disable = true;
+	cmd.hdr_removal_insertion_disable = false;
+	cmd_mask.hdr_removal_insertion_disable = true;
+	cmd.cs_disable = false;
+	cmd_mask.cs_disable = true;
+	cmd.flt_retain_hdr = true;
+	cmd_mask.flt_retain_hdr = true;
+	cmd.rt_retain_hdr = true;
+	cmd_mask.rt_retain_hdr = true;
 	cmd_mask.rt_pipe_dest_idx = true;
 	for (cmd.rt_pipe_dest_idx = 0;
 		cmd.rt_pipe_dest_idx < ipa3_ctx->ipa_num_pipes;
@@ -12047,10 +8994,6 @@ static int ipa_alloc_pkt_init_ex(void)
 			mem->base + cmd.rt_pipe_dest_idx * cmd_pyld->len;
 		ipa3_ctx->pkt_init_ex_imm[cmd.rt_pipe_dest_idx].size =
 			cmd_pyld->len;
-               if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 &&
-                   ipa3_get_ep_traffic_mode(ipa3_get_client_mapping(cmd.rt_pipe_dest_idx)) ==
-                   IPA_NON_DMA_ETHERNET)
-                       ipa_imm_cmd_modify_ip_packet_init_ex_eth(cmd.rt_pipe_dest_idx);
 	}
 
 	cmd.hdr_removal_insertion_disable = true;
@@ -12061,10 +9004,6 @@ static int ipa_alloc_pkt_init_ex(void)
 	cmd_mask.flt_close_aggr_irq_mod = true;
 	cmd.rt_close_aggr_irq_mod = true;
 	cmd_mask.rt_close_aggr_irq_mod = true;
-	/* Since we only need to set destination and disable the aggregation and IRQ moderation,
-	   we will use the DMA traffic mode. */
-	cmd.traffic_mode = IPA_DMA;
-	cmd_mask.traffic_mode = true;
 	/* Just a placeholder. Will be assigned in the DP, before sending. */
 	cmd.rt_pipe_dest_idx = ipa3_ctx->ipa_num_pipes;
 	result = ipahal_modify_imm_cmd(IPA_IMM_CMD_IP_PACKET_INIT_EX,
@@ -12082,36 +9021,9 @@ static int ipa_alloc_pkt_init_ex(void)
 		mem->base + ipa3_ctx->ipa_num_pipes * cmd_pyld->len;
 	ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes].size = cmd_pyld->len;
 
-	/* Just a placeholder. Will be assigned in the DP, before sending. */
-	cmd.rt_pipe_dest_idx = ipa3_ctx->ipa_num_pipes + 1;
-	result = ipahal_modify_imm_cmd(IPA_IMM_CMD_IP_PACKET_INIT_EX,
-		cmd_pyld->data, &cmd, &cmd_mask);
-	if (unlikely(result != 0)) {
-		IPAERR("failed to modify IMM cmd\n");
-		goto free_dma;
-	}
-	memcpy(mem->base + (ipa3_ctx->ipa_num_pipes + 1) * cmd_pyld->len,
-		cmd_pyld->data,
-		cmd_pyld->len);
-	ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].phys_base =
-		mem->phys_base + (ipa3_ctx->ipa_num_pipes + 1) * cmd_pyld->len;
-	ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].base =
-		mem->base + (ipa3_ctx->ipa_num_pipes + 1) * cmd_pyld->len;
-	ipa3_ctx->pkt_init_ex_imm[ipa3_ctx->ipa_num_pipes + 1].size =
-		cmd_pyld->len;
-
 	goto free_imm;
 
 free_dma:
-	/*
-	 * On any failure above, pkt_init_ex_imm[] slots already committed
-	 * during this call (per-pipe slots and/or the eth shared slot)
-	 * still hold phys_base/base pointers into the DMA buffer we are
-	 * about to free below. Clear them so no dangling pointer into
-	 * freed memory survives this function.
-	 */
-	memset(ipa3_ctx->pkt_init_ex_imm, 0,
-		(ipa3_ctx->ipa_num_pipes + 2) * sizeof(*ipa3_ctx->pkt_init_ex_imm));
 	dma_free_coherent(ipa3_ctx->pdev,
 		mem->size,
 		mem->base,
@@ -12130,8 +9042,8 @@ free_imm:
 int ipa_set_pkt_init_ex_hdr_ofst(struct ipa_pkt_init_ex_hdr_ofst_set
 	*lookup, bool proc_ctx)
 {
+	struct ipahal_imm_cmd_pyld *cmd_pyld;
 	struct ipahal_imm_cmd_ip_packet_init_ex cmd = {0};
-	struct ipahal_imm_cmd_ip_packet_init_ex cmd_mask = {0};
 	u32 offset;
 	int res = 0;
 	int dst_ep_idx;
@@ -12141,7 +9053,7 @@ int ipa_set_pkt_init_ex_hdr_ofst(struct ipa_pkt_init_ex_hdr_ofst_set
 
 	dst_ep_idx = ipa_get_ep_mapping(lookup->ep);
 	IPADBG("dst_ep_idx=%d\n", dst_ep_idx);
-	if (-1 == dst_ep_idx || dst_ep_idx >= ipa3_ctx->ipa_num_pipes) {
+	if (-1 == dst_ep_idx) {
 		IPAERR("Client %u is not mapped\n", lookup->ep);
 		return -EINVAL;
 	}
@@ -12153,112 +9065,30 @@ int ipa_set_pkt_init_ex_hdr_ofst(struct ipa_pkt_init_ex_hdr_ofst_set
 	if (res != 0)
 		return res;
 
-	/*
-	 * Modify only the fields this call owns, in place, so previously
-	 * configured fields on this (per-pipe) slot - e.g. traffic_mode, set
-	 * by ipa_imm_cmd_modify_ip_packet_init_ex_eth() for Ethernet pipes -
-	 * are preserved instead of being reset to their zero value.
-	 */
 	cmd.rt_hdr_offset = offset;
-	cmd_mask.rt_hdr_offset = true;
 	IPADBG("cmd.rt_hdr_offset=%d\n", cmd.rt_hdr_offset);
-	ipa_pkt_init_ex_set_common_fields(&cmd, &cmd_mask);
+	cmd.frag_disable = true;
+	cmd.nat_disable = true;
+	cmd.filter_disable = true;
+	cmd.route_disable = true;
+	cmd.hdr_removal_insertion_disable = false;
+	cmd.cs_disable = false;
+	cmd.flt_retain_hdr = true;
+	cmd.rt_retain_hdr = true;
 	cmd.rt_pipe_dest_idx = dst_ep_idx;
-	cmd_mask.rt_pipe_dest_idx = true;
 	cmd.rt_proc_ctx = proc_ctx;
-	cmd_mask.rt_proc_ctx = true;
-	res = ipahal_modify_imm_cmd(IPA_IMM_CMD_IP_PACKET_INIT_EX,
-		ipa3_ctx->pkt_init_ex_imm[dst_ep_idx].base, &cmd, &cmd_mask);
-	if (unlikely(res != 0)) {
-		IPAERR("failed to modify IMM cmd\n");
-		return res;
+	cmd_pyld = ipahal_construct_imm_cmd(IPA_IMM_CMD_IP_PACKET_INIT_EX,
+		&cmd, false);
+	if (!cmd_pyld) {
+		IPAERR("failed to construct IMM cmd\n");
+		return -ENOMEM;
 	}
-       if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 &&
-           ipa3_get_ep_traffic_mode(lookup->ep) == IPA_NON_DMA_ETHERNET)
-               ipa_imm_cmd_modify_ip_packet_init_ex_eth(dst_ep_idx);
+	memcpy(ipa3_ctx->pkt_init_ex_mem.base + dst_ep_idx * cmd_pyld->len,
+		cmd_pyld->data, cmd_pyld->len);
+	ipahal_destroy_imm_cmd(cmd_pyld);
 	return 0;
 }
 EXPORT_SYMBOL(ipa_set_pkt_init_ex_hdr_ofst);
-
-
-
-/**
- * ipa_set_pkt_init_ex_hdr_ofst_by_hdl() - Set pkt_init_ex header offset for the ep
- * @dst_ep_idx: DST EP index
- * @hdl: header or hpc handle
- * @proc_ctx: true if HPC
- *
- * Returns 0 on success
- */
-int ipa_set_pkt_init_ex_hdr_ofst_by_hdl(int dst_ep_idx, u32 hdl, bool proc_ctx)
-{
-	struct ipahal_imm_cmd_ip_packet_init_ex cmd = {0};
-	struct ipahal_imm_cmd_ip_packet_init_ex cmd_mask = {0};
-	struct ipa3_hdr_entry *hdr_entry;
-	struct ipa3_hdr_proc_ctx_entry *hdr_proc_entry;
-	u32 offset;
-	int res;
-	enum hpc_tbl_storage storage;
-
-	/*
-	 * dst_ep_idx == ipa3_ctx->ipa_num_pipes is the shared common slot
-	 * (used e.g. for ICMP / IPsec-encap), one past the per-pipe slots -
-	 * see IPA_IMM_IP_PACKET_INIT_EX_CMD_NUM.
-	 */
-	if (dst_ep_idx < 0 || dst_ep_idx > ipa3_ctx->ipa_num_pipes) {
-		IPAERR("Bad dst_ep_idx=%d\n", dst_ep_idx);
-		return -EINVAL;
-	}
-
-	if (proc_ctx) {
-		hdr_proc_entry = ipa3_id_find(hdl);
-		if (!hdr_proc_entry || !hdr_proc_entry->offset_entry)
-			return -EINVAL;
-		storage = hdr_proc_entry->is_lcl ? HPC_TBL_LCL : HPC_TBL_SYS;
-		/* offset is in 32 Bytes chunks */
-		offset = (hdr_proc_entry->offset_entry->offset +
-		ipa3_ctx->hdr_proc_ctx_tbl[storage].start_offset) >> 5;
-	} else {
-		hdr_entry = ipa3_id_find(hdl);
-		if (!hdr_entry || !hdr_entry->offset_entry)
-			return -EINVAL;
-		offset = hdr_entry->offset_entry->offset;
-	}
-
-	/*
-	 * Modify only the fields this call owns, in place, so previously
-	 * configured fields on this slot (e.g. rt_close_aggr_irq_mod,
-	 * traffic_mode set up by ipa_alloc_pkt_init_ex()) are preserved
-	 * instead of being reset to their zero value.
-	 */
-	cmd.rt_hdr_offset = offset;
-	cmd_mask.rt_hdr_offset = true;
-	ipa_pkt_init_ex_set_common_fields(&cmd, &cmd_mask);
-	/*
-	 * Unlike ipa_set_pkt_init_ex_hdr_ofst(), dst_ep_idx here may be the
-	 * shared common slot (== ipa3_ctx->ipa_num_pipes), which has no real
-	 * pipe of its own - the HW field is left at the sentinel 0xFF and the
-	 * real destination is patched in later, in the datapath, before send.
-	 */
-	cmd.rt_pipe_dest_idx = (dst_ep_idx < ipa3_ctx->ipa_num_pipes) ? dst_ep_idx : 0xFF;
-	cmd_mask.rt_pipe_dest_idx = true;
-	cmd.rt_proc_ctx = proc_ctx;
-	cmd_mask.rt_proc_ctx = true;
-	/* This may be called from the XFRM in interrupt context, therefore -> is atomic */
-	res = ipahal_modify_imm_cmd(IPA_IMM_CMD_IP_PACKET_INIT_EX,
-		ipa3_ctx->pkt_init_ex_imm[dst_ep_idx].base, &cmd, &cmd_mask);
-	if (unlikely(res != 0)) {
-		IPAERR("failed to modify IMM cmd\n");
-		return res;
-	}
-       if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 &&
-           dst_ep_idx < ipa3_ctx->ipa_num_pipes &&
-           ipa3_get_ep_traffic_mode(ipa3_get_client_mapping(dst_ep_idx)) ==
-           IPA_NON_DMA_ETHERNET)
-               ipa_imm_cmd_modify_ip_packet_init_ex_eth(dst_ep_idx);
-	return 0;
-}
-EXPORT_SYMBOL(ipa_set_pkt_init_ex_hdr_ofst_by_hdl);
 
 /*
  * SCM call to check if secure dump is allowed.
@@ -12269,16 +9099,15 @@ EXPORT_SYMBOL(ipa_set_pkt_init_ex_hdr_ofst_by_hdl);
 static bool ipa_is_mem_dump_allowed(void)
 {
 	int ret;
-	u32 dump_state = 0;
+	u32 dump_state;
 
-#if IS_ENABLED(CONFIG_QCOM_SCM1)
 	ret = qcom_scm_get_sec_dump_state(&dump_state);
 
 	if (ret) {
 		IPAERR("SCM DUMP_STATE call failed\n");
 		return false;
 	}
-#endif
+
 	return (dump_state == 1);
 }
 
@@ -12293,30 +9122,17 @@ static int ipa3_lan_poll(struct napi_struct *napi, int budget)
 
 static inline void ipa3_enable_napi_netdev(void)
 {
-	struct net_device *dummy_ndev = NULL;
-
 	if (ipa3_ctx->lan_rx_napi_enable || ipa3_ctx->tx_napi_enable) {
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0))
 		init_dummy_netdev(&ipa3_ctx->generic_ndev);
-		dummy_ndev = &ipa3_ctx->generic_ndev;
-#else
-		ipa3_ctx->generic_ndev = alloc_netdev_dummy(0);
-		if (!ipa3_ctx->generic_ndev) {
-			IPAERR("Error allocating LAN netdev, disable LAN NAPI\n");
-			ipa3_ctx->lan_rx_napi_enable = false;
-		}
-		dummy_ndev = ipa3_ctx->generic_ndev;
-#endif
-
 		if(ipa3_ctx->lan_rx_napi_enable) {
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 14))
 			netif_napi_add(
-				dummy_ndev,
+				&ipa3_ctx->generic_ndev,
 				&ipa3_ctx->napi_lan_rx,
 				ipa3_lan_poll);
 #else
 			netif_napi_add(
-				dummy_ndev,
+				&ipa3_ctx->generic_ndev,
 				&ipa3_ctx->napi_lan_rx,
 				ipa3_lan_poll,
 				NAPI_WEIGHT);
@@ -12336,25 +9152,6 @@ static u32 get_tx_wrapper_cache_size(u32 cache_size)
 	if (cache_size <= IPA_TX_WRAPPER_CACHE_MAX_THRESHOLD)
 		return cache_size;
 	return IPA_TX_WRAPPER_CACHE_MAX_THRESHOLD;
-}
-
-static u32 get_ipa_gen_rx_cmn_page_pool_size(u32 rx_cmn_page_pool_size)
-{
-        if (!rx_cmn_page_pool_size)
-                return IPA_GENERIC_RX_CMN_PAGE_POOL_SZ_FACTOR;
-        if (rx_cmn_page_pool_size <= IPA_GENERIC_RX_CMN_PAGE_POOL_SZ_FACTOR)
-                return rx_cmn_page_pool_size;
-        return IPA_GENERIC_RX_CMN_PAGE_POOL_SZ_FACTOR;
-}
-
-
-static u32 get_ipa_gen_rx_cmn_temp_pool_size(u32 rx_cmn_temp_pool_size)
-{
-        if (!rx_cmn_temp_pool_size)
-                return IPA_GENERIC_RX_CMN_TEMP_POOL_SZ_FACTOR;
-        if (rx_cmn_temp_pool_size <= IPA_GENERIC_RX_CMN_TEMP_POOL_SZ_FACTOR)
-                return rx_cmn_temp_pool_size;
-        return IPA_GENERIC_RX_CMN_TEMP_POOL_SZ_FACTOR;
 }
 
 #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
@@ -12377,70 +9174,28 @@ static struct notifier_block qcom_va_md_ipa_notif_blk = {
 };
 #endif
 
-static int ipa3_debug_log_init(void)
+static u32 get_ipa_gen_rx_cmn_page_pool_size(u32 rx_cmn_page_pool_size)
 {
-	if (!ipa3_ctx->debug_log) {
-		ipa3_ctx->debug_log = kzalloc(sizeof(struct ipa_debug_ctx), GFP_KERNEL);
-		if (ipa3_ctx->debug_log == NULL)
-			return -ENOMEM;
-	}
-	return 0;
+	if (!rx_cmn_page_pool_size)
+		return IPA_GENERIC_RX_CMN_PAGE_POOL_SZ_FACTOR;
+	return rx_cmn_page_pool_size;
 }
 
-static void ipa3_debug_log_destroy(void)
+
+static u32 get_ipa_gen_rx_cmn_temp_pool_size(u32 rx_cmn_temp_pool_size)
 {
-	struct ipa_debug_ctx *dbg = ipa3_ctx->debug_log;
-	int i, j, ip;
+	if (!rx_cmn_temp_pool_size)
+		return IPA_GENERIC_RX_CMN_TEMP_POOL_SZ_FACTOR;
+	return rx_cmn_temp_pool_size;
+}
 
-	if (!dbg)
-		return;
-
-	/* Free filter snapshot rules */
-	for (i = 0; i < IPA_LOG_MAX_SNAPSHOTS; i++) {
-		for (ip = 0; ip < IPA_IP_MAX; ip++) {
-			for (j = 0; j < IPA_MAX_FLT_TBLS; j++) {
-				kvfree(dbg->flt_snaps[i].ep_flt_data[ip][j].rules);
-				dbg->flt_snaps[i].ep_flt_data[ip][j].rules = NULL;
-			}
-		}
-	}
-
-	/* Free routing snapshot per-table arrays and their rule arrays */
-	for (i = 0; i < IPA_LOG_MAX_SNAPSHOTS; i++) {
-		for (ip = 0; ip < IPA_IP_MAX; ip++) {
-			u32 tbl_count = (ip == IPA_IP_v4) ?
-				dbg->rt_snaps[i].v4_count :
-				dbg->rt_snaps[i].v6_count;
-
-			if (dbg->rt_snaps[i].tbl_rt_data[ip]) {
-				for (j = 0; j < tbl_count; j++) {
-					kvfree(dbg->rt_snaps[i].tbl_rt_data[ip][j].rules);
-					dbg->rt_snaps[i].tbl_rt_data[ip][j].rules = NULL;
-				}
-				kvfree(dbg->rt_snaps[i].tbl_rt_data[ip]);
-				dbg->rt_snaps[i].tbl_rt_data[ip] = NULL;
-			}
-		}
-	}
-
-	/* Free header snapshot entry arrays */
-	for (i = 0; i < IPA_LOG_MAX_SNAPSHOTS; i++) {
-		for (j = 0; j < HDR_TBLS_TOTAL; j++) {
-			kvfree(dbg->hdr_snaps[i].tbl_hdr_data[j].entries);
-			dbg->hdr_snaps[i].tbl_hdr_data[j].entries = NULL;
-		}
-	}
-
-	/* Free proc_ctx header snapshot entry arrays */
-	for (i = 0; i < IPA_LOG_MAX_SNAPSHOTS; i++) {
-		for (j = 0; j < HPC_TBLS_TOTAL; j++) {
-			kvfree(dbg->proc_ctx_hdr_snaps[i].tbl_proc_ctx_hdr_data[j].entries);
-			dbg->proc_ctx_hdr_snaps[i].tbl_proc_ctx_hdr_data[j].entries = NULL;
-		}
-	}
-
-	kfree(dbg);
-	ipa3_ctx->debug_log = NULL;
+static u32 get_ipa_gen_rx_ll_pool_size(u32 rx_ll_pool_sz_factor)
+{
+        if (!rx_ll_pool_sz_factor)
+                return IPA_GENERIC_RX_PAGE_POOL_SZ_FACTOR;
+        if (rx_ll_pool_sz_factor <= IPA_GENERIC_RX_PAGE_POOL_SZ_FACTOR)
+                return rx_ll_pool_sz_factor;
+        return IPA_GENERIC_RX_PAGE_POOL_SZ_FACTOR;
 }
 
 /**
@@ -12484,7 +9239,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	struct ipa_active_client_logging_info log_info;
 	struct cdev *cdev;
 	enum hdr_tbl_storage hdr_tbl;
-	enum hpc_tbl_storage hpc_tbl;
 
 	IPADBG("IPA Driver initialization started\n");
 
@@ -12497,6 +9251,14 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	if (ipa3_ctx->fw_load_data.state != IPA_FW_LOAD_STATE_SMMU_DONE)
 		ipa3_ctx->fw_load_data.state = IPA_FW_LOAD_STATE_INIT;
 	mutex_init(&ipa3_ctx->fw_load_data.lock);
+
+	ipa3_ctx->logbuf = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa", MINIDUMP_MASK);
+	if (ipa3_ctx->logbuf == NULL)
+		IPADBG("failed to create IPC log, continue...\n");
+
+	ipa3_ctx->logbuf_clk = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_clk", MINIDUMP_MASK);
+	if (ipa3_ctx->logbuf_clk == NULL)
+		IPADBG("failed to create IPC ipa_clk log, continue...\n");
 
 	/* ipa3_ctx->pdev and ipa3_ctx->uc_pdev will be set in the smmu probes*/
 	ipa3_ctx->master_pdev = ipa_pdev;
@@ -12512,9 +9274,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 				0xFF;
 	}
 
-#ifdef CONFIG_ECM_CONVERGENCE
-	ipa3_ctx->fw_load_data.is_ipa_ini_init_done = false;
-#endif
 	ipa3_ctx->ipa_wrapper_base = resource_p->ipa_mem_base;
 	ipa3_ctx->ipa_wrapper_size = resource_p->ipa_mem_size;
 	ipa3_ctx->ipa_cfg_offset = resource_p->ipa_cfg_offset;
@@ -12587,7 +9346,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	ipa3_ctx->lan_rx_napi_enable = resource_p->lan_rx_napi_enable;
 	ipa3_ctx->tx_napi_enable = resource_p->tx_napi_enable;
 	ipa3_ctx->tx_poll = resource_p->tx_poll;
-	ipa3_ctx->cesta_enable = resource_p->cesta_enable;
 	ipa3_ctx->ipa_gpi_event_rp_ddr = resource_p->ipa_gpi_event_rp_ddr;
 	ipa3_ctx->rmnet_ctl_enable = resource_p->rmnet_ctl_enable;
 	ipa3_ctx->lan_coal_enable = resource_p->lan_coal_enable;
@@ -12596,8 +9354,10 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 			resource_p->tx_wrapper_cache_max_size);
 	ipa3_ctx->ipa_gen_rx_cmn_page_pool_sz_factor = get_ipa_gen_rx_cmn_page_pool_size(
                         resource_p->ipa_gen_rx_cmn_page_pool_sz_factor);
-        ipa3_ctx->ipa_gen_rx_cmn_temp_pool_sz_factor = get_ipa_gen_rx_cmn_temp_pool_size(
+	ipa3_ctx->ipa_gen_rx_cmn_temp_pool_sz_factor = get_ipa_gen_rx_cmn_temp_pool_size(
                         resource_p->ipa_gen_rx_cmn_temp_pool_sz_factor);
+	ipa3_ctx->ipa_gen_rx_ll_pool_sz_factor = get_ipa_gen_rx_ll_pool_size(
+                        resource_p->ipa_gen_rx_ll_pool_sz_factor);
 	ipa3_ctx->ipa_config_is_auto = resource_p->ipa_config_is_auto;
 	ipa3_ctx->ipa_mhi_proxy = resource_p->ipa_mhi_proxy;
 	ipa3_ctx->max_num_smmu_cb = resource_p->max_num_smmu_cb;
@@ -12606,6 +9366,7 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 		resource_p->ipa_wdi3_2g_holb_timeout;
 	ipa3_ctx->ipa_wdi3_5g_holb_timeout =
 		resource_p->ipa_wdi3_5g_holb_timeout;
+	ipa3_ctx->is_wdi3_tx1_needed = false;
 	ipa3_ctx->ulso_supported = resource_p->ulso_supported;
 	ipa3_ctx->ulso_ip_id_min = resource_p->ulso_ip_id_min;
 	ipa3_ctx->ulso_ip_id_max = resource_p->ulso_ip_id_max;
@@ -12618,34 +9379,10 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	ipa3_ctx->mpm_teth_aggr_size = DEFAULT_MPM_TETH_AGGR_SIZE;
 	ipa3_ctx->mpm_uc_thresh = DEFAULT_MPM_UC_THRESH_SIZE;
 	ipa3_ctx->uc_act_tbl_valid = false;
-	ipa3_ctx->is_reboot_complete = false;
 	ipa3_ctx->uc_act_tbl_total = 0;
 	ipa3_ctx->uc_act_tbl_next_index = 0;
-	ipa3_ctx->is_dual_pine_config = resource_p->is_dual_pine_config;
-	ipa3_ctx->is_dual_wkk_config = resource_p->is_dual_wkk_config;
-	ipa3_ctx->iemac_exist = resource_p->iemac_exist;
-	ipa3_ctx->ipa_v2x_vm = ipa3_res.ipa_v2x_vm;
-	atomic_set(&ipa3_ctx->v2x_vm_ready, 0);
-	ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_EMAC] = resource_p->use_vlan_eth_emac_config;
-	ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ETH0] = resource_p->use_vlan_eth0_config;
-	ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ETH1] = resource_p->use_vlan_eth1_config;
-	ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_RNDIS] = resource_p->use_vlan_rndis_config;
-	ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ECM] = resource_p->use_vlan_ecm_config;
-	ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_MHI_ETH] = resource_p->use_vlan_mhi_eth_config;
-	ipa3_ctx->ipa_config_is_mhi = resource_p->use_mhi_config;
-	ipa3_ctx->ipa_mhi_eth = resource_p->use_mhi_eth_config;
-	ipa3_ctx->ipa_config_is_rdkb = resource_p->use_rdkb_config;
-	ipa3_ctx->tsn_iface = resource_p->use_tsn_config;
-	ipa3_ctx->spcl_iface[IPA_VLAN_IF_ETH0] = resource_p->use_ezmesh_config;
-	ipa3_ctx->eth_qos = resource_p->use_eth_qos_config;
-	ipa3_ctx->ipa_config_is_ipsec = resource_p->use_ipsec_config;
-	ipa3_ctx->use_ipv6_nat_config = resource_p->use_ipv6_nat_config;
-	ipa3_ctx->max_ipv4_accel_conn = resource_p->max_ipv4_stats_accel_conn;
-	ipa3_ctx->max_ipv6_accel_conn = resource_p->max_ipv6_stats_accel_conn;
-	ipa3_ctx->ipa_disable_per_flow_stats = resource_p->ipa_disable_per_flow_stats;
-#ifdef CONFIG_GH_MSGQ
-	ipa3_ctx->msgq_desc.gunyah_label = ipa3_res.gunyah_label;
-#endif
+	ipa3_ctx->ipa_wdi_opt_dpath = resource_p->ipa_wdi_opt_dpath;
+
 	if (resource_p->gsi_fw_file_name) {
 		ipa3_ctx->gsi_fw_file_name =
 			kzalloc(((strlen(resource_p->gsi_fw_file_name)+1) *
@@ -12700,10 +9437,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	ipa3_ctx->ipa_endp_delay_wa_v2 = resource_p->ipa_endp_delay_wa_v2;
 	ipa3_ctx->ulso_wa = resource_p->ulso_wa;
 	ipa3_ctx->coal_ipv4_id_ignore = resource_p->coal_ipv4_id_ignore;
-	if(resource_p->filter_start_id > IPA_Q6_FLT_START_ID)
-		ipa3_ctx->filter_start_id = resource_p->filter_start_id;
-	else
-		ipa3_ctx->filter_start_id = IPA_Q6_FLT_START_ID;
 
 	WARN(!IPA_IS_REGULAR_CLK_MODE(ipa3_ctx->ipa3_hw_mode),
 		"Non NORMAL IPA HW mode, is this emulation platform ?");
@@ -12789,11 +9522,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 		}
 	}
 
-	/* get IPA QMP state */
-	result = ipa3_get_qmp(&ipa3_ctx->master_pdev->dev);
-	if (result)
-		goto fail_bus_reg;
-
 	/* get IPA clocks */
 	result = ipa3_get_clks(&ipa3_ctx->master_pdev->dev);
 	if (result)
@@ -12808,10 +9536,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	ipa3_ctx->enable_clock_scaling = 1;
 	/* vote for svs2 on bootup */
 	ipa3_ctx->curr_ipa_clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_svs2;
-
-	result = ipa3_debug_log_init();
-	if (result)
-		goto fail_debug_log;
 
 	/* Enable ipa3_ctx->enable_napi_chain */
 	ipa3_ctx->enable_napi_chain = 1;
@@ -12887,13 +9611,18 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	atomic_set(&ipa3_ctx->ipa3_active_clients.cnt, 1);
 
 	/* Create workqueues for power management */
-	ipa3_ctx->power_mgmt_wq =
-		create_singlethread_workqueue("ipa_power_mgmt");
+	ipa3_ctx->power_mgmt_wq = alloc_workqueue("ipa_power_mgmt",
+			WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_SYSFS | WQ_HIGHPRI, 1);
 	if (!ipa3_ctx->power_mgmt_wq) {
 		IPAERR("failed to create power mgmt wq\n");
 		result = -ENOMEM;
 		goto fail_gsi_map;
 	}
+	mutex_init(&ipa3_ctx->recycle_stats_collection_lock);
+	memset(&ipa3_ctx->recycle_stats, 0, sizeof(struct ipa_lnx_pipe_page_recycling_stats));
+	memset(&ipa3_ctx->prev_coal_recycle_stats, 0, sizeof(struct ipa3_page_recycle_stats));
+	memset(&ipa3_ctx->prev_default_recycle_stats, 0, sizeof(struct ipa3_page_recycle_stats));
+	memset(&ipa3_ctx->prev_low_lat_data_recycle_stats, 0, sizeof(struct ipa3_page_recycle_stats));
 
 	ipa3_ctx->transport_power_mgmt_wq =
 		create_singlethread_workqueue("transport_power_mgmt");
@@ -12903,24 +9632,18 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 		goto fail_create_transport_wq;
 	}
 
-	mutex_init(&ipa3_ctx->transport_pm.transport_pm_mutex);
-
-	mutex_init(&ipa3_ctx->recycle_stats_collection_lock);
-	memset(&ipa3_ctx->recycle_stats, 0, sizeof(struct ipa_lnx_pipe_page_recycling_stats));
-	memset(&ipa3_ctx->prev_coal_recycle_stats, 0, sizeof(struct ipa3_page_recycle_stats));
-	memset(&ipa3_ctx->prev_default_recycle_stats, 0, sizeof(struct ipa3_page_recycle_stats));
-	memset(&ipa3_ctx->prev_low_lat_data_recycle_stats, 0, sizeof(struct ipa3_page_recycle_stats));
-
 	/* Create workqueue for recycle stats collection */
 	ipa3_ctx->collect_recycle_stats_wq =
-					create_singlethread_workqueue("page_recycle_stats_collection");
+			create_singlethread_workqueue("page_recycle_stats_collection");
 	if (!ipa3_ctx->collect_recycle_stats_wq) {
-			IPAERR("failed to create page recycling stats collection wq\n");
-			result = -ENOMEM;
-			goto fail_create_recycle_stats_wq;
+		IPAERR("failed to create page recycling stats collection wq\n");
+		result = -ENOMEM;
+		goto fail_create_recycle_stats_wq;
 	}
 	memset(&ipa3_ctx->recycle_stats, 0,
-			   sizeof(ipa3_ctx->recycle_stats));
+		   sizeof(ipa3_ctx->recycle_stats));
+
+	mutex_init(&ipa3_ctx->transport_pm.transport_pm_mutex);
 
 	/* init the lookaside cache */
 	ipa3_ctx->flt_rule_cache = kmem_cache_create("IPA_FLT",
@@ -13006,18 +9729,13 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 			INIT_LIST_HEAD(&ipa3_ctx->hdr_tbl[hdr_tbl].head_free_offset_list[i]);
 		}
 	}
-
-	/* Init the various list heads for both SRAM/DDR */
-	for (hpc_tbl = HPC_TBL_LCL; hpc_tbl < HPC_TBLS_TOTAL; hpc_tbl++) {
-		INIT_LIST_HEAD(&ipa3_ctx->hdr_proc_ctx_tbl[hpc_tbl].head_proc_ctx_entry_list);
-		for (i = 0; i < IPA_HDR_PROC_CTX_BIN_MAX; i++) {
-			INIT_LIST_HEAD(
-				&ipa3_ctx->hdr_proc_ctx_tbl[hpc_tbl].head_offset_list[i]);
-			INIT_LIST_HEAD(
-				&ipa3_ctx->hdr_proc_ctx_tbl[hpc_tbl].head_free_offset_list[i]);
-		}
+	INIT_LIST_HEAD(&ipa3_ctx->hdr_proc_ctx_tbl.head_proc_ctx_entry_list);
+	for (i = 0; i < IPA_HDR_PROC_CTX_BIN_MAX; i++) {
+		INIT_LIST_HEAD(
+			&ipa3_ctx->hdr_proc_ctx_tbl.head_offset_list[i]);
+		INIT_LIST_HEAD(
+			&ipa3_ctx->hdr_proc_ctx_tbl.head_free_offset_list[i]);
 	}
-
 	INIT_LIST_HEAD(&ipa3_ctx->rt_tbl_set[IPA_IP_v4].head_rt_tbl_list);
 	idr_init(&ipa3_ctx->rt_tbl_set[IPA_IP_v4].rule_ids);
 	INIT_LIST_HEAD(&ipa3_ctx->rt_tbl_set[IPA_IP_v6].head_rt_tbl_list);
@@ -13035,11 +9753,8 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 		   sizeof(ipa3_ctx->flt_rt_counters.used_hw));
 	memset(&ipa3_ctx->flt_rt_counters.used_sw, 0,
 		   sizeof(ipa3_ctx->flt_rt_counters.used_sw));
-	ipa3_ctx->ippt_pdninfo_refcnt = 0;
 
 	INIT_LIST_HEAD(&ipa3_ctx->intf_list);
-	spin_lock_init(&ipa3_ctx->intf_list_vpnum_lock);
-	INIT_LIST_HEAD(&ipa3_ctx->lan2lan_flt_list);
 	INIT_LIST_HEAD(&ipa3_ctx->msg_list);
 	INIT_LIST_HEAD(&ipa3_ctx->pull_msg_list);
 	init_waitqueue_head(&ipa3_ctx->msg_waitq);
@@ -13049,19 +9764,9 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	INIT_LIST_HEAD(&ipa3_ctx->msg_wlan_client_list);
 	mutex_init(&ipa3_ctx->msg_wlan_client_lock);
 
-	/* store  ecm-connect-msg-list */
-	INIT_LIST_HEAD(&ipa3_ctx->msg_lan_list);
-	mutex_init(&ipa3_ctx->msg_lan_lock);
-	INIT_LIST_HEAD(&ipa3_ctx->msg_ippt_list);
-
-	INIT_LIST_HEAD(&ipa3_ctx->qos_config_list);
-	mutex_init(&ipa3_ctx->msg_qos_param_lock);
-	INIT_LIST_HEAD(&ipa3_ctx->msg_qos_param_list);
-
 	mutex_init(&ipa3_ctx->q6_proxy_clk_vote_mutex);
 	mutex_init(&ipa3_ctx->ipa_cne_evt_lock);
 	mutex_init(&ipa3_ctx->act_tbl_lock);
-	mutex_init(&ipa3_ctx->mhi_lock);
 
 	idr_init(&ipa3_ctx->ipa_idr);
 	spin_lock_init(&ipa3_ctx->idr_lock);
@@ -13118,6 +9823,12 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 		goto fail_ipa_dma_setup;
 	}
 
+	result = ipa3_usb_init();
+	if (result) {
+		IPAERR("Failed to setup USB\n");
+		result = -ENODEV;
+		goto fail_ipa_usb_setup;
+	}
 	/*
 	 * We can't register the GSI driver yet, as it expects
 	 * the GSI FW to be up and running before the registration.
@@ -13127,7 +9838,8 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	 *
 	 * For IPA3.1 (and on), the GSI configuration is done by TZ.
 	 */
-	if (ipa3_ctx->ipa_hw_type == IPA_HW_v3_0) {
+	if (ipa3_ctx->ipa_hw_type == IPA_HW_v3_0 ||
+	    ipa3_ctx->ipa3_hw_mode == IPA_HW_MODE_EMULATION) {
 		result = ipa3_gsi_pre_fw_load_init();
 		if (result) {
 			IPAERR("gsi pre FW loading config failed\n");
@@ -13150,15 +9862,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	IPADBG("ipa cdev added successful. major:%d minor:%d\n",
 			MAJOR(ipa3_ctx->cdev.dev_num),
 			MINOR(ipa3_ctx->cdev.dev_num));
-
-	/*
-	 * Bring up the diag log tap (/dev/diag_ipa). Non-fatal: a logging
-	 * facility must never block driver bring-up.
-	 */
-	if (ipa3_diag_log_init())
-		IPAERR("Error: diag_ipa log init failed, continuing\n");
-	else
-		gsi_register_diag_sink(ipa3_diag_log_write);
 
 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_1) {
 		result = ipa_odl_init();
@@ -13219,7 +9922,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	mutex_init(&ipa3_ctx->ssr_lock);
 	ipa3_ctx->is_modem_up = false;
 	ipa3_ctx->mhi_ctrl_state = IPA_MHI_CTRL_NOT_SETUP;
-	ipa3_ctx->is_mhi_coal_set = false;
 
 #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
 	result = qcom_va_md_register("ipa_mini", &qcom_va_md_ipa_notif_blk);
@@ -13229,6 +9931,14 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
 	else
 		IPADBG("ipa mini qcom_va_md_register success\n");
 #endif
+
+	result = ipa_opt_log_init();
+	if (result) {
+		IPADBG("Error: OPT LOG init failed\n");
+		result = -ENODEV;
+		goto fail_rmnet_ll_init;
+	}
+
 	return 0;
 
 fail_rmnet_ll_init:
@@ -13239,11 +9949,11 @@ fail_wwan_init:
 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_1)
 		ipa_odl_cleanup();
 fail_odl_init:
-	gsi_register_diag_sink(NULL);
-	ipa3_diag_log_cleanup();
 	cdev_del(cdev);
 fail_cdev_add:
 fail_gsi_pre_fw_load_init:
+	ipa3_usb_exit();
+fail_ipa_usb_setup:
 	ipa3_dma_shutdown();
 fail_ipa_dma_setup:
 	ipa_pm_destroy();
@@ -13295,16 +10005,11 @@ fail_remap:
 	ipa3_disable_clks();
 	ipa3_active_clients_log_destroy();
 	gsi_unmap_base();
-fail_debug_log:
-	ipa3_debug_log_destroy();
 fail_init_active_client:
 	if (ipa3_clk)
 		clk_put(ipa3_clk);
 	ipa3_clk = NULL;
 fail_bus_reg:
-	if (ipa3_ctx->qmp)
-		qmp_put(ipa3_ctx->qmp);
-	ipa3_ctx->qmp = NULL;
 	for (i = 0; i < ipa3_ctx->icc_num_paths; i++)
 		if (IS_ERR_OR_NULL(ipa3_ctx->ctrl->icc_path[i])) {
 			ipa3_ctx->ctrl->icc_path[i] = NULL;
@@ -13321,559 +10026,15 @@ fail_mem_ctrl:
 	kfree(ipa3_ctx->ipa_tz_unlock_reg);
 	ipa3_ctx->ipa_tz_unlock_reg = NULL;
 fail_tz_unlock_reg:
+	if (ipa3_ctx->logbuf) {
+		ipc_log_context_destroy(ipa3_ctx->logbuf);
+		ipa3_ctx->logbuf = NULL;
+	}
 fail_uc_file_alloc:
 	kfree(ipa3_ctx->gsi_fw_file_name);
 	ipa3_ctx->gsi_fw_file_name = NULL;
 fail_gsi_file_alloc:
 fail_mem_ctx:
-	return result;
-}
-
-/*
- * ipa3_v2x_vm_pre_init() - Initialize the IPA Driver.
- * Initialization for v2x virtual machine.
- */
-static int ipa3_v2x_vm_pre_init(const struct ipa3_plat_drv_res *resource_p,
-		struct platform_device *ipa_pdev)
-{
-	int result = 0;
-	int i, j;
-	struct ipa3_rt_tbl_set *rset;
-	struct cdev *cdev;
-
-	IPAERR("IPA V2X VM Driver initialization started\n");
-
-	if (!ipa3_ctx) {
-		result = -ENOMEM;
-		goto fail_mem_ctx;
-	}
-
-	/* If SMMU not support fw load state will be updated
-	 * in probe function. Avoid overwriting in pre-init function */
-	if (ipa3_ctx->fw_load_data.state != IPA_FW_LOAD_STATE_SMMU_DONE)
-		ipa3_ctx->fw_load_data.state = IPA_FW_LOAD_STATE_INIT;
-	mutex_init(&ipa3_ctx->fw_load_data.lock);
-
-	/* ipa3_ctx->pdev and ipa3_ctx->uc_pdev will be set in the smmu probes*/
-	ipa3_ctx->master_pdev = ipa_pdev;
-	for (i = 0; i < IPA_SMMU_CB_MAX; i++)
-		ipa3_ctx->s1_bypass_arr[i] = true;
-
-	/* initialize the gsi protocol info for uC debug stats */
-	for (i = 0; i < IPA_HW_PROTOCOL_MAX; i++) {
-		ipa3_ctx->gsi_info[i].protocol = i;
-		/* initialize all to be not started */
-		for (j = 0; j < IPA_MAX_CH_STATS_SUPPORTED; j++)
-			ipa3_ctx->gsi_info[i].ch_id_info[j].ch_id =
-				0xFF;
-	}
-
-	ipa3_ctx->ipa_wrapper_base = resource_p->ipa_mem_base;
-	ipa3_ctx->ipa_wrapper_size = resource_p->ipa_mem_size;
-	ipa3_ctx->ipa_cfg_offset = resource_p->ipa_cfg_offset;
-	ipa3_ctx->ipa_hw_type = resource_p->ipa_hw_type;
-	ipa3_ctx->ipa_config_is_mhi = resource_p->ipa_mhi_dynamic_config;
-	ipa3_ctx->ipa3_hw_mode = resource_p->ipa3_hw_mode;
-	ipa3_ctx->platform_type = resource_p->platform_type;
-	ipa3_ctx->use_ipa_teth_bridge = resource_p->use_ipa_teth_bridge;
-	ipa3_ctx->modem_cfg_emb_pipe_flt = resource_p->modem_cfg_emb_pipe_flt;
-	ipa3_ctx->ipa_wdi2 = resource_p->ipa_wdi2;
-	ipa3_ctx->ipa_wdi2_over_gsi = resource_p->ipa_wdi2_over_gsi;
-	ipa3_ctx->ipa_wdi3_over_gsi = resource_p->ipa_wdi3_over_gsi;
-	ipa3_ctx->ipa_fltrt_not_hashable = resource_p->ipa_fltrt_not_hashable;
-	ipa3_ctx->use_xbl_boot = resource_p->use_xbl_boot;
-	ipa3_ctx->use_64_bit_dma_mask = resource_p->use_64_bit_dma_mask;
-	ipa3_ctx->wan_rx_ring_size = resource_p->wan_rx_ring_size;
-	ipa3_ctx->lan_rx_ring_size = resource_p->lan_rx_ring_size;
-	ipa3_ctx->ipa_wan_skb_page = resource_p->ipa_wan_skb_page;
-	ipa3_ctx->uc_ctx.ipa_use_uc_holb_monitor =
-		resource_p->ipa_use_uc_holb_monitor;
-	ipa3_ctx->uc_ctx.holb_monitor.poll_period =
-		resource_p->ipa_holb_monitor_poll_period;
-	ipa3_ctx->uc_ctx.holb_monitor.max_cnt_wlan =
-		resource_p->ipa_holb_monitor_max_cnt_wlan;
-	ipa3_ctx->uc_ctx.holb_monitor.max_cnt_usb =
-		resource_p->ipa_holb_monitor_max_cnt_usb;
-	ipa3_ctx->uc_ctx.holb_monitor.max_cnt_11ad =
-		resource_p->ipa_holb_monitor_max_cnt_11ad;
-	ipa3_ctx->ipa_wan_aggr_pkt_cnt = resource_p->ipa_wan_aggr_pkt_cnt;
-	memset(
-		ipa3_ctx->stats.page_recycle_stats,
-		0,
-		sizeof(ipa3_ctx->stats.page_recycle_stats));
-	memset(
-		ipa3_ctx->stats.cache_recycle_stats,
-		0,
-		sizeof(ipa3_ctx->stats.cache_recycle_stats));
-	memset(
-		&ipa3_ctx->stats.coal,
-		0,
-		sizeof(ipa3_ctx->stats.coal));
-	memset(ipa3_ctx->stats.page_recycle_cnt, 0,
-		sizeof(ipa3_ctx->stats.page_recycle_cnt));
-	ipa3_ctx->stats.num_sort_tasklet_sched[0] = 0;
-	ipa3_ctx->stats.num_sort_tasklet_sched[1] = 0;
-	ipa3_ctx->stats.num_sort_tasklet_sched[2] = 0;
-	ipa3_ctx->stats.num_of_times_wq_reschd = 0;
-	ipa3_ctx->stats.page_recycle_cnt_in_tasklet = 0;
-	ipa3_ctx->skip_uc_pipe_reset = resource_p->skip_uc_pipe_reset;
-	ipa3_ctx->tethered_flow_control = resource_p->tethered_flow_control;
-	ipa3_ctx->ee = resource_p->ee;
-	ipa3_ctx->apply_rg10_wa = resource_p->apply_rg10_wa;
-	ipa3_ctx->gsi_ch20_wa = resource_p->gsi_ch20_wa;
-	ipa3_ctx->wdi_over_pcie = resource_p->wdi_over_pcie;
-	ipa3_ctx->ipa3_active_clients_logging.log_rdy = false;
-	ipa3_ctx->is_device_crashed = false;
-	ipa3_ctx->mhi_evid_limits[0] = resource_p->mhi_evid_limits[0];
-	ipa3_ctx->mhi_evid_limits[1] = resource_p->mhi_evid_limits[1];
-	ipa3_ctx->entire_ipa_block_size = resource_p->entire_ipa_block_size;
-	ipa3_ctx->do_register_collection_on_crash =
-	    resource_p->do_register_collection_on_crash;
-	ipa3_ctx->do_testbus_collection_on_crash =
-	    resource_p->do_testbus_collection_on_crash;
-	ipa3_ctx->do_non_tn_collection_on_crash =
-	    resource_p->do_non_tn_collection_on_crash;
-	ipa3_ctx->secure_debug_check_action =
-		resource_p->secure_debug_check_action;
-	ipa3_ctx->do_ram_collection_on_crash =
-		resource_p->do_ram_collection_on_crash;
-	ipa3_ctx->lan_rx_napi_enable = resource_p->lan_rx_napi_enable;
-	ipa3_ctx->tx_napi_enable = resource_p->tx_napi_enable;
-	ipa3_ctx->tx_poll = resource_p->tx_poll;
-	ipa3_ctx->cesta_enable = resource_p->cesta_enable;
-	ipa3_ctx->ipa_gpi_event_rp_ddr = resource_p->ipa_gpi_event_rp_ddr;
-	ipa3_ctx->rmnet_ctl_enable = resource_p->rmnet_ctl_enable;
-	ipa3_ctx->rmnet_ll_enable = resource_p->rmnet_ll_enable;
-	ipa3_ctx->tx_wrapper_cache_max_size = get_tx_wrapper_cache_size(
-			resource_p->tx_wrapper_cache_max_size);
-	ipa3_ctx->ipa_gen_rx_cmn_page_pool_sz_factor = get_ipa_gen_rx_cmn_page_pool_size(
-                        resource_p->ipa_gen_rx_cmn_page_pool_sz_factor);
-        ipa3_ctx->ipa_gen_rx_cmn_temp_pool_sz_factor = get_ipa_gen_rx_cmn_temp_pool_size(
-                        resource_p->ipa_gen_rx_cmn_temp_pool_sz_factor);
-	ipa3_ctx->ipa_config_is_auto = resource_p->ipa_config_is_auto;
-	ipa3_ctx->ipa_mhi_proxy = resource_p->ipa_mhi_proxy;
-	ipa3_ctx->max_num_smmu_cb = resource_p->max_num_smmu_cb;
-	ipa3_ctx->hw_type_index = ipa3_get_hw_type_index();
-	ipa3_ctx->ipa_wdi3_2g_holb_timeout =
-		resource_p->ipa_wdi3_2g_holb_timeout;
-	ipa3_ctx->ipa_wdi3_5g_holb_timeout =
-		resource_p->ipa_wdi3_5g_holb_timeout;
-	ipa3_ctx->ulso_supported = resource_p->ulso_supported;
-	ipa3_ctx->ulso_ip_id_min = resource_p->ulso_ip_id_min;
-	ipa3_ctx->ulso_ip_id_max = resource_p->ulso_ip_id_max;
-	ipa3_ctx->use_pm_wrapper = resource_p->use_pm_wrapper;
-	ipa3_ctx->use_tput_est_ep = resource_p->use_tput_est_ep;
-	ipa3_ctx->mpm_ring_size_ul_cache = DEFAULT_MPM_RING_SIZE_UL;
-	ipa3_ctx->mpm_ring_size_ul = DEFAULT_MPM_RING_SIZE_UL;
-	ipa3_ctx->mpm_ring_size_dl_cache = DEFAULT_MPM_RING_SIZE_DL;
-	ipa3_ctx->mpm_ring_size_dl = DEFAULT_MPM_RING_SIZE_DL;
-	ipa3_ctx->mpm_teth_aggr_size = DEFAULT_MPM_TETH_AGGR_SIZE;
-	ipa3_ctx->mpm_uc_thresh = DEFAULT_MPM_UC_THRESH_SIZE;
-	ipa3_ctx->uc_act_tbl_valid = false;
-	ipa3_ctx->uc_act_tbl_total = 0;
-	ipa3_ctx->uc_act_tbl_next_index = 0;
-	ipa3_ctx->is_dual_pine_config = resource_p->is_dual_pine_config;
-	ipa3_ctx->is_dual_wkk_config = resource_p->is_dual_wkk_config;
-	ipa3_ctx->iemac_exist = resource_p->iemac_exist;
-	/* v2x vm related */
-	ipa3_ctx->ipa_v2x_vm = ipa3_res.ipa_v2x_vm;
-#ifdef CONFIG_GH_MSGQ
-	memset(&ipa3_ctx->msgq_desc, 0, sizeof(ipa3_ctx->msgq_desc));
-	ipa3_ctx->msgq_desc.gunyah_label = ipa3_res.gunyah_label;
-#endif
-	if (resource_p->gsi_fw_file_name) {
-		ipa3_ctx->gsi_fw_file_name =
-			kzalloc(((strlen(resource_p->gsi_fw_file_name)+1) *
-				sizeof(const char)), GFP_KERNEL);
-		if (ipa3_ctx->gsi_fw_file_name == NULL) {
-			IPAERR("Failed to alloc GSI FW file name\n");
-			result = -ENOMEM;
-			goto fail_gsi_file_alloc;
-		}
-		memcpy(ipa3_ctx->gsi_fw_file_name,
-				(void const *)resource_p->gsi_fw_file_name,
-				strlen(resource_p->gsi_fw_file_name));
-	}
-
-	if (resource_p->uc_fw_file_name) {
-		ipa3_ctx->uc_fw_file_name =
-			kzalloc(((strlen(resource_p->uc_fw_file_name)+1) *
-				sizeof(const char)), GFP_KERNEL);
-		if (ipa3_ctx->uc_fw_file_name == NULL) {
-			IPAERR("Failed to alloc uC FW file name\n");
-			result = -ENOMEM;
-			goto fail_uc_file_alloc;
-		}
-		memcpy(ipa3_ctx->uc_fw_file_name,
-			(void const *)resource_p->uc_fw_file_name,
-			strlen(resource_p->uc_fw_file_name));
-	}
-
-	if (IPA_IS_REGULAR_CLK_MODE(ipa3_ctx->ipa3_hw_mode) &&
-		ipa3_ctx->secure_debug_check_action == USE_SCM) {
-		if (ipa_is_mem_dump_allowed())
-			ipa3_ctx->sd_state = SD_ENABLED;
-		else
-			ipa3_ctx->sd_state = SD_DISABLED;
-	} else {
-		if (ipa3_ctx->secure_debug_check_action == OVERRIDE_SCM_TRUE)
-			ipa3_ctx->sd_state = SD_ENABLED;
-		else
-			/* secure_debug_check_action == OVERRIDE_SCM_FALSE */
-			ipa3_ctx->sd_state = SD_DISABLED;
-	}
-
-	if (ipa3_ctx->sd_state == SD_ENABLED) {
-		/* secure debug is enabled. */
-		IPAERR("secure debug enabled\n");
-	} else {
-		/* secure debug is disabled. */
-		IPAERR("secure debug disabled\n");
-		ipa3_ctx->do_testbus_collection_on_crash = false;
-	}
-	ipa3_ctx->ipa_endp_delay_wa = resource_p->ipa_endp_delay_wa;
-	ipa3_ctx->ipa_endp_delay_wa_v2 = resource_p->ipa_endp_delay_wa_v2;
-	ipa3_ctx->ulso_wa = resource_p->ulso_wa;
-	ipa3_ctx->coal_ipv4_id_ignore = resource_p->coal_ipv4_id_ignore;
-
-	/* default aggregation parameters */
-	ipa3_ctx->aggregation_type = IPA_MBIM_16;
-	ipa3_ctx->aggregation_byte_limit = 1;
-	ipa3_ctx->aggregation_time_limit = 0;
-
-	/* configure interconnect parameters */
-	ipa3_ctx->icc_num_cases = resource_p->icc_num_cases;
-	ipa3_ctx->icc_num_paths = resource_p->icc_num_paths;
-	for (i = 0; i < ipa3_ctx->icc_num_cases; i++) {
-		for (j = 0; j < ipa3_ctx->icc_num_paths; j++) {
-			ipa3_ctx->icc_clk[i][j][IPA_ICC_AB] =
-			    resource_p->icc_clk_val[i][j*IPA_ICC_TYPE_MAX];
-			ipa3_ctx->icc_clk[i][j][IPA_ICC_IB] =
-			    resource_p->icc_clk_val[i][j*IPA_ICC_TYPE_MAX+1];
-		}
-	}
-
-	ipa3_ctx->ctrl = kzalloc(sizeof(*ipa3_ctx->ctrl), GFP_KERNEL);
-	if (!ipa3_ctx->ctrl) {
-		result = -ENOMEM;
-		goto fail_mem_ctrl;
-	}
-
-	result = ipa3_controller_static_bind(ipa3_ctx->ctrl,
-			ipa3_ctx->ipa_hw_type, ipa3_ctx->ipa_cfg_offset);
-	if (result) {
-		IPAERR("fail to static bind IPA ctrl\n");
-		result = -EFAULT;
-		goto fail_bind;
-	}
-
-	result = ipa3_init_mem_partition(ipa3_ctx->ipa_hw_type);
-	if (result) {
-		IPAERR_RL(":ipa3_init_mem_partition failed\n");
-		result = -ENODEV;
-		goto fail_init_mem_partition;
-	}
-
-	if (ipa3_ctx->ipa3_hw_mode != IPA_HW_MODE_VIRTUAL &&
-	    ipa3_ctx->ipa3_hw_mode != IPA_HW_MODE_EMULATION) {
-		/* get BUS handle */
-		for (i = 0; i < ipa3_ctx->icc_num_paths; i++) {
-			ipa3_ctx->ctrl->icc_path[i] = of_icc_get(
-				&ipa3_ctx->master_pdev->dev,
-				resource_p->icc_path_name[i]);
-			if (IS_ERR(ipa3_ctx->ctrl->icc_path[i])) {
-				IPAERR("fail to register with bus mgr!\n");
-				result = PTR_ERR(ipa3_ctx->ctrl->icc_path[i]);
-				if (result != -EPROBE_DEFER) {
-					IPAERR("Failed to get path %s\n",
-						ipa3_ctx->master_pdev->name);
-				}
-				goto fail_bus_reg;
-			}
-		}
-	}
-
-	/* init active_clients_log after getting ipa-clk */
-	result = ipa3_active_clients_log_init();
-	if (result)
-		goto fail_init_active_client;
-
-	/* Need to change if GVM is to support multiple clients in the future */
-	ipa3_ctx->enable_clock_scaling = 0;
-	/* vote for svs2 on bootup */
-	ipa3_ctx->curr_ipa_clk_rate = ipa3_ctx->ctrl->ipa_clk_rate_svs2;
-
-	/* Enable ipa3_ctx->enable_napi_chain */
-	ipa3_ctx->enable_napi_chain = 1;
-
-	/* Initialize Page poll threshold. */
-	ipa3_ctx->page_poll_threshold = IPA_PAGE_POLL_DEFAULT_THRESHOLD;
-
-	/*Initialize number napi without prealloc buff*/
-	ipa3_ctx->ipa_max_napi_sort_page_thrshld = IPA_MAX_NAPI_SORT_PAGE_THRSHLD;
-	ipa3_ctx->page_wq_reschd_time = IPA_MAX_PAGE_WQ_RESCHED_TIME;
-
-	/* Use common page pool for Def/Coal pipe. */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_1)
-		ipa3_ctx->wan_common_page_pool = true;
-
-	/* setup IPA register access */
-	IPADBG("Mapping 0x%x\n", resource_p->ipa_mem_base +
-		ipa3_ctx->ctrl->ipa_reg_base_ofst);
-	ipa3_ctx->mmio = ioremap(resource_p->ipa_mem_base +
-			ipa3_ctx->ctrl->ipa_reg_base_ofst,
-			resource_p->ipa_mem_size);
-	if (!ipa3_ctx->mmio) {
-		IPAERR(":ipa-base ioremap err\n");
-		result = -EFAULT;
-		goto fail_remap;
-	}
-
-	IPADBG(
-	    "base(0x%x)+offset(0x%x)=(0x%x) mapped to (0x%p) with len (0x%x)\n",
-	    resource_p->ipa_mem_base,
-	    ipa3_ctx->ctrl->ipa_reg_base_ofst,
-	    resource_p->ipa_mem_base + ipa3_ctx->ctrl->ipa_reg_base_ofst,
-	    ipa3_ctx->mmio,
-	    resource_p->ipa_mem_size);
-
-	/* IPA version 3.0 IPAHAL used to load the firmwares and
-	 * there is no SMMU so IPAHAL is initialized here.*/
-	if (ipa3_ctx->ipa_hw_type == IPA_HW_v3_0) {
-		if (ipahal_init(ipa3_ctx->ipa_hw_type, ipa3_ctx->mmio,
-				ipa3_ctx->ipa_cfg_offset, &ipa3_ctx->master_pdev->dev)) {
-			IPAERR("fail to init ipahal\n");
-			result = -EFAULT;
-			goto fail_remap;
-		}
-	}
-
-	mutex_init(&ipa3_ctx->ipa3_active_clients.mutex);
-
-	/* Create workqueues for power management */
-	ipa3_ctx->power_mgmt_wq =
-		create_singlethread_workqueue("ipa_power_mgmt");
-	if (!ipa3_ctx->power_mgmt_wq) {
-		IPAERR("failed to create power mgmt wq\n");
-		result = -ENOMEM;
-		goto fail_gsi_map;
-	}
-
-	ipa3_ctx->transport_power_mgmt_wq =
-		create_singlethread_workqueue("transport_power_mgmt");
-	if (!ipa3_ctx->transport_power_mgmt_wq) {
-		IPAERR("failed to create transport power mgmt wq\n");
-		result = -ENOMEM;
-		goto fail_create_transport_wq;
-	}
-
-	mutex_init(&ipa3_ctx->transport_pm.transport_pm_mutex);
-
-	ipa3_ctx->tx_pkt_wrapper_cache =
-	   kmem_cache_create("IPA_TX_PKT_WRAPPER",
-			   sizeof(struct ipa3_tx_pkt_wrapper), 0, 0, NULL);
-	if (!ipa3_ctx->tx_pkt_wrapper_cache) {
-		IPAERR(":ipa tx pkt wrapper cache create failed\n");
-		result = -ENOMEM;
-		goto fail_tx_pkt_wrapper_cache;
-	}
-	ipa3_ctx->rx_pkt_wrapper_cache =
-	   kmem_cache_create("IPA_RX_PKT_WRAPPER",
-			   sizeof(struct ipa3_rx_pkt_wrapper), 0, 0, NULL);
-	if (!ipa3_ctx->rx_pkt_wrapper_cache) {
-		IPAERR(":ipa rx pkt wrapper cache create failed\n");
-		result = -ENOMEM;
-		goto fail_rx_pkt_wrapper_cache;
-	}
-
-	INIT_LIST_HEAD(&ipa3_ctx->intf_list);
-	spin_lock_init(&ipa3_ctx->intf_list_vpnum_lock);
-	INIT_LIST_HEAD(&ipa3_ctx->lan2lan_flt_list);
-	INIT_LIST_HEAD(&ipa3_ctx->msg_list);
-	INIT_LIST_HEAD(&ipa3_ctx->pull_msg_list);
-	init_waitqueue_head(&ipa3_ctx->msg_waitq);
-	mutex_init(&ipa3_ctx->msg_lock);
-
-	/* store wlan client-connect-msg-list */
-	INIT_LIST_HEAD(&ipa3_ctx->msg_wlan_client_list);
-	mutex_init(&ipa3_ctx->msg_wlan_client_lock);
-
-	/* store  ecm-connect-msg-list */
-	INIT_LIST_HEAD(&ipa3_ctx->msg_lan_list);
-	mutex_init(&ipa3_ctx->msg_lan_lock);
-
-	mutex_init(&ipa3_ctx->q6_proxy_clk_vote_mutex);
-	mutex_init(&ipa3_ctx->ipa_cne_evt_lock);
-	mutex_init(&ipa3_ctx->act_tbl_lock);
-	mutex_init(&ipa3_ctx->mhi_lock);
-
-	idr_init(&ipa3_ctx->ipa_idr);
-	spin_lock_init(&ipa3_ctx->idr_lock);
-
-	ipa3_ctx->cdev.class = class_create(DRV_NAME);
-
-	result = alloc_chrdev_region(&ipa3_ctx->cdev.dev_num, 0, 1, DRV_NAME);
-	if (result) {
-		IPAERR("alloc_chrdev_region err\n");
-		result = -ENODEV;
-		goto fail_alloc_chrdev_region;
-	}
-
-	ipa3_ctx->cdev.dev = device_create(ipa3_ctx->cdev.class, NULL,
-		 ipa3_ctx->cdev.dev_num, ipa3_ctx, DRV_NAME);
-	if (IS_ERR(ipa3_ctx->cdev.dev)) {
-		IPAERR(":device_create err.\n");
-		result = -ENODEV;
-		goto fail_device_create;
-	}
-
-	/* Register a wakeup source. */
-	ipa3_ctx->w_lock =
-		wakeup_source_register(&ipa_pdev->dev, "IPA_WS");
-	if (!ipa3_ctx->w_lock) {
-		IPAERR_RL("IPA wakeup source register failed\n");
-		result = -ENOMEM;
-		goto fail_w_source_register;
-	}
-	spin_lock_init(&ipa3_ctx->wakelock_ref_cnt.spinlock);
-
-	/* Initialize Power Management framework */
-	result = ipa_pm_v2x_init(&ipa3_res.pm_init);
-	if (result) {
-		IPAERR_RL("IPA PM initialization failed (%d)\n", -result);
-		result = -ENODEV;
-		goto fail_ipa_pm_init;
-	}
-	IPADBG("IPA power manager initialized\n");
-
-	INIT_LIST_HEAD(&ipa3_ctx->ipa_ready_cb_list);
-
-	init_completion(&ipa3_ctx->init_completion_obj);
-	init_completion(&ipa3_ctx->uc_loaded_completion_obj);
-
-	result = ipa3_dma_setup();
-	if (result) {
-		IPAERR("Failed to setup IPA DMA\n");
-		result = -ENODEV;
-		goto fail_ipa_dma_setup;
-	}
-
-	cdev = &ipa3_ctx->cdev.cdev;
-	cdev_init(cdev, &ipa3_drv_fops);
-	cdev->owner = THIS_MODULE;
-	cdev->ops = &ipa3_drv_fops;  /* from LDD3 */
-
-	result = cdev_add(cdev, ipa3_ctx->cdev.dev_num, 1);
-	if (result) {
-		IPAERR(":cdev_add err=%d\n", -result);
-		result = -ENODEV;
-		goto fail_cdev_add;
-	}
-	IPADBG("ipa cdev added successful. major:%d minor:%d\n",
-			MAJOR(ipa3_ctx->cdev.dev_num),
-			MINOR(ipa3_ctx->cdev.dev_num));
-
-	/* diag log tap (/dev/diag_ipa); non-fatal on failure. */
-	if (ipa3_diag_log_init())
-		IPAERR("Error: diag_ipa log init failed, continuing\n");
-	else
-		gsi_register_diag_sink(ipa3_diag_log_write);
-
-	/* Create the dummy netdev for LAN RX NAPI*/
-	ipa3_enable_napi_netdev();
-
-	result = ipa3_wwan_init();
-	if (result) {
-		IPAERR(":ipa3_wwan_init err=%d\n", -result);
-		result = -ENODEV;
-		goto fail_wwan_init;
-	}
-
-	ipa3_ctx->ipa_rmnet_notifier_list_internal = &ipa_rmnet_notifier_list;
-	spin_lock_init(&ipa3_ctx->notifier_lock);
-	ipa3_ctx->buff_above_thresh_for_def_pipe_notified = false;
-	ipa3_ctx->buff_above_thresh_for_coal_pipe_notified = false;
-	ipa3_ctx->buff_below_thresh_for_def_pipe_notified = false;
-	ipa3_ctx->buff_below_thresh_for_coal_pipe_notified = false;
-	ipa3_ctx->buff_above_thresh_for_ll_pipe_notified = false;
-	ipa3_ctx->buff_below_thresh_for_ll_pipe_notified = false;
-	ipa3_ctx->free_page_task_scheduled = false;
-
-	mutex_init(&ipa3_ctx->app_clock_vote.mutex);
-	mutex_init(&ipa3_ctx->ssr_lock);
-	ipa3_ctx->is_modem_up = false;
-	ipa3_ctx->mhi_ctrl_state = IPA_MHI_CTRL_NOT_SETUP;
-	ipa3_ctx->is_mhi_coal_set = false;
-	ipa3_ctx->wkup_enable=0;
-
-	IPADBG("IPA driver pre-init was successful.\n");
-	return 0;
-
-fail_wwan_init:
-	ipa3_disable_napi_netdev();
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_1)
-		ipa_odl_cleanup();
-	gsi_register_diag_sink(NULL);
-	ipa3_diag_log_cleanup();
-fail_cdev_add:
-fail_ipa_dma_setup:
-	ipa_pm_destroy();
-fail_w_source_register:
-	device_destroy(ipa3_ctx->cdev.class, ipa3_ctx->cdev.dev_num);
-fail_ipa_pm_init:
-	wakeup_source_unregister(ipa3_ctx->w_lock);
-	ipa3_ctx->w_lock = NULL;
-fail_device_create:
-	unregister_chrdev_region(ipa3_ctx->cdev.dev_num, 1);
-fail_alloc_chrdev_region:
-	idr_destroy(&ipa3_ctx->ipa_idr);
-	rset = &ipa3_ctx->reap_rt_tbl_set[IPA_IP_v6];
-	idr_destroy(&rset->rule_ids);
-	rset = &ipa3_ctx->reap_rt_tbl_set[IPA_IP_v4];
-	idr_destroy(&rset->rule_ids);
-	idr_destroy(&ipa3_ctx->rt_tbl_set[IPA_IP_v6].rule_ids);
-	idr_destroy(&ipa3_ctx->rt_tbl_set[IPA_IP_v4].rule_ids);
-	kmem_cache_destroy(ipa3_ctx->rx_pkt_wrapper_cache);
-fail_rx_pkt_wrapper_cache:
-	kmem_cache_destroy(ipa3_ctx->tx_pkt_wrapper_cache);
-fail_tx_pkt_wrapper_cache:
-	destroy_workqueue(ipa3_ctx->transport_power_mgmt_wq);
-fail_create_transport_wq:
-	destroy_workqueue(ipa3_ctx->power_mgmt_wq);
-fail_gsi_map:
-	if (ipa3_ctx->reg_collection_base)
-		iounmap(ipa3_ctx->reg_collection_base);
-	iounmap(ipa3_ctx->mmio);
-fail_remap:
-	ipa3_active_clients_log_destroy();
-	gsi_unmap_base();
-fail_init_active_client:
-	if (ipa3_clk)
-		clk_put(ipa3_clk);
-	ipa3_clk = NULL;
-fail_bus_reg:
-	for (i = 0; i < ipa3_ctx->icc_num_paths; i++)
-		if (IS_ERR_OR_NULL(ipa3_ctx->ctrl->icc_path[i])) {
-			ipa3_ctx->ctrl->icc_path[i] = NULL;
-			break;
-		} else {
-			icc_put(ipa3_ctx->ctrl->icc_path[i]);
-			ipa3_ctx->ctrl->icc_path[i] = NULL;
-		}
-
-fail_init_mem_partition:
-fail_bind:
-	kfree(ipa3_ctx->ctrl);
-	ipa3_ctx->ctrl = NULL;
-fail_mem_ctrl:
-	kfree(ipa3_ctx->ipa_tz_unlock_reg);
-	ipa3_ctx->ipa_tz_unlock_reg = NULL;
-fail_uc_file_alloc:
-	kfree(ipa3_ctx->gsi_fw_file_name);
-	ipa3_ctx->gsi_fw_file_name = NULL;
-fail_gsi_file_alloc:
-fail_mem_ctx:
-	IPAERR_RL("-- Function end - ipa.c\n\n");
 	return result;
 }
 
@@ -13887,8 +10048,7 @@ static int get_ipa_dts_pm_info(struct platform_device *pdev,
 	if (!of_find_property(pdev->dev.of_node,
 			"interconnects", NULL)) {
 		IPAERR("No interconnect info\n");
-		/* Temp disable, needs to bring back when interconnect will be supported in device tree */
-		//return -EFAULT;
+		return -EFAULT;
 	}
 
 	result = of_property_read_u32(pdev->dev.of_node,
@@ -13979,28 +10139,6 @@ static int get_ipa_dts_pm_info(struct platform_device *pdev,
 		return -EFAULT;
 	}
 
-	/* read turbo_l1 AB IB value */
-	result = of_property_read_u32_array(pdev->dev.of_node,
-			"qcom,turbo_l1",
-			ipa_drv_res->icc_clk_val[IPA_ICC_TURBO_L1],
-			ipa_drv_res->icc_num_paths *
-			IPA_ICC_TYPE_MAX);
-	if (result) {
-		IPAERR("invalid property qcom,turbo\n");
-		return -EFAULT;
-	}
-
-	/* read turbo_l3 AB IB value */
-	result = of_property_read_u32_array(pdev->dev.of_node,
-			"qcom,turbo_l3",
-			ipa_drv_res->icc_clk_val[IPA_ICC_TURBO_L3],
-			ipa_drv_res->icc_num_paths *
-			IPA_ICC_TYPE_MAX);
-	if (result) {
-		IPAERR("invalid property qcom,turbo\n");
-		return -EFAULT;
-	}
-
 	result = of_property_read_u32_array(pdev->dev.of_node,
 		"qcom,throughput-threshold",
 		ipa_drv_res->pm_init.default_threshold,
@@ -14084,7 +10222,6 @@ static void get_dts_tx_wrapper_cache_size(struct platform_device *pdev,
 		ipa_drv_res->tx_wrapper_cache_max_size);
 }
 
-
 static void get_dts_ipa_gen_rx_cmn_page_pool_sz_factor(struct platform_device *pdev,
                 struct ipa3_plat_drv_res *ipa_drv_res)
 {
@@ -14101,7 +10238,6 @@ static void get_dts_ipa_gen_rx_cmn_page_pool_sz_factor(struct platform_device *p
                 ipa_drv_res->ipa_gen_rx_cmn_page_pool_sz_factor);
 }
 
-
 static void get_dts_ipa_gen_rx_cmn_temp_pool_sz_factor(struct platform_device *pdev,
                 struct ipa3_plat_drv_res *ipa_drv_res)
 {
@@ -14116,6 +10252,22 @@ static void get_dts_ipa_gen_rx_cmn_temp_pool_sz_factor(struct platform_device *p
 
         IPADBG("ipa_gen_rx_cmn_temp_pool_sz_factor is set to %d",
                 ipa_drv_res->ipa_gen_rx_cmn_temp_pool_sz_factor);
+}
+
+static void get_dts_ipa_gen_rx_ll_page_pool_sz_factor(struct platform_device *pdev,
+                struct ipa3_plat_drv_res *ipa_drv_res)
+{
+        int result;
+
+        result = of_property_read_u32 (
+                pdev->dev.of_node,
+                "qcom,ipa-gen-rx-ll-pool-sz-factor",
+                &ipa_drv_res->ipa_gen_rx_ll_pool_sz_factor);
+        if (result)
+                ipa_drv_res->ipa_gen_rx_ll_pool_sz_factor = 0;
+
+        IPADBG("ipa_gen_rx_ll_pool_sz_factor is set to %d",
+                ipa_drv_res->ipa_gen_rx_ll_pool_sz_factor);
 }
 
 static void ipa_dts_get_ulso_data(struct platform_device *pdev,
@@ -14153,13 +10305,6 @@ static void ipa_dts_get_ulso_data(struct platform_device *pdev,
 	}
 	IPADBG("ulso_ip_id_max is set to %d",
 		ipa_drv_res->ulso_ip_id_max);
-}
-
-static void ipa_dts_get_iemac_data(struct platform_device *pdev,
-		struct ipa3_plat_drv_res *ipa_drv_res)
-{
-	ipa_drv_res->iemac_exist = of_property_read_bool(pdev->dev.of_node, "qcom,ipa-iemac");
-	IPADBG("iemac_exist = %d", ipa_drv_res->iemac_exist);
 }
 
 static int get_ipa_dts_configuration(struct platform_device *pdev,
@@ -14213,37 +10358,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 	ipa_drv_res->rmnet_ctl_enable = 0;
 	ipa_drv_res->rmnet_ll_enable = 0;
 	ipa_drv_res->ulso_wa = false;
-	ipa_drv_res->is_dual_pine_config = false;
-	ipa_drv_res->is_dual_wkk_config = false;
 	ipa_drv_res->coal_ipv4_id_ignore = true;
-	ipa_drv_res->ipa_v2x_vm = false;
-
-	ipa_drv_res->ipa_v2x_vm =
-		of_property_read_bool(pdev->dev.of_node,
-		"qcom,ipa-v2x-vm");
-	IPADBG(": ipa-v2x-vm = %s\n",
-		ipa_drv_res->ipa_v2x_vm
-		? "True" : "False");
-
-	result = of_property_read_u32(pdev->dev.of_node,
-					"gunyah-label", &ipa_drv_res->gunyah_label);
-	if (result) {
-		IPADBG("No gunyah-label info\n");
-		ipa_drv_res->gunyah_label = 0;
-	}
-	ipa_drv_res->filter_start_id = 0;
-
-	/*QMI Support for filter rule start id*/
-	result = of_property_read_u32(pdev->dev.of_node,"qcom,filter-start-id", &ipa_drv_res->filter_start_id);
-	if(result)
-	{
-		ipa_drv_res->filter_start_id = IPA_Q6_FLT_START_ID;
-		IPADBG("Default: qcom,filter-start-id = %d\n", ipa_drv_res->filter_start_id);
-	}
-	else
-	{
-		IPADBG("Found:qcom,filter-start-id = %d\n", ipa_drv_res->filter_start_id);
-	}
 
 	/* Get IPA HW Version */
 	result = of_property_read_u32(pdev->dev.of_node, "qcom,ipa-hw-ver",
@@ -14530,14 +10645,6 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 	IPADBG(": Enable tx polling = %s\n", ipa_drv_res->tx_poll
 		? "True" : "False");
 
-	/* disable napi related flags in auto */
-	if (ipa_drv_res->ipa_config_is_auto) {
-		IPADBG(" disalbe wan_skb_page/tx_napi/tx_poll on auto\n");
-		ipa_drv_res->ipa_wan_skb_page = false;
-		ipa_drv_res->tx_napi_enable = false;
-		ipa_drv_res->tx_poll = false;
-	}
-
 	if (ipa_drv_res->platform_type != IPA_PLAT_TYPE_APQ) {
 		ipa_drv_res->rmnet_ctl_enable =
 			of_property_read_bool(pdev->dev.of_node,
@@ -14582,6 +10689,13 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 		ipa_drv_res->ipa_mhi_proxy
 		? "True" : "False");
 
+	ipa_drv_res->ipa_wdi_opt_dpath =
+		of_property_read_bool(pdev->dev.of_node,
+		"qcom,ipa-wdi-opt-dpath");
+	IPADBG(": Use optimized datapath = %s\n",
+		ipa_drv_res->ipa_wdi_opt_dpath
+		? "True" : "False");
+
 	/* Get IPA wrapper address */
 	result = of_property_read_u32(pdev->dev.of_node, "qcom,ipa-cfg-offset",
 		&ipa_drv_res->ipa_cfg_offset);
@@ -14623,6 +10737,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 
 	/* Get IPA GSI IRQ number */
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0))
+	irq = 0;
 	resource = platform_get_resource_byname(pdev, IORESOURCE_IRQ,
 			"gsi-irq");
 	if (!resource) {
@@ -14799,13 +10914,11 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 		IPADBG(": found ipa_drv_res->ipa_wdi3_2g_holb_timeout = %u",
 			ipa_drv_res->ipa_wdi3_2g_holb_timeout);
 
-	if (!ipa_drv_res->ipa_v2x_vm) {
-		/* get IPA PM related information */
-		result = get_ipa_dts_pm_info(pdev, ipa_drv_res);
-		if (result) {
-			IPAERR("failed to get pm info from dts %d\n", result);
-			return result;
-		}
+	/* get IPA PM related information */
+	result = get_ipa_dts_pm_info(pdev, ipa_drv_res);
+	if (result) {
+		IPAERR("failed to get pm info from dts %d\n", result);
+		return result;
 	}
 
 	ipa_drv_res->wdi_over_pcie =
@@ -14898,12 +11011,6 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 	IPADBG(": secure-debug-check-action = %d\n",
 		   ipa_drv_res->secure_debug_check_action);
 
-	ipa_drv_res->cesta_enable =
-	    of_property_read_bool(pdev->dev.of_node,
-				  "qcom,cesta-enable");
-
-	IPADBG("CESTA Enabled = %d\n",
-		   ipa_drv_res->cesta_enable);
 
 	result = of_property_read_u32(
 		pdev->dev.of_node,
@@ -14921,7 +11028,9 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 
 	get_dts_ipa_gen_rx_cmn_page_pool_sz_factor(pdev, ipa_drv_res);
 
-        get_dts_ipa_gen_rx_cmn_temp_pool_sz_factor(pdev, ipa_drv_res);
+	get_dts_ipa_gen_rx_cmn_temp_pool_sz_factor(pdev, ipa_drv_res);
+
+	get_dts_ipa_gen_rx_ll_page_pool_sz_factor(pdev, ipa_drv_res);
 
 	ipa_dts_get_ulso_data(pdev, ipa_drv_res);
 
@@ -14935,20 +11044,6 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 		IPADBG(": found ipa_drv_res->max_num_smmu_cb = %d\n",
 			ipa_drv_res->max_num_smmu_cb);
 
-	ipa_drv_res->is_dual_pine_config =
-		of_property_read_bool(pdev->dev.of_node,
-		"qcom,use-dual-pine-config");
-	IPADBG(": Use dual pine config = %s\n",
-		ipa_drv_res->is_dual_pine_config
-		? "True" : "False");
-
-	ipa_drv_res->is_dual_wkk_config =
-		of_property_read_bool(pdev->dev.of_node,
-		"qcom,use-dual-wkk-config");
-	IPADBG(": Use dual wkk config = %s\n",
-		ipa_drv_res->is_dual_wkk_config
-		? "True" : "False");
-
 	result = of_property_read_u8(pdev->dev.of_node,
 					"qcom,coal-ipv4-id-ignore",
 					&ipa_drv_res->coal_ipv4_id_ignore);
@@ -14959,8 +11054,6 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 	IPADBG(": coal-ipv4-id-ignore = %s\n",
 			ipa_drv_res->coal_ipv4_id_ignore
 			? "True" : "False");
-
-	ipa_dts_get_iemac_data(pdev, ipa_drv_res);
 
 	return 0;
 }
@@ -14974,8 +11067,7 @@ static int ipa_smmu_perph_cb_probe(struct device *dev,
 	u32 add_map_size;
 	const u32 *add_map;
 	int i;
-	u32 iova_ap_mapping[4];
-	u32 geometry_ap_mapping[4];
+	u32 iova_ap_mapping[2];
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 	int mapping_config;
 #endif
@@ -15004,28 +11096,14 @@ static int ipa_smmu_perph_cb_probe(struct device *dev,
 	cb->va_start = cb->va_end  = cb->va_size = 0;
 	if (of_property_read_u32_array(
 			dev->of_node, "qcom,iommu-dma-addr-pool",
-			iova_ap_mapping, 4) == 0) {
-		cb->va_start = iova_ap_mapping[1];
-		cb->va_size  = iova_ap_mapping[3];
+			iova_ap_mapping, 2) == 0) {
+		cb->va_start = iova_ap_mapping[0];
+		cb->va_size  = iova_ap_mapping[1];
 		cb->va_end   = cb->va_start + cb->va_size;
 	}
 
 	IPADBG("CB %d PROBE dev=%pK va_start=0x%x va_size=0x%x\n",
 		   cb_type, dev, cb->va_start, cb->va_size);
-
-	if (of_property_read_u32_array(
-			dev->of_node, "qcom,iommu-geometry",
-			geometry_ap_mapping, 4) == 0) {
-		cb->geometry_start = geometry_ap_mapping[1];
-		cb->geometry_end  = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
-	} else {
-		IPADBG("sky CB PROBE Geometry not defined using max!\n");
-		cb->geometry_start = 0;
-		cb->geometry_end = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
-	}
-
-	IPADBG("CB PROBE dev=%pK geometry_start=0x%x geometry_end=0x%x\n",
-		   dev, cb->geometry_start, cb->geometry_end);
 
 	/*
 	 * Prior to these calls to iommu_domain_get_attr(), these
@@ -15040,16 +11118,15 @@ static int ipa_smmu_perph_cb_probe(struct device *dev,
 	 * further below acts accordingly...
 	 */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
-	mapping_config = 0;
-#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
+
 	mapping_config = qcom_iommu_get_mappings_configuration(cb->iommu_domain);
+
 	if (mapping_config < 0) {
 		IPAERR("No Mapping configuration found for CB %d\n", cb_type);
 	} else {
 		bypass = (mapping_config & QCOM_IOMMU_MAPPING_CONF_S1_BYPASS) ? 1 : 0;
 		fast = (mapping_config & QCOM_IOMMU_MAPPING_CONF_FAST) ? 1 : 0;
 	}
-#endif
 #else
 	iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_S1_BYPASS, &bypass);
 	iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_FAST, &fast);
@@ -15096,9 +11173,6 @@ static int ipa_smmu_perph_cb_probe(struct device *dev,
 	}
 
 	cb->done = true;
-	cb->next_addr = cb->va_end;
-	IPADBG("CB %d PROBE dev=%pK va_next=0x%x va_end=0x%x\n",
-		   cb_type, dev, cb->next_addr, cb->va_end);
 	return 0;
 }
 
@@ -15107,11 +11181,10 @@ static int ipa_smmu_uc_cb_probe(struct device *dev)
 	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_UC);
 	int bypass = 0;
 	int fast = 0;
-	u32 iova_ap_mapping[4];
+	u32 iova_ap_mapping[2];
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 	int mapping_config;
 #endif
-	u32 geometry_ap_mapping[4];
 
 	IPADBG("UC CB PROBE dev=%pK\n", dev);
 
@@ -15152,28 +11225,14 @@ static int ipa_smmu_uc_cb_probe(struct device *dev)
 	cb->va_start = cb->va_end  = cb->va_size = 0;
 	if (of_property_read_u32_array(
 			dev->of_node, "qcom,iommu-dma-addr-pool",
-			iova_ap_mapping, 4) == 0) {
-		cb->va_start = iova_ap_mapping[1];
-		cb->va_size  = iova_ap_mapping[3];
+			iova_ap_mapping, 2) == 0) {
+		cb->va_start = iova_ap_mapping[0];
+		cb->va_size  = iova_ap_mapping[1];
 		cb->va_end   = cb->va_start + cb->va_size;
 	}
 
 	IPADBG("UC CB PROBE dev=%pK va_start=0x%x va_size=0x%x\n",
 		   dev, cb->va_start, cb->va_size);
-
-	if (of_property_read_u32_array(
-			dev->of_node, "qcom,iommu-geometry",
-			geometry_ap_mapping, 4) == 0) {
-		cb->geometry_start = geometry_ap_mapping[1];
-		cb->geometry_end  = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
-	} else {
-		IPADBG("sky CB PROBE Geometry not defined using max!\n");
-		cb->geometry_start = 0;
-		cb->geometry_end = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
-	}
-
-	IPADBG("CB PROBE dev=%pK geometry_start=0x%x geometry_end=0x%x\n",
-		   dev, cb->geometry_start, cb->geometry_end);
 
 	/*
 	 * Prior to these calls to iommu_domain_get_attr(), these
@@ -15188,16 +11247,15 @@ static int ipa_smmu_uc_cb_probe(struct device *dev)
 	 * further below acts accordingly...
 	 */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
-        mapping_config = 0;
-#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
+
         mapping_config = qcom_iommu_get_mappings_configuration(cb->iommu_domain);
+
         if (mapping_config < 0) {
                 IPAERR("No Mapping configuration found for UC CB\n");
         } else {
                 bypass = (mapping_config & QCOM_IOMMU_MAPPING_CONF_S1_BYPASS) ? 1 : 0;
                 fast = (mapping_config & QCOM_IOMMU_MAPPING_CONF_FAST) ? 1 : 0;
         }
-#endif
 #else
         iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_S1_BYPASS, &bypass);
         iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_FAST, &fast);
@@ -15209,10 +11267,9 @@ static int ipa_smmu_uc_cb_probe(struct device *dev)
 
 	ipa3_ctx->uc_pdev = dev;
 	cb->done = true;
-	cb->next_addr = cb->va_end;
 	return 0;
 }
-#ifdef CONFIG_QCOM_SMEM
+
 static void ipa3_ap_iommu_unmap(struct ipa_smmu_cb_ctx *cb, const u32 *add_map, u32 add_map_size) {
 
 	int i, res;
@@ -15238,7 +11295,6 @@ static void ipa3_ap_iommu_unmap(struct ipa_smmu_cb_ctx *cb, const u32 *add_map, 
 		}
 	}
 }
-#endif
 static int ipa_smmu_ap_cb_probe(struct device *dev)
 {
 	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
@@ -15246,23 +11302,21 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 	int bypass = 0;
 	u32 add_map_size;
 	const u32 *add_map;
-	int i;
-#ifdef CONFIG_QCOM_SMEM
 	void *smem_addr;
 	size_t smem_size;
 	u32 ipa_smem_size = 0;
 	int ret;
+	int i;
 	unsigned long iova_p;
 	phys_addr_t pa_p;
 	u32 size_p;
 	phys_addr_t iova;
 	phys_addr_t pa;
-#endif
-	u32 iova_ap_mapping[4];
+	u32 iova_ap_mapping[2];
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 	int mapping_config;
 #endif
-	u32 geometry_ap_mapping[4];
+	u32 geometry_ap_mapping[2];
 
 	IPADBG("AP CB PROBE dev=%pK\n", dev);
 
@@ -15299,14 +11353,13 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 						"dma-coherent");
 	cb->dev   = dev;
 	cb->valid = true;
-	memset(&cb->m_map, 0, sizeof(cb->m_map));
 
 	cb->va_start = cb->va_end  = cb->va_size = 0;
 	if (of_property_read_u32_array(
 			dev->of_node, "qcom,iommu-dma-addr-pool",
-			iova_ap_mapping, 4) == 0) {
-		cb->va_start = iova_ap_mapping[1];
-		cb->va_size  = iova_ap_mapping[3];
+			iova_ap_mapping, 2) == 0) {
+		cb->va_start = iova_ap_mapping[0];
+		cb->va_size  = iova_ap_mapping[1];
 		cb->va_end   = cb->va_start + cb->va_size;
 	}
 
@@ -15314,13 +11367,13 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 		   dev, cb->va_start, cb->va_size);
 	if (of_property_read_u32_array(
 			dev->of_node, "qcom,iommu-geometry",
-			geometry_ap_mapping, 4) == 0) {
-		cb->geometry_start = geometry_ap_mapping[1];
-		cb->geometry_end  = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
+			geometry_ap_mapping, 2) == 0) {
+		cb->geometry_start = geometry_ap_mapping[0];
+		cb->geometry_end  = geometry_ap_mapping[1];
 	} else {
 		IPADBG("AP CB PROBE Geometry not defined using max!\n");
 		cb->geometry_start = 0;
-		cb->geometry_end = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
+		cb->geometry_end = 0xF0000000;
 	}
 
 	IPADBG("AP CB PROBE dev=%pK geometry_start=0x%x geometry_end=0x%x\n",
@@ -15339,16 +11392,15 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 	 * further below acts accordingly...
 	 */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
-        mapping_config = 0;
-#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
+
         mapping_config = qcom_iommu_get_mappings_configuration(cb->iommu_domain);
+
         if (mapping_config < 0) {
                 IPAERR("No Mapping configuration found for AP CB\n");
         } else {
                 bypass = (mapping_config & QCOM_IOMMU_MAPPING_CONF_S1_BYPASS) ? 1 : 0;
                 fast = (mapping_config & QCOM_IOMMU_MAPPING_CONF_FAST) ? 1 : 0;
         }
-#endif
 #else
         iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_S1_BYPASS, &bypass);
         iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_FAST, &fast);
@@ -15386,7 +11438,7 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 				IOMMU_READ | IOMMU_WRITE | IOMMU_MMIO);
 		}
 	}
-#ifdef CONFIG_QCOM_SMEM
+
 	ret = of_property_read_u32(dev->of_node, "qcom,ipa-q6-smem-size",
 					&ipa_smem_size);
 	if (ret) {
@@ -15448,7 +11500,7 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 		ret = ipa3_peripheral_stats_init((union ipa_peripheral_stats *) smem_addr);
 		if(ret)	IPAERR("IPA Peripheral stats init failure = %d ", ret);
 	}
-#endif
+
 	smmu_info.present[IPA_SMMU_CB_AP] = true;
 
 	cb->done = true;
@@ -15462,11 +11514,10 @@ static int ipa_smmu_11ad_cb_probe(struct device *dev)
 {
 	int bypass = 0;
 	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_11AD);
-	u32 iova_ap_mapping[4];
+	u32 iova_ap_mapping[2];
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 	int mapping_config;
 #endif
-	u32 geometry_ap_mapping[4];
 
 	IPADBG("11AD CB probe: dev=%pK\n", dev);
 
@@ -15488,39 +11539,23 @@ static int ipa_smmu_11ad_cb_probe(struct device *dev)
 	cb->va_start = cb->va_end  = cb->va_size = 0;
 	if (of_property_read_u32_array(
 			dev->of_node, "qcom,iommu-dma-addr-pool",
-			iova_ap_mapping, 4) == 0) {
-		cb->va_start = iova_ap_mapping[1];
-		cb->va_size  = iova_ap_mapping[3];
+			iova_ap_mapping, 2) == 0) {
+		cb->va_start = iova_ap_mapping[0];
+		cb->va_size  = iova_ap_mapping[1];
 		cb->va_end   = cb->va_start + cb->va_size;
 	}
 
 	IPADBG("11AD CB PROBE dev=%pK va_start=0x%x va_size=0x%x\n",
 		   dev, cb->va_start, cb->va_size);
-
-	if (of_property_read_u32_array(
-			dev->of_node, "qcom,iommu-geometry",
-			geometry_ap_mapping, 4) == 0) {
-		cb->geometry_start = geometry_ap_mapping[1];
-		cb->geometry_end  = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
-	} else {
-		IPADBG("sky CB PROBE Geometry not defined using max!\n");
-		cb->geometry_start = 0;
-		cb->geometry_end = cb->va_end + IPA_AP_CB_WLAN_END_MAPPING;
-	}
-
-	IPADBG("CB PROBE dev=%pK geometry_start=0x%x geometry_end=0x%x\n",
-		   dev, cb->geometry_start, cb->geometry_end);
-
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
-        mapping_config = 0;
-#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
+
         mapping_config = qcom_iommu_get_mappings_configuration(cb->iommu_domain);
+
         if (mapping_config < 0) {
                 IPAERR("No Mapping configuration found for 11AD CB\n");
         } else {
                 bypass = (mapping_config & QCOM_IOMMU_MAPPING_CONF_S1_BYPASS) ? 1 : 0;
         }
-#endif
 #else
         iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_S1_BYPASS, &bypass);
 #endif
@@ -15534,117 +11569,6 @@ static int ipa_smmu_11ad_cb_probe(struct device *dev)
 		cb->shared = true;
 	}
 	cb->done = true;
-	return 0;
-}
-
-static int ipa_smmu_v2x_cb_probe(struct device *dev)
-{
-	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_V2X);
-	int fast = 0;
-	int bypass = 0;
-	u32 iova_ap_mapping[4];
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
-	int mapping_config;
-#endif
-	u32 geometry_ap_mapping[4];
-
-	IPAERR("V2X CB PROBE dev=%pK\n", dev);
-
-	if (!smmu_info.present[IPA_SMMU_CB_V2X]) {
-		IPAERR("V2X SMMU is disabled");
-		return 0;
-	}
-
-	if (smmu_info.use_64_bit_dma_mask) {
-		if (dma_set_mask(dev, DMA_BIT_MASK(64)) ||
-			dma_set_coherent_mask(dev, DMA_BIT_MASK(64))) {
-			IPAERR("DMA set 64bit mask failed\n");
-			return -EOPNOTSUPP;
-		}
-	} else {
-		if (dma_set_mask(dev, DMA_BIT_MASK(32)) ||
-			dma_set_coherent_mask(dev, DMA_BIT_MASK(32))) {
-			IPAERR("DMA set 32bit mask failed\n");
-			return -EOPNOTSUPP;
-		}
-	}
-
-	IPADBG("V2X CB PROBE dev=%pK retrieving IOMMU mapping\n", dev);
-
-	cb->iommu_domain = iommu_get_domain_for_dev(dev);
-	if (IS_ERR_OR_NULL(cb->iommu_domain)) {
-		IPAERR_RL("could not get iommu domain\n");
-		return -EINVAL;
-	}
-	//IPADBG("V2X CB PROBE mapping retrieved - iommu_domain %d\n", cb->iommu_domain);
-
-	cb->is_cache_coherent = of_property_read_bool(dev->of_node,
-						"dma-coherent");
-	cb->dev   = dev;
-	cb->valid = true;
-
-	cb->va_start = cb->va_end  = cb->va_size = 0;
-	if (of_property_read_u32_array(
-			dev->of_node, "qcom,iommu-dma-addr-pool",
-			iova_ap_mapping, 4) == 0) {
-		cb->va_start = iova_ap_mapping[1];
-		cb->va_size  = iova_ap_mapping[3];
-		cb->va_end   = cb->va_start + cb->va_size;
-	}
-
-	IPADBG("V2X CB PROBE dev=%pK va_start=0x%x va_size=0x%x\n",
-		   dev, cb->va_start, cb->va_size);
-	if (of_property_read_u32_array(
-			dev->of_node, "qcom,iommu-geometry",
-			geometry_ap_mapping, 4) == 0) {
-		cb->geometry_start = geometry_ap_mapping[1];
-		cb->geometry_end  = geometry_ap_mapping[3];
-	} else {
-		IPAERR_RL("V2X CB PROBE Geometry not defined using max!\n");
-		cb->geometry_start = 0;
-		cb->geometry_end = 0xF0000000;
-	}
-
-	IPADBG("V2X CB PROBE dev=%pK geometry_start=0x%x geometry_end=0x%x\n",
-		   dev, cb->geometry_start, cb->geometry_end);
-
-	/*
-	 * Prior to these calls to iommu_domain_get_attr(), these
-	 * attributes were set in this function relative to dtsi values
-	 * defined for this driver.  In other words, if corresponding ipa
-	 * driver owned values were found in the dtsi, they were read and
-	 * set here.
-	 *
-	 * In this new world, the developer will use iommu owned dtsi
-	 * settings to set them there.  This new logic below, simply
-	 * checks to see if they've been set in dtsi.  If so, the logic
-	 * further below acts accordingly...
-	 */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
-        mapping_config = 0;
-#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
-        mapping_config = qcom_iommu_get_mappings_configuration(cb->iommu_domain);
-        if (mapping_config < 0) {
-                IPAERR("No Mapping configuration found for V2X CB\n");
-        } else {
-                bypass = (mapping_config & QCOM_IOMMU_MAPPING_CONF_S1_BYPASS) ? 1 : 0;
-                fast = (mapping_config & QCOM_IOMMU_MAPPING_CONF_FAST) ? 1 : 0;
-        }
-#endif
-#else
-        iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_S1_BYPASS, &bypass);
-        iommu_domain_get_attr(cb->iommu_domain, DOMAIN_ATTR_FAST, &fast);
-#endif
-	IPADBG("V2X CB PROBE dev=%pK DOMAIN ATTRS bypass=%d fast=%d\n",
-		   dev, bypass, fast);
-
-	ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_V2X] = (bypass != 0);
-	smmu_info.present[IPA_SMMU_CB_V2X] = true;
-
-	cb->done = true;
-	ipa3_ctx->pdev = dev;
-	cb->next_addr = cb->va_end;
-
 	return 0;
 }
 
@@ -15662,22 +11586,14 @@ static int ipa_smmu_cb_probe(struct device *dev, enum ipa_smmu_cb_type cb_type)
 		return ipa_smmu_ap_cb_probe(dev);
 	case IPA_SMMU_CB_WLAN:
 	case IPA_SMMU_CB_WLAN1:
-	case IPA_SMMU_CB_WLAN2:
 	case IPA_SMMU_CB_ETH:
 	case IPA_SMMU_CB_ETH1:
-	case IPA_SMMU_CB_ETH2:
 		return ipa_smmu_perph_cb_probe(dev, cb_type);
 	case IPA_SMMU_CB_UC:
 		ipa3_ctx->uc_pdev = &ipa3_ctx->master_pdev->dev;
 		return ipa_smmu_uc_cb_probe(dev);
 	case IPA_SMMU_CB_11AD:
 		return ipa_smmu_11ad_cb_probe(dev);
-	case IPA_SMMU_CB_V2X:
-		if (ipa3_ctx->ipa_v2x_vm) {
-			ipa3_ctx->pdev = &ipa3_ctx->master_pdev->dev;
-			return ipa_smmu_v2x_cb_probe(dev);
-		}
-                break;
 	case IPA_SMMU_CB_MAX:
 		IPAERR("Invalid cb_type\n");
 	}
@@ -15796,32 +11712,7 @@ static int ipa_smmu_update_fw_loader(void)
 					return result;
 				}
 
-				if (ipa3_ctx->ipa_v2x_vm) {
-					IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-					result = ipa3_v2x_vm_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
-					IPADBG("IPA post init done!");
-#ifdef CONFIG_GH_MSGQ
-					ipa3_msgq_send(IPA_MSG_TYPE_V2X_VM_INIT_DONE_IND, 0);
-#endif
-					IPADBG("send IPA_MSG_TYPE_V2X_VM_INIT_DONE_IND!");
-					/* Check if GVM SSR handling is required after GVM reset */
-					ipa3_v2x_vm_ssr_teardown_sys_pipe(IPA_CLIENT_APPS_WAN_V2X_PROD);
-					ipa3_v2x_vm_ssr_teardown_sys_pipe(IPA_CLIENT_APPS_WAN_V2X_CONS);
-					IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-				} else {
-#ifdef CONFIG_ECM_CONVERGENCE
-					mutex_lock(&ipa3_ctx->fw_load_data.lock);
-					if(!ipa3_ctx->fw_load_data.is_ipa_ini_init_done)
-					{
-						IPAERR("INI File not loaded avoid post init\n");
-						mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-						return -1;
-					}
-					mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-#endif
-					result = ipa3_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
-				}
-
+				result = ipa3_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
 				if (result) {
 					IPAERR("IPA post init failed %d\n", result);
 					return result;
@@ -15835,538 +11726,8 @@ static int ipa_smmu_update_fw_loader(void)
 		IPADBG("smmu is disabled\n");
 	}
 
-	IPADBG("ipa_smmu_update_fw_loader done !");
 	return 0;
 }
-
-/**
- * Determine if device HW is of PCIe endpoint flavor based on HW
- * embedded information.
- *
- * @param dev    device to check flavor of
- *
- * @return bool true if device HW is of PCIe endpoint falvor,
- *         false otherwise
- */
-static bool is_pcie_ep_falvor(struct device *dev)
-{
-	struct nvmem_cell *cell = NULL;
-	struct device_node *n = dev->of_node;
-	u32 fast_boot, fast_boot_mask = 0;
-	u8 *buf;
-	int res = 0, num_fast_boot_values = 0, i;
-	u32 fast_boot_values[16];
-
-        if(ipa3_ctx->ipa_config_is_mhi) {
-                pr_debug("IPA configured in MHI AUTO already\n");
-                return true;
-        }
-
-	if (!of_find_property(n, "nvmem-cells", NULL)) {
-		pr_err("nvmem-cells property is not defined in %s node\n", n->name);
-		of_node_put(n);
-		return false;
-	}
-	res = of_property_read_u32(n, "qcom,fast-boot-mask", &fast_boot_mask);
-	if (res) {
-		pr_err("qcom,fast-boot-mask property is not defined in %s node\n", n->name);
-		return false;
-	}
-	num_fast_boot_values = of_property_count_elems_of_size(n, "qcom,fast-boot-values",
-		sizeof(u32));
-	if (num_fast_boot_values < 0 || num_fast_boot_values > 16) {
-		pr_err("qcom,fast-boot-values number of values invalid\n");
-		return false;
-	}
-	pr_debug("num_fast_boot_values = %d\n", num_fast_boot_values);
-	res = of_property_read_u32_array(n, "qcom,fast-boot-values", fast_boot_values,
-		num_fast_boot_values);
-	if (res) {
-		pr_err("qcom,fast-boot-values array unexpected failure\n");
-		return false;
-	}
-	cell = nvmem_cell_get(dev, "boot_conf");
-	if (IS_ERR(cell)) {
-		pr_err("nvmem_cell_get failed on boot_conf\n");
-		return false;
-	}
-	buf = nvmem_cell_read(cell, NULL);
-	if (IS_ERR(buf)) {
-		pr_err("nvmem_cell_read failed on boot_conf\n");
-		nvmem_cell_put(cell);
-		return false;
-	}
-	fast_boot = (((*buf) & fast_boot_mask) >> ((ffs(fast_boot_mask)) - 1));
-	pr_debug("boot_conf = %x, fast_boot = %x\n", *buf, fast_boot);
-	kfree(buf);
-	nvmem_cell_put(cell);
-	for (i = 0; i < num_fast_boot_values; i++) {
-		if (fast_boot == fast_boot_values[i])
-			return true;
-	}
-
-	return false;
-}
-
-/**
- * struct property destructor
- *
- * @param p      Property to destroy
- */
-static void dt_node_property_destroy(struct property *p)
-{
-	if (!p)
-		return;
-	if (p->name) {
-		kfree(p->name);
-		p->name = NULL;
-	}
-	if (p->value) {
-		kfree(p->value);
-		p->value = NULL;
-	}
-}
-
-/**
- * struct property constructor.
- *
- * @param name   Property name
- * @param value  Property value
- *
- * @return struct property* Newly created property
- */
-static struct property *dt_node_property_create(const char *name, u8 *value)
-{
-	struct property *p = kzalloc(sizeof(*p), GFP_KERNEL);
-
-	if (!p) {
-		pr_err("kzalloc failed\n");
-		return NULL;
-	}
-	p->name = kstrdup(name, GFP_KERNEL);
-	if (!p->name) {
-		pr_err("kstrdup failed\n");
-		dt_node_property_destroy(p);
-		return NULL;
-	}
-	if (!value)
-		return p;
-	p->value = kstrdup(value, GFP_KERNEL);
-	if (!p->value) {
-		pr_err("kstrdup failed\n");
-		dt_node_property_destroy(p);
-		return NULL;
-	}
-	p->length = strnlen(p->value, 32) + 1;
-
-	return p;
-}
-
-/**
- * Create and add a property to a node.
- *
- * @param n      Device to add property to
- * @param name   Property name to add
- * @param value  Property value
- *
- * @return int 0 on success, a negative error value in case of
- *         an error.
- */
-static int ipa_dt_node_add_property(struct device_node *n, const char *name, u8 *value)
-{
-	struct property *p = NULL;
-
-	p = dt_node_property_create(name, value);
-	if (!p) {
-		pr_err("dt_node_property_create failed\n");
-		return -EINVAL;
-	}
-	if (of_add_property(n, p)) {
-		pr_err("of_add_property failed. name=%s\n", p->name);
-		dt_node_property_destroy(p);
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-/**
- * Set device tree properties to those of SMMU bypass mode. This
- * relies on IPA driver logic.
- *
- * @param n Pointer to a device tree node
- *
- * @return int 0 on success, a negative error value in case of
- *         an error.
- */
-static int ipa_dt_node_set_bypass_mode(struct device_node *n)
-{
-	struct property *p = NULL;
-
-	p = of_find_property(n, "dma-coherent", NULL);
-	if (p) {
-		if (of_remove_property(n, p)) {
-			pr_err("of_remove_property failed. name=%s\n", p->name);
-			return -EINVAL;
-		}
-	}
-	p = of_find_property(n, "qcom,iommu-dma", NULL);
-	if (p) {
-		pr_info("%s found in device tree under %s\n", p->name, n->name);
-		if (of_remove_property(n, p)) {
-			pr_err("of_remove_property failed. name=%s\n", p->name);
-			return -EINVAL;
-		}
-		if (ipa_dt_node_add_property(n, "qcom,iommu-dma", "bypass")) {
-			pr_err("ipa_dt_node_add_property failed\n");
-			return -EINVAL;
-		}
-	}
-
-	return 0;
-}
-
-/**
- * Find node by compatible property. In case there is a phandle
- * referencing another node in "qcom,iommu-group" property, find
- * that reference.
- *
- * @param from    The node to start searching from
- * @param compatible The name string to match against
- *
- * @return struct device_node* A node pointer with refcount
- *         incremented, use of_node_put() on it when done.
- */
-static struct device_node* ipa_dt_find_node_and_phandle(struct device_node *from,
-	const char *compatible, const char *ph_name)
-{
-	struct device_node *n = NULL, *np = NULL;
-
-	n = of_find_compatible_node(from, NULL, compatible);
-	if (n) {
-		pr_info("%s found in device tree under %s\n", n->name, from->name);
-		np = of_parse_phandle(n, ph_name, 0);
-		if (np) {
-			pr_info("%s found in device tree under %s\n", np->name, n->name);
-			of_node_put(n);
-			n = np;
-		}
-	}
-
-	return n;
-}
-
-/**
- * Handle SMMU configuration at run-time according to HW flavor.
- *
- * @param dev    Device to set SMMU configuration on
- *
- * @return int 0 on success, a negative error value in case of
- *         an error.
- */
-static int handle_smmu_dynamic_cfg(struct device *dev)
-{
-	struct device_node *n = NULL;
-	size_t i;
-	int res = 0;
-
-	if (!is_pcie_ep_falvor(dev))
-		return 0;
-	for (i = 0; i < ARRAY_SIZE(ipa_plat_smmu_match); i++) {
-		n = ipa_dt_find_node_and_phandle(dev->of_node, ipa_plat_smmu_match[i].compatible,
-			"qcom,iommu-group");
-		if (n) {
-			pr_info("%s found in device tree under %s\n", n->name, dev->of_node->name);
-			res = ipa_dt_node_set_bypass_mode(n);
-			of_node_put(n);
-			if (res) {
-				pr_err("ipa_dt_node_set_bypass_mode failed\n");
-				return res;
-			}
-		}
-	}
-        if (!ipa3_ctx->ipa_config_is_mhi) {
-                res = ipa_dt_node_add_property(dev->of_node, "qcom,use-ipa-in-mhi-mode", NULL);
-                if (res) {
-                        pr_err("ipa_dt_node_add_property failed\n");
-                        return res;
-                }
-        }
-
-	return 0;
-}
-
-#ifdef CONFIG_ECM_CONVERGENCE
-static int ipa_validate_ini_config(struct ipa3_plat_drv_res *ipa_drv_res)
-{
-	int vlan_count = 0;
-	// Check count for VLAN interfaces
-	if (ipa_drv_res->use_vlan_eth_emac_config) vlan_count++;
-	if (ipa_drv_res->use_vlan_eth0_config) vlan_count++;
-	if (ipa_drv_res->use_vlan_eth1_config) vlan_count++;
-	if (ipa_drv_res->use_vlan_rndis_config) vlan_count++;
-	if (ipa_drv_res->use_vlan_ecm_config) vlan_count++;
-	if (ipa_drv_res->use_vlan_mhi_eth_config) vlan_count++;
-
-	//Validate VLAN configuration limits
-	if (vlan_count >= IPA_VLAN_IF_MAX) {
-		IPAERR("Too many VLAN interfaces enabled: %d (max: %d)\n",
-			vlan_count, IPA_VLAN_IF_MAX);
-		return -EINVAL;
-	}
-	//Validate MHI and IPSec mutual exclusion
-	if (ipa_drv_res->use_mhi_config && ipa_drv_res->use_ipsec_config) {
-		IPAERR("MHI and IPSec cannot be enabled simultaneously\n");
-		return -EINVAL;
-	}
-	return 0;
-}
-
-static void ipa_populate_ini_values(struct ipa3_plat_drv_res *ipa_drv_res)
-{
-	int res = 0;
-
-	if (!ipa3_ctx) {
-		IPAERR("global context in not allocated\n");
-		return;
-	}
-
-	// Validate configuration before applying
-	res = ipa_validate_ini_config(ipa_drv_res);
-	if (res) {
-		IPAERR("INI configuration validation failed: %d\n", res);
-		return;
-	}
-
-	if (ipa3_ctx->platform_type == IPA_PLAT_TYPE_MDM) {
-		/* check MHI configurations*/
-		if(ipa_drv_res->use_mhi_config) {
-			ipa3_ctx->ipa_config_is_mhi = ipa_drv_res->use_mhi_config;
-			IPAERR("Use mhi config is %d\n", ipa3_ctx->ipa_config_is_mhi);
-		}
-		if(ipa_drv_res->use_mhi_eth_config) {
-			ipa3_ctx->ipa_mhi_eth = ipa_drv_res->use_mhi_eth_config;
-			IPAERR("Use mhi_eth config is %d\n", ipa3_ctx->ipa_mhi_eth);
-		}
-
-#if IPA_ETH_API_VER >= 4
-		/* check Eth Qos configurations */
-		if(ipa_drv_res->use_eth_qos_config) {
-			ipa3_ctx->eth_qos = ipa_drv_res->use_eth_qos_config;
-			IPAERR("Use ethqos is %d\n", ipa3_ctx->eth_qos);
-		}
-#endif
-
-		/* check VLAN configurations */
-		if(ipa_drv_res->use_vlan_eth_emac_config) {
-			ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_EMAC] =
-				ipa_drv_res->use_vlan_eth_emac_config;
-			IPAERR("Use eth emac vlan is %d\n", ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_EMAC]);
-		}
-#if IPA_ETH_API_VER >= 2
-		if(ipa_drv_res->use_vlan_eth0_config) {
-			ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ETH0] =
-				ipa_drv_res->use_vlan_eth0_config;
-			IPAERR("Use eth0 vlan is %d\n", ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ETH0]);
-		}
-		if(ipa_drv_res->use_vlan_eth1_config) {
-			ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ETH1] =
-				ipa_drv_res->use_vlan_eth1_config;
-			IPAERR("Use eth1 vlan is %d\n", ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ETH1]);
-		}
-#endif
-		if(ipa_drv_res->use_vlan_rndis_config) {
-			ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_RNDIS] =
-				ipa_drv_res->use_vlan_rndis_config;
-			IPAERR("Use rndis vlan is %d\n", ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_RNDIS]);
-		}
-		if(ipa_drv_res->use_vlan_ecm_config) {
-			ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ECM] =
-				ipa_drv_res->use_vlan_ecm_config;
-			IPAERR("Use ecm vlan is %d\n", ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_ECM]);
-		}
-		if(ipa_drv_res->use_vlan_mhi_eth_config) {
-			ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_MHI_ETH] =
-				ipa_drv_res->use_vlan_mhi_eth_config;
-			IPAERR("Use mhi_eth vlan is %d\n", ipa3_ctx->vlan_mode_iface[IPA_VLAN_IF_MHI_ETH]);
-		}
-
-#if IPA_ETH_API_VER >= 3
-		/* check ezmesh config */
-		if(ipa_drv_res->use_ezmesh_config) {
-			ipa3_ctx->spcl_iface[IPA_VLAN_IF_ETH0] =
-				ipa_drv_res->use_ezmesh_config;
-			IPAERR("Use ezmesh config is %d\n", ipa3_ctx->spcl_iface[IPA_VLAN_IF_ETH0]);
-		}
-
-		/* check tsn config */
-		if(ipa_drv_res->use_tsn_config) {
-			ipa3_ctx->tsn_iface =
-				ipa_drv_res->use_tsn_config;
-			IPAERR("Use tsn config is %d\n", ipa3_ctx->tsn_iface);
-		}
-#endif
-		/* check rdkb config */
-		if(ipa_drv_res->use_rdkb_config)
-		{
-			ipa3_ctx->ipa_config_is_rdkb =
-				ipa_drv_res->use_rdkb_config;
-			ipa3_ctx->enable_napi_chain = 0;
-			IPAERR("Use rdkb config is %d\n", ipa3_ctx->ipa_config_is_rdkb);
-		}
-#if defined(CONFIG_IPA_IPSEC)
-		/* check ipsec config */
-		if(ipa_drv_res->use_ipsec_config)
-		{
-			if (ipa3_ctx->ipa_config_is_mhi) {
-				IPAERR("In MHI mode IPSEC enable not required\n");
-			}
-			else
-			{
-				ipa3_ctx->ipa_config_is_ipsec =
-					ipa_drv_res->use_ipsec_config;
-				res = ipa_ipsec_enable();
-				if (res)
-					IPAERR(":IPSEC enable failed (%d)\n", -res);
-				else
-					IPAERR(":IPSEC enable ok\n");
-			}
-		}
-#endif
-		/* check ipv6 nat config */
-		if (ipa_drv_res->use_ipv6_nat_config) {
-			IPADBG("Use ipv6 nat config is %d\n", ipa_drv_res->use_ipv6_nat_config);
-			ipa3_ctx->use_ipv6_nat_config = ipa_drv_res->use_ipv6_nat_config;
-		}
-
-		if(ipa_drv_res->ipa_disable_per_flow_stats) {
-			IPADBG("Per flow stats disable: %d\n", ipa_drv_res->ipa_disable_per_flow_stats);
-			/* Use max supported connection if per flow stats disable */
-			ipa3_ctx->max_ipv4_accel_conn = IPA_MAX_ACCEL_CONNECTIONS_V4;
-			ipa3_ctx->max_ipv6_accel_conn = IPA_MAX_ACCEL_CONNECTIONS_V6;
-		}
-		else
-		{
-			/* Get Max v4 and v6 accelerate connections */
-			if (ipa_drv_res->max_ipv4_stats_accel_conn) {
-				IPADBG("Max IPv4 stats accelerate connection: %d\n", ipa_drv_res->max_ipv4_stats_accel_conn);
-				ipa3_ctx->max_ipv4_accel_conn = ipa_drv_res->max_ipv4_stats_accel_conn;
-			}
-			if (ipa_drv_res->max_ipv6_stats_accel_conn) {
-				IPADBG("Max IPv6 stats accelerate connection: %d\n", ipa_drv_res->max_ipv6_stats_accel_conn);
-				ipa3_ctx->max_ipv6_accel_conn = ipa_drv_res->max_ipv6_stats_accel_conn;
-			}
-		}
-
-		ipa3_ctx->ipa_wdi3_2g_holb_timeout = ipa_drv_res->ipa_wdi3_2g_holb_timeout;
-		ipa3_ctx->ipa_wdi3_5g_holb_timeout = ipa_drv_res->ipa_wdi3_5g_holb_timeout;
-		IPADBG("wdi3 2g holb timeout: %d\n", ipa_drv_res->ipa_wdi3_2g_holb_timeout);
-		IPADBG("wdi3 5g holb timeout: %d\n", ipa_drv_res->ipa_wdi3_5g_holb_timeout);
-		if (ipa3_ctx->ipa_config_is_auto) {
-			ipa3_ctx->ipa_wan_skb_page = false;
-			IPADBG("auto platform: wan skb page disabled\n");
-		} else {
-			ipa3_ctx->ipa_wan_skb_page = ipa_drv_res->ipa_wan_skb_page;
-			IPADBG("wan use skb page: %d\n", ipa_drv_res->ipa_wan_skb_page);
-		}
-		ipa3_ctx->ipa_lan_skb_page = ipa_drv_res->ipa_wan_skb_page;
-		IPAERR("lan use skb page: %d\n", ipa3_ctx->ipa_lan_skb_page);
-		if (ipa_drv_res->tx_wrapper_cache_max_size) {
-			ipa3_ctx->tx_wrapper_cache_max_size = ipa_drv_res->tx_wrapper_cache_max_size;
-			IPADBG("tx-wrapper-cache-max-size: %d\n", ipa_drv_res->tx_wrapper_cache_max_size);
-		}
-		if (ipa_drv_res->filter_start_id) {
-			ipa3_ctx->filter_start_id = ipa_drv_res->filter_start_id;
-			IPADBG("filter_start_id: %d\n", ipa_drv_res->filter_start_id);
-		}
-		if (ipa_drv_res->wan_rx_ring_size) {
-			ipa3_ctx->wan_rx_ring_size = ipa_drv_res->wan_rx_ring_size;
-			IPADBG("wan_rx_ring_size: %d\n", ipa_drv_res->wan_rx_ring_size);
-		}
-		if (ipa_drv_res->lan_rx_ring_size) {
-			ipa3_ctx->lan_rx_ring_size = ipa_drv_res->lan_rx_ring_size;
-			IPADBG("lan_rx_ring_size: %d\n", ipa_drv_res->lan_rx_ring_size);
-		}
-		if (ipa_drv_res->ipa_gen_rx_cmn_page_pool_sz_factor) {
-			ipa3_ctx->ipa_gen_rx_cmn_page_pool_sz_factor = ipa_drv_res->ipa_gen_rx_cmn_page_pool_sz_factor;
-			IPADBG("ipa_gen_rx_cmn_page_pool_sz_factor: %d\n", ipa_drv_res->ipa_gen_rx_cmn_page_pool_sz_factor);
-		}
-		if (ipa_drv_res->ipa_gen_rx_cmn_temp_pool_sz_factor) {
-			ipa3_ctx->ipa_gen_rx_cmn_temp_pool_sz_factor = ipa_drv_res->ipa_gen_rx_cmn_temp_pool_sz_factor;
-			IPADBG("ipa_gen_rx_cmn_temp_pool_sz_factor: %d\n", ipa_drv_res->ipa_gen_rx_cmn_temp_pool_sz_factor);
-		}
-	}
-
-	/* Set NAT Statistics Mode */
-	ipa3_ctx->nat_stats_mode = ipa_drv_res->nat_stats_mode;
-	ipa3_ctx->nat_stats_max_counters_v4 = ipa_drv_res->nat_stats_max_counters_v4;
-	ipa3_ctx->nat_stats_max_counters_v6 = ipa_drv_res->nat_stats_max_counters_v6;
-	/*
-	 * Authoritative INI copy. Ordering: ipa_populate_ini_values() always
-	 * runs before ipa3_post_init() reads ipa_disable_per_flow_stats (post_init
-	 * is gated on fw_load_data.is_ipa_ini_init_done). Pre-INI, the field
-	 * already holds the pre_init seed from resource_p (see ipa3_pre_init),
-	 * so it is never read uninitialized.
-	 */
-	ipa3_ctx->ipa_disable_per_flow_stats = ipa_drv_res->ipa_disable_per_flow_stats;
-
-	/* Pipes for which BE_FLOW (metadata bit 29) should not be set */
-	ipa3_ctx->disable_flow_control_mask = ipa_drv_res->disable_flow_control_mask;
-	IPADBG("disable_flow_control_mask: 0x%llx\n", ipa3_ctx->disable_flow_control_mask);
-
-	if (ipa_is_ready())
-		return;
-	ipa_fw_load_sm_handle_event(IPA_FW_LOAD_EVNT_FWFILE_READY);
-}
-
-static void ipa_ini_read_params_work(struct work_struct *work)
-{
-	int result = -1;
-	IPADBG("Retry INI parsing\n");
-	result = ipa_init_params_from_ini(ipa3_ctx->pdev,  &ipa3_res);
-	if(result)
-	{
-		mutex_lock(&ipa3_ctx->fw_load_data.lock);
-		if(ipa3_ctx->fw_load_data.num_retry_ini < 5)
-		{
-			ipa3_ctx->fw_load_data.num_retry_ini++;
-			IPAERR("INI parsing failed retry %d\n",ipa3_ctx->fw_load_data.num_retry_ini);
-			mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-			schedule_delayed_work(&ini_parse_work, msecs_to_jiffies(DELAY_BEFORE_FW_LOAD)); //delay of 500ms
-			return;
-		}
-		else
-		{
-			IPAERR("INI parsing failed after max retries\n");
-			IPAERR("Initializing with default config\n");
-			/* unlock and post init will be called at the end */
-		}
-	} else {
-		IPADBG("INI parsing successful\n");
-		ipa_populate_ini_values(&ipa3_res);
-		if (ipa3_ctx->ipa_config_is_auto) {
-			ipa3_ctx->ipa_wan_skb_page = false;
-			IPADBG("auto platform: wan skb page reset to false\n");
-		}
-		mutex_lock(&ipa3_ctx->fw_load_data.lock);
-		/* unlock and post init will be called at the end */
-	}
-	ipa3_ctx->fw_load_data.is_ipa_ini_init_done = true;
-	if(ipa3_ctx->fw_load_data.state != IPA_FW_LOAD_STATE_LOADED)
-	{
-		IPAERR("IPA FW not loaded skip post_init\n");
-		mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-		return;
-	}
-	mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-	result = ipa3_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
-	if (result) {
-		IPAERR("IPA post init failed %d\n", result);
-		return;
-	}
-}
-
-#endif
 
 int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 {
@@ -16375,11 +11736,8 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 	struct ipa_smmu_cb_ctx *cb;
 
 	/*
-	 * Linux platform core matches devices with their drivers by matching the DT device node's
-	 * "compatible" property against one of the strings in the string array field
-	 * of_match_table of struct dvice_driver. For each DT device node with "compatible"
-	 * property == one of struct dvice_driver.of_match_table strings struct dvice_driver.probe
-	 * will be called.
+	 * IPA probe function can be called for multiple times as the same probe
+	 * function handles multiple compatibilities
 	 */
 	pr_debug("ipa: IPA driver probing started for %s\n",
 		pdev_p->dev.of_node->name);
@@ -16388,15 +11746,6 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 		IPAERR("ipa3_ctx was not initialized\n");
 		return -EPROBE_DEFER;
 	}
-
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
-	ipa3_ctx->logbuf = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa", MINIDUMP_MASK);
-	if (ipa3_ctx->logbuf == NULL)
-		pr_err("failed to create IPC ipa log, continue...\n");
-	ipa3_ctx->logbuf_clk = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_clk", MINIDUMP_MASK);
-	if (ipa3_ctx->logbuf_clk == NULL)
-		pr_err("failed to create IPC ipa_clk log, continue...\n");
-#endif
 
 	if (ipa3_ctx->ipa_hw_type == 0) {
 
@@ -16422,17 +11771,6 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 
 	IPADBG("IPA driver probing started\n");
 	IPADBG("dev->of_node->name = %s\n", dev->of_node->name);
-	if (of_device_is_compatible(dev->of_node, "qcom,ipa-smmu-v2x-cb")) {
-		if (ipa3_ctx == NULL) {
-			IPAERR("ipa3_ctx was not initialized\n");
-			return -EPROBE_DEFER;
-		}
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_V2X);
-		cb->dev = dev;
-		smmu_info.present[IPA_SMMU_CB_V2X] = true;
-		ipa3_ctx->num_smmu_cb_probed++;
-		return ipa_smmu_update_fw_loader();
-	}
 
 	if (of_device_is_compatible(dev->of_node, "qcom,ipa-smmu-ap-cb")) {
 		if (ipa3_ctx == NULL) {
@@ -16470,18 +11808,6 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 		return ipa_smmu_update_fw_loader();
 	}
 
-	if (of_device_is_compatible(dev->of_node, "qcom,ipa-smmu-wlan2-cb")) {
-		if (ipa3_ctx == NULL) {
-			IPAERR("ipa3_ctx was not initialized\n");
-			return -EPROBE_DEFER;
-		}
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN2);
-		cb->dev = dev;
-		smmu_info.present[IPA_SMMU_CB_WLAN2] = true;
-		ipa3_ctx->num_smmu_cb_probed++;
-		return ipa_smmu_update_fw_loader();
-	}
-
 	if (of_device_is_compatible(dev->of_node, "qcom,ipa-smmu-eth-cb")) {
 		if (ipa3_ctx == NULL) {
 			IPAERR("ipa3_ctx was not initialized\n");
@@ -16502,18 +11828,6 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH1);
 		cb->dev = dev;
 		smmu_info.present[IPA_SMMU_CB_ETH1] = true;
-		ipa3_ctx->num_smmu_cb_probed++;
-		return ipa_smmu_update_fw_loader();
-	}
-
-	if (of_device_is_compatible(dev->of_node, "qcom,ipa-smmu-eth2-cb")) {
-		if (ipa3_ctx == NULL) {
-			IPAERR("ipa3_ctx was not initialized\n");
-			return -EPROBE_DEFER;
-		}
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH2);
-		cb->dev = dev;
-		smmu_info.present[IPA_SMMU_CB_ETH2] = true;
 		ipa3_ctx->num_smmu_cb_probed++;
 		return ipa_smmu_update_fw_loader();
 	}
@@ -16549,36 +11863,11 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 	    "qcom,smp2p-map-ipa-1-in"))
 		return ipa3_smp2p_probe(dev);
 
-        ipa3_ctx->ipa_config_is_mhi =
-			of_property_read_bool(dev->of_node,
-			"qcom,use-ipa-in-mhi-mode");
-	IPADBG(": ipa_mhi_dynamic_config (%s)\n",
-		ipa3_ctx->ipa_config_is_mhi
-		? "True" : "False");
-
-	result = handle_smmu_dynamic_cfg(dev);
-	if (result) {
-		IPAERR("handle_smmu_dynamic_cfg failed\n");
-		return result;
-	}
-
-	/*
-	 * Only the main "qcom,ipa" node reaches this point. Reset here, not at
-	 * the top of this function, or every sub-node probe call would wipe
-	 * the already-parsed INI values (ipa3_res is shared).
-	 */
-#ifdef CONFIG_ECM_CONVERGENCE
-	ipa_ini_set_all_defaults(&ipa3_res);
-#endif
 	result = get_ipa_dts_configuration(pdev_p, &ipa3_res);
 	if (result) {
 		IPAERR("IPA dts parsing failed\n");
 		return result;
 	}
-
-	/* LAN coal disabling for all modes*/
-	if (ipa3_res.ipa_mhi_dynamic_config || ipa3_ctx->ipa_config_is_mhi)
-		ipa3_res.lan_coal_enable = false;
 
 	/*
 	* Since we now know where the transport's registers live,
@@ -16627,66 +11916,19 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 		result = ipa3_pre_init(&ipa3_res, pdev_p);
 		if (result) {
 			IPAERR("ipa3_init failed\n");
-			goto err_check;
+			return result;
 		}
 		ipa_fw_load_sm_handle_event(IPA_FW_LOAD_EVNT_SMMU_DONE);
 		goto skip_repeat_pre_init;
 	}
 
 	/* Proceed to real initialization */
-	if (ipa3_res.ipa_v2x_vm) {
-		result = ipa3_v2x_vm_pre_init(&ipa3_res, pdev_p);
-	} else {
-		result = ipa3_pre_init(&ipa3_res, pdev_p);
-	}
-
+	result = ipa3_pre_init(&ipa3_res, pdev_p);
 	if (result) {
 		IPAERR("ipa3_init failed\n");
-		goto err_check;
-	}
-
-	if(!ipa3_ctx->ipa_config_is_auto && (ipa3_res.ipa_mhi_dynamic_config
-		|| ipa3_ctx->ipa_config_is_mhi))
-		ipa3_notify_ipacm_eth_pdu_enable();
-
-#ifdef CONFIG_GH_MSGQ
-	/* Initialize msgq for PVM and SVM */
-	ipa3_msgq_init();
-#endif
-#ifdef CONFIG_ECM_CONVERGENCE
-	result = ipa_init_params_from_ini(ipa3_ctx->pdev, &ipa3_res);
-	if(result) {
-		IPADBG("INI parsing failed schedule work to retry\n");
-		mutex_lock(&ipa3_ctx->fw_load_data.lock);
-		ipa3_ctx->fw_load_data.num_retry_ini = 1;//First retry for INI file load
-		mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-		INIT_DELAYED_WORK(&ini_parse_work, ipa_ini_read_params_work);
-		schedule_delayed_work(&ini_parse_work, msecs_to_jiffies(DELAY_BEFORE_FW_LOAD)); //delay of 500ms
-	} else {
-		IPADBG("INI parsing successful\n");
-		ipa_populate_ini_values(&ipa3_res);
-		mutex_lock(&ipa3_ctx->fw_load_data.lock);
-		ipa3_ctx->fw_load_data.is_ipa_ini_init_done = true;
-		if(ipa3_ctx->fw_load_data.state != IPA_FW_LOAD_STATE_LOADED)
-		{
-			IPAERR("IPA FW not loaded skip post_init\n");
-			mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-			goto skip_post_init;
-		}
-		mutex_unlock(&ipa3_ctx->fw_load_data.lock);
-		result = ipa3_post_init(&ipa3_res, ipa3_ctx->cdev.dev);
-		if (result) {
-			IPAERR("IPA post init failed %d\n", result);
-			return result;
-		}
-	}
-#endif
-skip_post_init:
-	result = ipa3_update_config((const char *)ipa_cfg);
-	if (result < 0) {
-		IPAERR("failed to update config\n");
 		return result;
 	}
+
 skip_repeat_pre_init:
 	result = of_platform_populate(pdev_p->dev.of_node,
 		ipa_plat_drv_match, NULL, &pdev_p->dev);
@@ -16695,30 +11937,10 @@ skip_repeat_pre_init:
 		return result;
 	}
 
-err_check:
-	if (result) {
-		if (result != -EPROBE_DEFER) {
-			IPAERR("ipa: ipa_plat_drv_probe failed\n");
-		} else {
-			gsi_unmap_base();
-		}
-	}
+	if (result && result != -EPROBE_DEFER)
+		IPAERR("ipa: ipa_plat_drv_probe failed\n");
 
 	return result;
-}
-
-void  ipa3_plat_drv_shutdown (struct platform_device *pdev_p)
-{
-	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v5_2) &&
-		(ipa3_ctx->platform_type == IPA_PLAT_TYPE_MDM)){
-
-	if(&(pdev_p->dev) != ipa3_ctx->pdev)
-		return;
-	IPAERR("IPA shutdown call \n");
-	ipa3_lcl_mdm_reboot_cb();
-	IPAERR("Exit \n");
-	}
-	return;
 }
 
 /**
@@ -16748,6 +11970,7 @@ int ipa3_ap_suspend(struct device *dev)
 		}
 	}
 
+
 #if IS_ENABLED(CONFIG_DEEPSLEEP)
 	if (pm_suspend_via_firmware()) {
 		IPADBG("Enter deepsleep suspend\n");
@@ -16756,7 +11979,7 @@ int ipa3_ap_suspend(struct device *dev)
 	}
 #endif
 	ipa_pm_deactivate_all_deferred();
-
+	atomic_set(&ipa3_ctx->is_suspend_mode_enabled, 1);
 	IPADBG("Exit\n");
 
 	return 0;
@@ -16779,7 +12002,7 @@ int ipa3_ap_freeze(struct device *dev)
 
 	IPADBG("Enter\n");
 
-	if (!of_device_is_compatible(dev->of_node,"qcom,ipa"))
+	if (!of_device_is_compatible(dev->of_node, "qcom,ipa"))
 		return 0;
 	/* In case there is a tx/rx handler in polling mode fail to suspend */
 	for (i = 0; i < ipa3_ctx->ipa_num_pipes; i++) {
@@ -16833,22 +12056,16 @@ EXPORT_SYMBOL(ipa_get_lan_rx_napi);
 static void ipa3_deepsleep_suspend(void)
 {
 	IPADBG("Entry\n");
-	if (ipa3_ctx->deepsleep) {
-		IPAERR("Already in deepsleep mode\n");
-		return;
-	}
 	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
 
+#if IS_ENABLED(CONFIG_DEEPSLEEP)
+	ipa_exit_callback();
+#endif
 	/* To allow default routing table delection using this flag */
 	ipa3_ctx->deepsleep = true;
-	ipa3_usb_exit();
 	/*Disabling the LAN NAPI*/
 	ipa3_disable_napi_lan_rx();
-#if defined(CONFIG_IPA_IPSEC)
-	/* Clean up IPsec */
-	ipa_ipsec_cleanup();
-#endif
-	/*NOt allow uC related operations until uC load again*/
+	/*Not allow uC related operations until uC load again*/
 	ipa3_ctx->uc_ctx.uc_loaded = false;
 	/*Disconnecting LAN PROD/LAN CONS/CMD PROD apps pipes*/
 	ipa3_teardown_apps_pipes();
@@ -16857,7 +12074,6 @@ static void ipa3_deepsleep_suspend(void)
 	/*Destroying filter table ids*/
 	ipa3_destroy_flt_tbl_idrs();
 	/*Disabling IPA interrupt*/
-	ipa3_remove_interrupt_handler(IPA_ERROR_FATAL_IRQ);
 	ipa3_remove_interrupt_handler(IPA_TX_SUSPEND_IRQ);
 	ipa3_interrupts_destroy(ipa3_res.ipa_irq, &ipa3_ctx->master_pdev->dev);
 	ipa3_uc_interface_destroy();
@@ -16869,11 +12085,9 @@ static void ipa3_deepsleep_suspend(void)
 	/*Destroying ipa hal module*/
 	ipahal_destroy();
 	ipa3_ctx->ipa_initialization_complete = false;
+	ipa3_unregister_panic_hdlr();
+	ipa3_wigig_deinit_i();
 	ipa3_debugfs_remove();
-#ifndef CONFIG_DEBUG_FS
-	ipa_sysfs_deinit();
-#endif
-	ipa_rc_deinit();
 	/*Unloading IPA FW to allow FW load in resume*/
 	ipa3_pil_unload_ipa_fws();
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
@@ -16886,16 +12100,10 @@ static void ipa3_deepsleep_resume(void)
 	IPADBG("Entry\n");
 	/*After deeplseep exit we shouldn't allow delete the default routing table*/
 	ipa3_ctx->deepsleep = false;
+	ipa3_usb_register_ready_cb();
 	/*Scheduling WQ to load IPA FW*/
-	if (ipa3_ctx->use_xbl_boot) {
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
-		queue_work(ipa3_ctx->transport_power_mgmt_wq,
-				&ipa3_xbl_init_work);
-#endif
-	} else {
-		queue_work(ipa3_ctx->transport_power_mgmt_wq,
-				&ipa3_fw_loading_work);
-	}
+	queue_work(ipa3_ctx->transport_power_mgmt_wq,
+		&ipa3_fw_loading_work);
 	IPADBG("Exit\n");
 }
 #endif
@@ -16955,20 +12163,11 @@ int ipa3_iommu_map(struct iommu_domain *domain,
 
 	/* make sure no overlapping */
 	if (domain == ipa3_get_smmu_domain()) {
-		if (ipa3_ctx->ipa_v2x_vm) {
-			cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_V2X);
-			if (iova >= cb->va_start && iova < cb->va_end) {
-				IPAERR("iommu V2X overlap addr 0x%lx\n", iova);
-				ipa_assert();
-				return -EFAULT;
-			}
-		} else {
-			cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
-			if (iova >= cb->va_start && iova < cb->va_end) {
-				IPAERR("iommu AP overlap addr 0x%lx\n", iova);
-				ipa_assert();
-				return -EFAULT;
-			}
+		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
+		if (iova >= cb->va_start && iova < cb->va_end) {
+			IPAERR("iommu AP overlap addr 0x%lx\n", iova);
+			ipa_assert();
+			return -EFAULT;
 		}
 	} else if (domain == ipa3_get_wlan_smmu_domain()) {
 		/* wlan is one time map */
@@ -16976,18 +12175,12 @@ int ipa3_iommu_map(struct iommu_domain *domain,
 	} else if (domain == ipa3_get_wlan1_smmu_domain()) {
 		/* wlan1 is one time map */
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN1);
-	} else if (domain == ipa3_get_wlan2_smmu_domain()) {
-		/* wlan1 is one time map */
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN2);
 	} else if (domain == ipa3_get_eth_smmu_domain()) {
 		/* eth is one time map */
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH);
 	} else if (domain == ipa3_get_eth1_smmu_domain()) {
 		/* eth1 is one time map */
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH1);
-	} else if (domain == ipa3_get_eth2_smmu_domain()) {
-		/* eth2 is one time map */
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH2);
 	} else if (domain == ipa3_get_11ad_smmu_domain()) {
 		/* 11ad is one time map */
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_11AD);
@@ -17016,9 +12209,8 @@ int ipa3_iommu_map(struct iommu_domain *domain,
 	if (cb->is_cache_coherent)
 		prot |= IOMMU_CACHE;
 
-	return iommu_map(domain, iova, paddr, size, prot, GFP_ATOMIC);
+    return iommu_map(domain, iova, paddr, size, prot, GFP_ATOMIC);
 }
-EXPORT_SYMBOL(ipa3_iommu_map);
 
 /**
  * ipa_get_smmu_params()- Return the ipa3 smmu related params.
@@ -17057,11 +12249,6 @@ int ipa_get_smmu_params(struct ipa_smmu_in_params *in,
 			!(ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP] ||
 			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_WLAN1]);
 		break;
-	case IPA_SMMU_WLAN2_CLIENT:
-		is_smmu_enable =
-			!(ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP] ||
-			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_WLAN2]);
-		break;
 	case IPA_SMMU_ETH_CLIENT:
 		is_smmu_enable =
 			!(ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP] ||
@@ -17071,11 +12258,6 @@ int ipa_get_smmu_params(struct ipa_smmu_in_params *in,
 		is_smmu_enable =
 			!(ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP] ||
 			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_ETH1]);
-		break;
-	case IPA_SMMU_ETH2_CLIENT:
-		is_smmu_enable =
-			!(ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP] ||
-			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_ETH2]);
 		break;
 	case IPA_SMMU_WIGIG_CLIENT:
 		is_smmu_enable = !(ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_UC] ||
@@ -17122,21 +12304,45 @@ int ipa_get_smmu_params(struct ipa_smmu_in_params *in,
 }
 EXPORT_SYMBOL(ipa_get_smmu_params);
 
+#define MAX_LEN 96
+
 void ipa_pc_qmp_enable(void)
 {
+	char buf[MAX_LEN] = "{class: bcm, res: ipa_pc, val: 1}";
+	struct qmp_pkt pkt;
 	int ret = 0;
-
-	if (!ipa3_ctx->qmp)
-		return;
+	struct ipa3_pc_mbox_data *mbox_data = &ipa3_ctx->pc_mbox;
 
 	IPADBG("Enter\n");
 
-	ret = qmp_send(ipa3_ctx->qmp, "{class: bcm, res: ipa_pc, val: 1}");
+	/* prepare the mailbox struct */
+	mbox_data->mbox_client.dev = &ipa3_ctx->master_pdev->dev;
+	mbox_data->mbox_client.tx_block = true;
+	mbox_data->mbox_client.tx_tout = MBOX_TOUT_MS;
+	mbox_data->mbox_client.knows_txdone = false;
 
-	if (ret)
-		IPAERR("Error enabling IPA PC: %d", ret);
+	mbox_data->mbox = mbox_request_channel(&mbox_data->mbox_client, 0);
+	if (IS_ERR(mbox_data->mbox)) {
+		ret = PTR_ERR(mbox_data->mbox);
+		if (ret != -EPROBE_DEFER)
+			IPAERR("mailbox channel request failed, ret=%d\n", ret);
 
-	IPADBG("Exit\n");
+		return;
+	}
+
+	/* prepare the QMP packet to send */
+	pkt.size = MAX_LEN;
+	pkt.data = buf;
+
+	/* send the QMP packet to AOP */
+	ret = mbox_send_message(mbox_data->mbox, &pkt);
+	if (ret < 0)
+		IPAERR("qmp message send failed, ret=%d\n", ret);
+
+	if (mbox_data->mbox) {
+		mbox_free_channel(mbox_data->mbox);
+		mbox_data->mbox = NULL;
+	}
 }
 
 /**************************************************************
@@ -17145,7 +12351,6 @@ void ipa_pc_qmp_enable(void)
 
 int ipa3_pci_drv_probe(struct pci_dev *pci_dev, const struct pci_device_id *ent)
 {
-#ifdef CONFIG_PCI
 	int result;
 	struct ipa3_plat_drv_res *ipa_drv_res;
 	u32 bar0_offset;
@@ -17168,14 +12373,6 @@ int ipa3_pci_drv_probe(struct pci_dev *pci_dev, const struct pci_device_id *ent)
 		return -EPROBE_DEFER;
 	}
 
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
-	ipa3_ctx->logbuf = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa", MINIDUMP_MASK);
-	if (ipa3_ctx->logbuf == NULL)
-		pr_err("failed to create IPC log, continue...\n");
-	ipa3_ctx->logbuf_clk = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_clk", MINIDUMP_MASK);
-	if (ipa3_ctx->logbuf_clk == NULL)
-		pr_err("failed to create IPC ipa_clk log, continue...\n");
-#endif
 	if (ipa3_ctx->ipa_hw_type == 0) {
 		/* Get IPA HW Version */
 		result = of_property_read_u32(NULL,
@@ -17315,9 +12512,6 @@ int ipa3_pci_drv_probe(struct pci_dev *pci_dev, const struct pci_device_id *ent)
 	}
 
 	return result;
-#else
-	return 0;
-#endif
 }
 
 /*
@@ -17375,48 +12569,15 @@ subsys_initcall(ipa_module_init);
 
 static void __exit ipa_module_exit(void)
 {
-	/*
-	 * Unhook the GSI diag sink BEFORE anything else: gsi.ko outlives ipa.ko
-	 * (ipa depends on gsi), so a GSIDBG/GSIERR after this point must not call
-	 * ipa3_diag_log_write in about-to-be-freed ipa.ko text. Then tear down
-	 * /dev/diag_ipa so its fops are gone before the module text is unmapped.
-	 */
-	gsi_register_diag_sink(NULL);
-	ipa3_diag_log_cleanup();
-#ifdef CONFIG_GH_MSGQ
-	ipa3_msgq_deinit();
-#endif
-#ifndef CONFIG_DEBUG_FS
-	rmnet_ll_ipa3_sysfs_destroy();
-#endif
-#ifdef CONFIG_ARCH_SA525_HOSTVM
-	/* Only required in PVM + GVM mode. */
-	if (!ipa3_ctx->ipa_v2x_vm)
-		ipa3_pvm_deregister_v2x_pm();
-#endif
 	if (running_emulation)
 		pci_unregister_driver(&ipa_pci_driver);
 	platform_driver_unregister(&ipa_plat_drv);
 	if(ipa3_ctx->hw_stats) {
-		kvfree(ipa3_ctx->hw_stats);
+		kfree(ipa3_ctx->hw_stats);
 		ipa3_ctx->hw_stats = NULL;
 	}
-	ipa3_debug_log_destroy();
 	unregister_pm_notifier(&ipa_pm_notifier);
-#if defined(CONFIG_IPA_IPSEC)
-	/* Clean up IPsec */
-	ipa_ipsec_cleanup();
-#endif
-	{
-		struct ipa3_qos_config_node *node, *tmp;
-
-		list_for_each_entry_safe(node, tmp, &ipa3_ctx->qos_config_list, list) {
-			list_del(&node->list);
-			if (node->config.proc_ctx_hdl)
-				__ipa3_release_hdr_proc_ctx(node->config.proc_ctx_hdl);
-			kfree(node);
-		}
-	}
+	ipa_ssr_driver_dump_deinit();
 	kfree(ipa3_ctx);
 	ipa3_ctx = NULL;
 }

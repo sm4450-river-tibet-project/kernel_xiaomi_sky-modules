@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _IPA_DEFS_H_
@@ -34,11 +33,6 @@
  * @ttl_update: bool to indicate whether TTL update is needed or not.
  * @qos_class: QOS classification value.
  * @skip_ingress: bool to skip ingress policing.
- * @esp_after_udp: bool for ESP after UDP (NAT-T) rules
- * @rule_type: enum rule type (IP, ETH, Etc.)
- * @cnt_idx2: high byte of the IPAv7.0+ stats index; unlike filtering,
- *  this extends cnt_idx rather than replacing it.
- * @hpc_fetch_len: HPC fetch length (for inline header insertion HPC)
  */
 struct ipa_rt_rule_i {
 	enum ipa_client_type dst;
@@ -55,11 +49,6 @@ struct ipa_rt_rule_i {
 	u8 ttl_update;
 	u8 qos_class;
 	u8 skip_ingress;
-	u8 esp_after_udp;
-	enum ipa_fltrt_rule_type rule_type;
-	u8 cnt_idx2;
-	u8 hpc_fetch_len;
-	u32 rt_rule_category;
 };
 
 /**
@@ -96,11 +85,6 @@ struct ipa_rt_rule_i {
  *  interrupt moderation
  * @ttl_update: bool to indicate whether TTL update is needed or not.
  * @qos_class: QOS classification value.
- * @esp_after_udp: bool for ESP after UDP (NAT-T) rules
- * @rule_type: enum rule type (IP, ETH, Etc.)
- * @cnt_idx_v2: full IPAv7.0+ stats index, replacing cnt_idx when non-zero;
- *  unlike routing, it is not a high-byte extension. Layout-compatible with
- *  ipa_flt_rule_v2.cnt_idx_v2.
  */
 struct ipa_flt_rule_i {
 	u8 retain_hdr;
@@ -121,9 +105,6 @@ struct ipa_flt_rule_i {
 	u8 close_aggr_irq_mod;
 	u8 ttl_update;
 	u8 qos_class;
-	u8 esp_after_udp;
-	enum ipa_fltrt_rule_type rule_type;
-	u16 cnt_idx_v2;
 };
 
 #endif /* _IPA_DEFS_H_ */

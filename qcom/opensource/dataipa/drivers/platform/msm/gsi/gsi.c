@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022, 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/of.h>
@@ -25,9 +25,7 @@
 #include <linux/wait.h>
 #include <linux/delay.h>
 #include <linux/version.h>
-#if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
 #include <soc/qcom/minidump.h>
-#endif
 
 #define CREATE_TRACE_POINTS
 #include "gsi_trace.h"
@@ -54,31 +52,24 @@
 #define GSI_MSB(num) ((u32)((num & GSI_MSB_MASK) >> 32))
 #define GSI_LSB(num) ((u32)(num & GSI_LSB_MASK))
 
-#define GSI_INST_RAM_FW_VER_OFFSET			(0)
-#define GSI_INST_RAM_FW_VER_GSI_3_0_OFFSET	(64)
-#define GSI_INST_RAM_FW_VER_GSI_5_5_OFFSET	(66)
-#define GSI_INST_RAM_FW_VER_HW_MASK			(0xFC00)
-#define GSI_INST_RAM_FW_VER_HW_SHIFT		(10)
-#define GSI_INST_RAM_FW_VER_FLAVOR_MASK		(0x380)
-#define GSI_INST_RAM_FW_VER_FLAVOR_SHIFT	(7)
-#define GSI_INST_RAM_FW_VER_FW_MASK			(0x7f)
-#define GSI_INST_RAM_FW_VER_FW_SHIFT		(0)
-
 #define GSI_FC_NUM_WORDS_PER_CHNL_SHRAM		(20)
 #define GSI_FC_STATE_INDEX_SHRAM			(7)
 #define GSI_FC_PENDING_MASK					(0x00080000)
 
 #define GSI_NTN3_PENDING_DB_AFTER_RB_MASK 18
 #define GSI_NTN3_PENDING_DB_AFTER_RB_SHIFT 1
-/* FOR_SEQ_LOW channel scratch: (((8 * (pipe_id * ctx_size + offset_lines)) + 0) / 4) */
-#define GSI_GSI_SHRAM_n_EP_FOR_SEQ_LOW_N_GET(ep_id)  ((8 * (ep_id * 10 + 9)) / 4)
 /* FOR_SEQ_HIGH channel scratch: (((8 * (pipe_id * ctx_size + offset_lines)) + 4) / 4) */
 #define GSI_GSI_SHRAM_n_EP_FOR_SEQ_HIGH_N_GET(ep_id) (((8 * (ep_id * 10 + 9)) + 4) / 4)
 
+#define IPA_GSI_OFFSET_WORDS_SCRATCH_FOR_SEQ_HIGH_5_5 19
+#define IPA_NUM_BYTES_PER_CHNL_SHRAM_5_5 20
+
 #ifndef CONFIG_DEBUG_FS
-extern int gsi_sysfs_init(void);
-extern void gsi_sysfs_destroy(void);
+void gsi_debugfs_init(void)
+{
+}
 #endif
+
 static const struct of_device_id msm_gsi_match[] = {
 	{ .compatible = "qcom,msm_gsi", },
 	{ },
@@ -92,22 +83,8 @@ static bool running_emulation;
 #endif
 
 struct gsi_ctx *gsi_ctx;
+EXPORT_SYMBOL_GPL(gsi_ctx);
 
-/*
- * Optional DIAG tap, registered by ipa.ko (see gsi.h). NULL until ipa's
- * diag-log facility comes up, so the GSI log macros are a no-op by default.
- * Plain pointer: written once at ipa init / cleared at cleanup, read in the
- * NULL-safe macro path; a stale read is harmless (ipa3_diag_log_write itself
- * re-validates its own context).
- */
-gsi_diag_sink_fn gsi_diag_sink;
-EXPORT_SYMBOL(gsi_diag_sink);
-
-void gsi_register_diag_sink(gsi_diag_sink_fn fn)
-{
-	WRITE_ONCE(gsi_diag_sink, fn);
-}
-EXPORT_SYMBOL(gsi_register_diag_sink);
 
 static union __packed gsi_channel_scratch __gsi_update_mhi_channel_scratch(
 	unsigned long chan_hdl, struct __packed gsi_mhi_channel_scratch mscr);
@@ -369,7 +346,6 @@ static void gsi_handle_ch_ctrl(int ee)
 			GSIDBG("ch %x\n", ch);
 			for (i = 0; i < GSI_STTS_REG_BITS; i++) {
 				if ((1 << i) & ch) {
-					/* return once find ch in one of max_k */
 					ch_hdl = i + (GSI_STTS_REG_BITS * k);
 					if (ch_hdl >= gsi_ctx->max_ch ||
 						ch_hdl >= GSI_CHAN_MAX) {
@@ -387,7 +363,6 @@ static void gsi_handle_ch_ctrl(int ee)
 						ch_hdl, ctx->state);
 					complete(&ctx->compl);
 					gsi_ctx->ch_dbg[ch_hdl].cmd_completed++;
-					return;
 				}
 			}
 		}
@@ -590,9 +565,10 @@ static void gsi_handle_glob_err(uint32_t err)
 		} else if (log->code == GSI_OUT_OF_RESOURCES_ERR) {
 			if (log->ee != gsi_ctx->per.ee) {
 				GSIERR("unexpected EE in event %d\n", log->ee);
+				GSI_ASSERT();
 			}
-			GSIERR("GSI_OUT_OF_RESOURCES_ERR in event\n");
-			GSI_ASSERT();
+			evt_notify.evt_id = GSI_EVT_OUT_OF_RESOURCES_ERR;
+			complete(&ev->compl);
 		} else if (log->code == GSI_UNSUPPORTED_INTER_EE_OP_ERR) {
 			evt_notify.evt_id = GSI_EVT_UNSUPPORTED_INTER_EE_OP_ERR;
 		} else if (log->code == GSI_EVT_RING_EMPTY_ERR) {
@@ -730,7 +706,7 @@ static void gsi_process_chan(struct gsi_xfer_compl_evt *evt,
 		 * Increment RP local only in polling context to avoid
 		 * sys len mismatch.
 		 */
-		if (!callback || (ch_ctx->props.dir == GSI_CHAN_DIR_TO_GSI &&
+		if (!callback || (ch_ctx->props.dir == CHAN_DIR_TO_GSI &&
 			!ch_ctx->props.tx_poll))
 			/* the element at RP is also processed */
 			gsi_incr_ring_rp(&ch_ctx->ring);
@@ -753,7 +729,7 @@ static void gsi_process_chan(struct gsi_xfer_compl_evt *evt,
 	 * channel will receive the IEOB interrupt and xfer pointer will be
 	 * overwritten. To avoid this process all data in polling context.
 	 */
-	if (!callback || (ch_ctx->props.dir == GSI_CHAN_DIR_TO_GSI &&
+	if (!callback || (ch_ctx->props.dir == CHAN_DIR_TO_GSI &&
 		!ch_ctx->props.tx_poll)) {
 		ch_ctx->stats.completed++;
 		ch_ctx->user_data[rp_idx].valid = false;
@@ -778,6 +754,11 @@ static void gsi_process_evt_re(struct gsi_evt_ctx *ctx,
 	struct gsi_xfer_compl_evt *evt;
 	struct gsi_chan_ctx *ch_ctx;
 
+	/*
+	 * RMB before reading event ring shared b/w IPA h/w & driver
+	 * ordering between IPA h/w store and CPU load.
+	 */
+	dma_rmb();
 	evt = (struct gsi_xfer_compl_evt *)(ctx->ring.base_va +
 			ctx->ring.rp_local - ctx->ring.base);
 	gsi_process_chan(evt, notify, callback);
@@ -786,7 +767,7 @@ static void gsi_process_evt_re(struct gsi_evt_ctx *ctx,
 	 * sys len mismatch.
 	 */
 	ch_ctx = &gsi_ctx->chan[evt->chid];
-	if (callback && (ch_ctx->props.dir == GSI_CHAN_DIR_FROM_GSI ||
+	if (callback && (ch_ctx->props.dir == CHAN_DIR_FROM_GSI ||
 		ch_ctx->props.tx_poll))
 		return;
 	gsi_incr_ring_rp(&ctx->ring);
@@ -823,7 +804,7 @@ static void gsi_ring_chan_doorbell(struct gsi_chan_ctx *ctx)
 	 * for TO_GSI channels the event ring doorbell is rang as part of
 	 * interrupt handling.
 	 */
-	if (ctx->evtr && ctx->props.dir == GSI_CHAN_DIR_FROM_GSI)
+	if (ctx->evtr && ctx->props.dir == CHAN_DIR_FROM_GSI)
 		gsi_ring_evt_doorbell(ctx->evtr);
 	ctx->ring.wp = ctx->ring.wp_local;
 
@@ -859,10 +840,8 @@ static void gsi_handle_ieob(int ee)
 			if (trace_gsi_qtimer_enabled())
 			{
 				uint64_t qtimer = 0;
-#ifdef CONFIG_ARM64
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 				qtimer = arch_timer_read_cntpct_el0();
-#endif
 #endif
 				trace_gsi_qtimer(qtimer, false, 0, ch, msk);
 			}
@@ -1041,29 +1020,25 @@ static void gsi_handle_inter_ee_ev_ctrl(int ee)
 
 static void gsi_handle_general(int ee)
 {
-	uint32_t val, en;
+	uint32_t val;
 	struct gsi_per_notify notify;
 	struct gsihal_reg_cntxt_gsi_irq_stts gsi_irq_stts;
-	struct gsihal_reg_cntxt_gsi_irq_stts gsi_irq_en;
 
 	val = gsihal_read_reg_n_fields(GSI_EE_n_CNTXT_GSI_IRQ_STTS,
 		ee, &gsi_irq_stts);
 
-	gsihal_read_reg_n_fields(GSI_EE_n_CNTXT_GSI_IRQ_EN,
-		ee, &gsi_irq_en);
-
 	notify.user_data = gsi_ctx->per.user_data;
 
-	if (gsi_irq_stts.gsi_mcs_stack_ovrflow & gsi_irq_en.gsi_mcs_stack_ovrflow)
+	if (gsi_irq_stts.gsi_mcs_stack_ovrflow)
 		notify.evt_id = GSI_PER_EVT_GENERAL_MCS_STACK_OVERFLOW;
 
-	if (gsi_irq_stts.gsi_cmd_fifo_ovrflow & gsi_irq_en.gsi_cmd_fifo_ovrflow)
+	if (gsi_irq_stts.gsi_cmd_fifo_ovrflow)
 		notify.evt_id = GSI_PER_EVT_GENERAL_CMD_FIFO_OVERFLOW;
 
-	if (gsi_irq_stts.gsi_bus_error & gsi_irq_en.gsi_bus_error)
+	if (gsi_irq_stts.gsi_bus_error)
 		notify.evt_id = GSI_PER_EVT_GENERAL_BUS_ERROR;
 
-	if (gsi_irq_stts.gsi_break_point & gsi_irq_en.gsi_break_point)
+	if (gsi_irq_stts.gsi_break_point)
 		notify.evt_id = GSI_PER_EVT_GENERAL_BREAK_POINT;
 
 	if (gsi_ctx->per.notify_cb)
@@ -1151,7 +1126,6 @@ static irqreturn_t gsi_isr(int irq, void *ctxt)
 	return IRQ_HANDLED;
 }
 
-#ifdef CONFIG_GENERIC_MSI_IRQ_DOMAIN
 static irqreturn_t gsi_msi_isr(int irq, void *ctxt)
 {
 	int ee = gsi_ctx->per.ee;
@@ -1175,10 +1149,8 @@ static irqreturn_t gsi_msi_isr(int irq, void *ctxt)
 
 	if (trace_gsi_qtimer_enabled()) {
 		uint64_t qtimer = 0;
-#ifdef CONFIG_ARM64
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 		qtimer = arch_timer_read_cntpct_el0();
-#endif
 #endif
 		trace_gsi_qtimer(qtimer, true, evt, 0, 0);
 	}
@@ -1219,7 +1191,6 @@ check_again:
 	spin_unlock_irqrestore(&evt_ctxt->ring.slock, flags);
 	return IRQ_HANDLED;
 }
-#endif
 
 static uint32_t gsi_get_max_channels(enum gsi_ver ver)
 {
@@ -1281,8 +1252,6 @@ static uint32_t gsi_get_max_event_rings(enum gsi_ver ver)
 	case GSI_VER_3_0:
 	case GSI_VER_5_2:
 	case GSI_VER_5_5:
-	case GSI_VER_6_0:
-	case GSI_VER_7_0:
 		gsihal_read_reg_n_fields(GSI_EE_n_GSI_HW_PARAM_4,
 			gsi_ctx->per.ee, &hw_param4);
 		max_ev = hw_param4.gsi_num_ev_per_ee;
@@ -1356,8 +1325,6 @@ EXPORT_SYMBOL(gsi_map_base);
 
 int gsi_unmap_base(void)
 {
-	gsihal_destroy();
-
 	if (!gsi_ctx) {
 		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
 		return -GSI_STATUS_NODEV;
@@ -1376,7 +1343,6 @@ int gsi_unmap_base(void)
 }
 EXPORT_SYMBOL(gsi_unmap_base);
 
-#ifdef CONFIG_GENERIC_MSI_IRQ_DOMAIN
 static void __gsi_msi_write_msg(struct msi_desc *desc, struct msi_msg *msg)
 {
 	u16 msi = 0;
@@ -1440,13 +1406,13 @@ static int __gsi_request_msi_irq(unsigned long msi)
 	set_bit(msi, gsi_ctx->msi.allocated);
 	return result;
 }
-#endif
 
 static int __gsi_allocate_msis(void)
 {
-#ifdef CONFIG_GENERIC_MSI_IRQ_DOMAIN
 	int result = 0;
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0))
 	struct msi_desc *desc = NULL;
+#endif
 	size_t size = 0;
 
 	/* Allocate all MSIs */
@@ -1471,7 +1437,6 @@ static int __gsi_allocate_msis(void)
 	for (unsigned long msi = 0; msi < gsi_ctx->msi.num; msi++) {
 		/* Save IRQ */
 		gsi_ctx->msi.irq[msi] = msi_get_virq(gsi_ctx->dev, msi);
-		GSIDBG("desc->irq =%d\n", desc->irq);
 #else
 	for_each_msi_entry(desc, gsi_ctx->dev) {
 		unsigned long msi = desc->platform.msi_index;
@@ -1509,9 +1474,6 @@ err_free_msis:
 	memset(gsi_ctx->msi.allocated, 0, size);
 
 	return result;
-#else
-	return GSI_STATUS_SUCCESS;
-#endif
 }
 
 int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
@@ -1550,6 +1512,9 @@ int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
 		GSIERR("per already registered\n");
 		return -GSI_STATUS_UNSUPPORTED_OP;
 	}
+
+	gsihal_destroy();
+	gsi_unmap_base();
 
 	spin_lock_init(&gsi_ctx->slock);
 	gsi_ctx->per = *props;
@@ -1642,13 +1607,8 @@ int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
 	}
 
 	if (running_emulation) {
-		if (gsi_ctx->per.ver < GSI_VER_7_0) {
-			GSIDBG("GSI SW ver register value 0x%x\n",
-				gsihal_read_reg_n(GSI_EE_n_GSI_SW_VERSION, 0));
-		} else {
-			GSIDBG("GSI SW ver register value 0x%x\n",
-				gsihal_read_reg_n(GSI_EE_n_GSI_MCS_CODE_VER, 0));
-		}
+		GSIDBG("GSI SW ver register value 0x%x\n",
+			gsihal_read_reg_n(GSI_EE_n_GSI_SW_VERSION, 0));
 		gsi_ctx->intcntrlr_mem_size =
 		    props->emulator_intcntrlr_size;
 		gsi_ctx->intcntrlr_base =
@@ -1696,7 +1656,6 @@ int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
 		goto err_iounmap;
 	}
 	gsi_ctx->max_ev = gsi_get_max_event_rings(gsi_ctx->per.ver);
-	BUG_ON(sizeof(gsi_ctx->evt_bmap) < bitmap_size(gsi_ctx->max_ev));
 	if (gsi_ctx->max_ev == 0) {
 		gsi_unmap_base();
 		if (running_emulation)
@@ -1727,18 +1686,14 @@ int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
 		goto err_iounmap;
 	}
 
-	bitmap_fill(gsi_ctx->evt_bmap, sizeof(gsi_ctx->evt_bmap) * BITS_PER_BYTE);
-	bitmap_clear(gsi_ctx->evt_bmap, 0, gsi_ctx->max_ev);
+	gsi_ctx->evt_bmap = ~((((unsigned long)1) << gsi_ctx->max_ev) - 1);
 
 	/* exclude reserved mhi events */
-	if (props->mhi_er_id_limits_valid) {
-		u32 low = props->mhi_er_id_limits[0];
-		u32 high = props->mhi_er_id_limits[1];
-		if (high >= gsi_ctx->max_ev)
-			high = gsi_ctx->max_ev - 1; // clamp to valid range
-		if (low <= high)
-		        bitmap_set(gsi_ctx->evt_bmap, low, high - low + 1);
-	}
+	if (props->mhi_er_id_limits_valid)
+		gsi_ctx->evt_bmap |=
+			((1 << (props->mhi_er_id_limits[1] + 1)) - 1) ^
+			((1 << (props->mhi_er_id_limits[0])) - 1);
+
 	/*
 	 * enable all interrupts but GSI_BREAK_POINT.
 	 * Inter EE commands / interrupt are no supported.
@@ -1766,12 +1721,6 @@ int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
 	gen_irq.gsi_mcs_stack_ovrflow = 1;
 	gen_irq.gsi_cmd_fifo_ovrflow = 1;
 	gen_irq.gsi_bus_error = 1;
-	if (gsi_ctx->per.ver >= GSI_VER_7_0) {
-		/* Masking GSI_BUS_ERROR irq as it usually fired first even
-		when it's not the first fatal error, hiding the actual error */
-		gen_irq.gsi_bus_error = 0;
-	}
-
 	gen_irq.gsi_break_point = 0;
 	gsihal_write_reg_n_fields(GSI_EE_n_CNTXT_GSI_IRQ_EN,
 		gsi_ctx->per.ee, &gen_irq);
@@ -1934,53 +1883,18 @@ int gsi_deregister_device(unsigned long dev_hdl, bool force)
 	__gsi_config_glob_irq(gsi_ctx->per.ee, ~0, 0);
 	__gsi_config_gen_irq(gsi_ctx->per.ee, ~0, 0);
 
-#if (KERNEL_VERSION(6, 8, 0) > LINUX_VERSION_CODE)
 	if (gsi_ctx->msi.num)
+#if (KERNEL_VERSION(6, 8, 0) > LINUX_VERSION_CODE)
 		platform_msi_domain_free_irqs(gsi_ctx->dev);
 #else
 		platform_device_msi_free_irqs_all(gsi_ctx->dev);
 #endif
 
 	devm_free_irq(gsi_ctx->dev, gsi_ctx->per.irq, gsi_ctx);
-	gsi_unmap_base();
 	gsi_ctx->per_registered = false;
 	return GSI_STATUS_SUCCESS;
 }
 EXPORT_SYMBOL(gsi_deregister_device);
-
-static uint32_t gsi_legacy_ev_chtype_dir_to_v7_0_ev_chtype
-	(enum gsi_evt_chtype prot, enum gsi_evt_ring_elem_size re_size)
-{
-	switch (prot) {
-	case GSI_EVT_CHTYPE_WDI3M_V2_EV:
-		return GSI_V7_0_EVT_CHTYPE_WDI3M_V2_RX_EV;
-	case GSI_EVT_CHTYPE_WDI5_EV:
-		return GSI_V7_0_EVT_CHTYPE_WDI5_RX_EV;
-	case GSI_EVT_CHTYPE_WDI6_EV:
-		return re_size == GSI_EVT_RING_RE_SIZE_32B ? GSI_V7_0_EVT_CHTYPE_WDI6_TX_EV :
-			GSI_V7_0_EVT_CHTYPE_WDI6_RX_EV;
-	case GSI_EVT_CHTYPE_WDI4_EV:
-	case GSI_EVT_CHTYPE_WDI3_V2_EV:
-	case GSI_EVT_CHTYPE_NTN_EV:
-	case GSI_EVT_CHTYPE_AQC_EV:
-	case GSI_EVT_CHTYPE_WDI3_EV:
-	case GSI_EVT_CHTYPE_XDCI_EV:
-	case GSI_EVT_CHTYPE_RTK_EV:
-	case GSI_EVT_CHTYPE_RTK3_EV:
-	case GSI_EVT_CHTYPE_MHI_EV:
-	case GSI_EVT_CHTYPE_XHCI_EV:
-	case GSI_EVT_CHTYPE_GPI_EV:
-	case GSI_EVT_CHTYPE_WDI2_EV:
-	case GSI_EVT_CHTYPE_GCI_EV:
-	case GSI_EVT_CHTYPE_MHIP_EV:
-	case GSI_EVT_CHTYPE_11AD_EV:
-	default:
-		GSIDBG("Direction agnostic protocol, return legacy value\n");
-		break;
-	}
-
-	return prot;
-}
 
 static void gsi_program_evt_ring_ctx(struct gsi_evt_ring_props *props,
 		uint8_t evt_id, unsigned int ee)
@@ -1998,11 +1912,7 @@ static void gsi_program_evt_ring_ctx(struct gsi_evt_ring_props *props,
 
 	GSIDBG("intf=%u intr=%u re=%u\n", props->intf, props->intr,
 			props->re_size);
-	if (gsi_ctx->per.ver >= GSI_VER_7_0) {
-		ev_ch_k_cntxt_0.chtype = gsi_legacy_ev_chtype_dir_to_v7_0_ev_chtype(props->intf,props->re_size);
-	} else {
-		ev_ch_k_cntxt_0.chtype = props->intf;
-	}
+	ev_ch_k_cntxt_0.chtype = props->intf;
 	ev_ch_k_cntxt_0.intype = props->intr;
 	ev_ch_k_cntxt_0.element_size = props->re_size;
 	gsihal_write_reg_nk_fields(GSI_EE_n_EV_CH_k_CNTXT_0,
@@ -2034,8 +1944,7 @@ static void gsi_program_evt_ring_ctx(struct gsi_evt_ring_props *props,
 		ee, evt_id,
 		&ev_ch_k_cntxt_9);
 
-	if (props->intf != GSI_EVT_CHTYPE_WDI3_V2_EV &&
-	    props->intf != GSI_EVT_CHTYPE_WDI3M_V2_EV) {
+	if(props->intf != GSI_EVT_CHTYPE_WDI3_V2_EV) {
 		ev_ch_k_cntxt_10.msi_addr_lsb = GSI_LSB(props->msi_addr);
 		gsihal_write_reg_nk_fields(GSI_EE_n_EV_CH_k_CNTXT_10,
 			ee, evt_id,
@@ -2056,7 +1965,8 @@ static void gsi_program_evt_ring_ctx(struct gsi_evt_ring_props *props,
 		gsihal_write_reg_nk_fields(GSI_EE_n_EV_CH_k_CNTXT_13,
 			ee, evt_id,
 			&ev_ch_k_cntxt_13);
-	} else {
+	}
+	else {
 		ev_ch_k_cntxt_10.rp_addr_lsb = GSI_LSB(props->rp_update_addr);
 		gsihal_write_reg_nk_fields(GSI_EE_n_EV_CH_k_CNTXT_10,
 			ee, evt_id,
@@ -2067,6 +1977,8 @@ static void gsi_program_evt_ring_ctx(struct gsi_evt_ring_props *props,
 			ee, evt_id,
 			&ev_ch_k_cntxt_11);
 	}
+
+
 }
 
 static void gsi_init_evt_ring(struct gsi_evt_ring_props *props,
@@ -2219,8 +2131,10 @@ static int gsi_cleanup_xfer_user_data(unsigned long chan_hdl,
 			rp_idx = gsi_find_idx_from_addr(&ctx->ring,
 				ctx->ring.rp_local);
 			WARN_ON(!ctx->user_data[rp_idx].valid);
-			cleanup_cb(ctx->props.chan_user_data,
-				ctx->user_data[rp_idx].p);
+			if (ctx->user_data[rp_idx].valid) {
+				cleanup_cb(ctx->props.chan_user_data,
+					ctx->user_data[rp_idx].p);
+			}
 			gsi_incr_ring_rp(&ctx->ring);
 		}
 	}
@@ -2336,13 +2250,14 @@ int gsi_alloc_evt_ring(struct gsi_evt_ring_props *props, unsigned long dev_hdl,
 
 	if (!props->evchid_valid) {
 		mutex_lock(&gsi_ctx->mlock);
-		evt_id = find_first_zero_bit(gsi_ctx->evt_bmap, gsi_ctx->max_ev);
-		if (evt_id == gsi_ctx->max_ev) {
+		evt_id = find_first_zero_bit(&gsi_ctx->evt_bmap,
+				sizeof(unsigned long) * BITS_PER_BYTE);
+		if (evt_id == sizeof(unsigned long) * BITS_PER_BYTE) {
 			GSIERR("failed to alloc event ID\n");
 			mutex_unlock(&gsi_ctx->mlock);
 			return -GSI_STATUS_RES_ALLOC_FAILURE;
 		}
-		set_bit(evt_id, gsi_ctx->evt_bmap);
+		set_bit(evt_id, &gsi_ctx->evt_bmap);
 		mutex_unlock(&gsi_ctx->mlock);
 	} else {
 		evt_id = props->evchid;
@@ -2379,7 +2294,7 @@ int gsi_alloc_evt_ring(struct gsi_evt_ring_props *props, unsigned long dev_hdl,
 		if (__gsi_pair_msi(ctx, props)) {
 			GSIERR("evt_id=%lu failed to pair MSI\n", evt_id);
 			if (!props->evchid_valid)
-				clear_bit(evt_id, gsi_ctx->evt_bmap);
+				clear_bit(evt_id, &gsi_ctx->evt_bmap);
 			mutex_unlock(&gsi_ctx->mlock);
 			return -GSI_STATUS_NODEV;
 		}
@@ -2394,11 +2309,8 @@ int gsi_alloc_evt_ring(struct gsi_evt_ring_props *props, unsigned long dev_hdl,
 	res = wait_for_completion_timeout(&ctx->compl, GSI_CMD_TIMEOUT);
 	if (res == 0) {
 		GSIERR("evt_id=%lu timed out\n", evt_id);
-		if (!props->evchid_valid) {
-			clear_bit(evt_id, gsi_ctx->evt_bmap);
-			mutex_unlock(&gsi_ctx->mlock);
-			GSI_ASSERT();
-		}
+		if (!props->evchid_valid)
+			clear_bit(evt_id, &gsi_ctx->evt_bmap);
 		mutex_unlock(&gsi_ctx->mlock);
 		return -GSI_STATUS_TIMED_OUT;
 	}
@@ -2407,7 +2319,7 @@ int gsi_alloc_evt_ring(struct gsi_evt_ring_props *props, unsigned long dev_hdl,
 		GSIERR("evt_id=%lu allocation failed state=%u\n",
 				evt_id, ctx->state);
 		if (!props->evchid_valid)
-			clear_bit(evt_id, gsi_ctx->evt_bmap);
+			clear_bit(evt_id, &gsi_ctx->evt_bmap);
 		mutex_unlock(&gsi_ctx->mlock);
 		return -GSI_STATUS_RES_ALLOC_FAILURE;
 	}
@@ -2575,7 +2487,7 @@ int gsi_dealloc_evt_ring(unsigned long evt_ring_hdl)
 
 	if (!ctx->props.evchid_valid) {
 		mutex_lock(&gsi_ctx->mlock);
-		clear_bit(evt_ring_hdl, gsi_ctx->evt_bmap);
+		clear_bit(evt_ring_hdl, &gsi_ctx->evt_bmap);
 		mutex_unlock(&gsi_ctx->mlock);
 	}
 	atomic_dec(&gsi_ctx->num_evt_ring);
@@ -2852,83 +2764,6 @@ static void gsi_program_chan_ctx_qos(struct gsi_chan_props *props,
 		ee, props->ch_id, &ch_k_qos);
 }
 
-static uint32_t gsi_legacy_protocol_dir_to_v7_0_protocol
-	(enum gsi_chan_prot prot, enum gsi_chan_dir dir)
-{
-	if (dir >= GSI_CHAN_DIR_MAX) {
-		GSIERR("Invalid GSI direction: %d\n", dir);
-		return prot;
-	}
-	switch (prot) {
-	case GSI_CHAN_PROT_XDCI:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_XDCI_RX :
-			GSI_V7_0_CHAN_PROT_XDCI_TX;
-	case GSI_CHAN_PROT_WDI3:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_WDI3_RX :
-			GSI_V7_0_CHAN_PROT_WDI3_TX;
-	case GSI_CHAN_PROT_AQC:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_AQC_RX :
-			GSI_V7_0_CHAN_PROT_AQC_TX;
-	case GSI_CHAN_PROT_NTN:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_NTN3_RX :
-			GSI_V7_0_CHAN_PROT_NTN3_TX;
-	case GSI_CHAN_PROT_WDI3_V2:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_WDI3_V2_RX :
-			GSI_V7_0_CHAN_PROT_WDI3_V2_TX;
-	case GSI_CHAN_PROT_WDI3M_V2:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_WDI3M_V2_RX :
-			GSI_V7_0_CHAN_PROT_WDI3M_V2_TX;
-	case GSI_CHAN_PROT_WDI4:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_WDI4_RX :
-			GSI_V7_0_CHAN_PROT_WDI4_TX;
-	case GSI_CHAN_PROT_WDI5:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_WDI5_RX :
-			GSI_V7_0_CHAN_PROT_WDI5_TX;
-	case GSI_CHAN_PROT_WDI6:
-		return dir == GSI_CHAN_DIR_TO_GSI ? GSI_V7_0_CHAN_PROT_WDI6_RX :
-			GSI_V7_0_CHAN_PROT_WDI6_TX;
-	case GSI_CHAN_PROT_RTK:
-	case GSI_CHAN_PROT_RTK3:
-	case GSI_CHAN_PROT_MHI:
-	case GSI_CHAN_PROT_XHCI:
-	case GSI_CHAN_PROT_GPI:
-	case GSI_CHAN_PROT_WDI2:
-	case GSI_CHAN_PROT_GCI:
-	case GSI_CHAN_PROT_MHIP:
-	case GSI_CHAN_PROT_11AD:
-	case GSI_CHAN_PROT_MHIC:
-	case GSI_CHAN_PROT_QDSS:
-	default:
-		GSIDBG("Direction agnostic protocol, return legacy value\n");
-		break;
-	}
-
-	return prot;
-}
-
-static int __gsi_config_gsi_ch_stats(unsigned long chan_hdl)
-{
-	struct gsi_chan_ctx *ctx;
-	uint32_t raw;
-
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-		return -GSI_STATUS_NODEV;
-	}
-	if (chan_hdl >= gsi_ctx->max_ch) {
-		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
-		return -GSI_STATUS_INVALID_PARAMS;
-	}
-	ctx = &gsi_ctx->chan[chan_hdl];
-	mutex_lock(&ctx->mlock);
-	raw = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_9, gsi_ctx->per.ee, chan_hdl);
-	gsihal_write_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_9, gsi_ctx->per.ee, chan_hdl,
-			    raw | GSI_CH_SCRATCH9_STATS_EN_BMSK);
-
-	mutex_unlock(&ctx->mlock);
-	return GSI_STATUS_SUCCESS;
-}
-
 static void gsi_program_chan_ctx(struct gsi_chan_props *props, unsigned int ee,
 		uint8_t erindex)
 {
@@ -2945,20 +2780,13 @@ static void gsi_program_chan_ctx(struct gsi_chan_props *props, unsigned int ee,
 	case GSI_CHAN_PROT_GCI:
 	case GSI_CHAN_PROT_MHIP:
 	case GSI_CHAN_PROT_WDI3_V2:
-	case GSI_CHAN_PROT_WDI4:
 		ch_k_cntxt_0.chtype_protocol_msb = 0;
 		break;
 	case GSI_CHAN_PROT_AQC:
 	case GSI_CHAN_PROT_11AD:
-	case GSI_CHAN_PROT_MHIC:
 	case GSI_CHAN_PROT_RTK:
-	case GSI_CHAN_PROT_RTK3:
 	case GSI_CHAN_PROT_QDSS:
 	case GSI_CHAN_PROT_NTN:
-	case GSI_CHAN_PROT_WDI3M:
-	case GSI_CHAN_PROT_WDI3M_V2:
-	case GSI_CHAN_PROT_WDI5:
-	case GSI_CHAN_PROT_WDI6:
 		ch_k_cntxt_0.chtype_protocol_msb = 1;
 		break;
 	default:
@@ -2966,18 +2794,8 @@ static void gsi_program_chan_ctx(struct gsi_chan_props *props, unsigned int ee,
 		WARN_ON(1);
 		return;
 	}
-	if (gsi_ctx->per.ver >= GSI_VER_7_0) {
-		ch_k_cntxt_0.chtype_protocol = gsi_legacy_protocol_dir_to_v7_0_protocol(props->prot,
-			props->dir);
-		if(props->gsi_stats_en) {
-			if (__gsi_config_gsi_ch_stats(props->ch_id) != GSI_STATUS_SUCCESS) {
-				GSIERR("failed to config GSI channel stats in scratch\n");
-				WARN_ON(1);
-			}
-		}
-	} else {
-		ch_k_cntxt_0.chtype_protocol = props->prot;
-	}
+
+	ch_k_cntxt_0.chtype_protocol = props->prot;
 	ch_k_cntxt_0.chtype_dir = props->dir;
 	if (gsi_ctx->per.ver >= GSI_VER_3_0) {
 		ch_k_cntxt_1.erindex = erindex;
@@ -3140,9 +2958,10 @@ int gsi_alloc_channel(struct gsi_chan_props *props, unsigned long dev_hdl,
 	}
 	memset(ctx, 0, sizeof(*ctx));
 
-	/* For IPA offloaded WDI/RTK/XDCI channels not required user_data pointer */
-	if (props->prot == GSI_CHAN_PROT_GPI ||
-		props->prot == GSI_CHAN_PROT_GCI)
+	/* For IPA offloaded WDI channels not required user_data pointer */
+	if (props->prot != GSI_CHAN_PROT_WDI2 &&
+		props->prot != GSI_CHAN_PROT_WDI3 &&
+		props->prot != GSI_CHAN_PROT_WDI3_V2)
 		user_data_size = props->ring_len / props->re_size;
 	else
 		user_data_size = props->re_size;
@@ -3217,7 +3036,8 @@ int gsi_alloc_channel(struct gsi_chan_props *props, unsigned long dev_hdl,
 			atomic_inc(&ctx->evtr->chan_ref_cnt);
 			if (ctx->evtr->props.exclusive) {
 				if (atomic_read(&ctx->evtr->chan_ref_cnt) == 1)
-					ctx->evtr->chan[ctx->evtr->num_of_chan_allocated++] = ctx;
+					ctx->evtr->chan
+					[ctx->evtr->num_of_chan_allocated++] = ctx;
 			}
 			else {
 				ctx->evtr->chan[ctx->evtr->num_of_chan_allocated++]
@@ -3235,15 +3055,12 @@ int gsi_alloc_channel(struct gsi_chan_props *props, unsigned long dev_hdl,
 	ctx->user_data = user_data;
 	*chan_hdl = props->ch_id;
 	ctx->allocated = true;
-	GSIDBG("Gsi chan %d allocated\n", props->ch_id);
 	ctx->stats.dp.last_timestamp = jiffies_to_msecs(jiffies);
 	atomic_inc(&gsi_ctx->num_chan);
 
 	if (props->prot == GSI_CHAN_PROT_GCI) {
 		gsi_ctx->coal_info.ch_id = props->ch_id;
 		gsi_ctx->coal_info.evchid = props->evt_ring_hdl;
-		GSIDBG("GSI coal ch = %d, ev id %lu\n",
-			props->ch_id, props->evt_ring_hdl);
 	}
 
 	return GSI_STATUS_SUCCESS;
@@ -3318,30 +3135,6 @@ static void __gsi_write_wdi3_channel_scratch2_reg(unsigned long chan_hdl,
 		gsi_ctx->per.ee, chan_hdl, val.data.word1);
 }
 
-int gsi_write_channel_scratch9_reg(unsigned long chan_hdl,
-		union __packed gsi_wdi_channel_scratch9_reg val)
-{
-	struct gsi_chan_ctx *ctx;
-
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-		return -GSI_STATUS_NODEV;
-	}
-
-	if (chan_hdl >= gsi_ctx->max_ch) {
-		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
-		return -GSI_STATUS_INVALID_PARAMS;
-	}
-
-	ctx = &gsi_ctx->chan[chan_hdl];
-
-	mutex_lock(&ctx->mlock);
-	gsihal_write_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_9,
-		gsi_ctx->per.ee, chan_hdl, val.data.word1);
-	mutex_unlock(&ctx->mlock);
-	return GSI_STATUS_SUCCESS;
-}
-EXPORT_SYMBOL(gsi_write_channel_scratch9_reg);
 
 int gsi_write_channel_scratch3_reg(unsigned long chan_hdl,
 		union __packed gsi_wdi_channel_scratch3_reg val)
@@ -3403,6 +3196,22 @@ int gsi_write_channel_scratch2_reg(unsigned long chan_hdl,
 }
 EXPORT_SYMBOL(gsi_write_channel_scratch2_reg);
 
+/**
+ * gsi_status_enabled() - Query GSI Status
+ *
+ * Returns:	true if ENABLED, false on DISABLED
+ *
+ */
+bool gsi_status_enabled(void)
+{
+	struct gsihal_reg_gsi_status gsi_status;
+
+	gsihal_read_reg_n_fields(GSI_EE_n_GSI_STATUS,
+		gsi_ctx->per.ee, &gsi_status);
+	return gsi_status.enabled;
+}
+EXPORT_SYMBOL_GPL(gsi_status_enabled);
+
 static void __gsi_read_channel_scratch(unsigned long chan_hdl,
 		union __packed gsi_channel_scratch * val)
 {
@@ -3422,21 +3231,6 @@ static void __gsi_read_wdi3_channel_scratch2_reg(unsigned long chan_hdl,
 	val->data.word1 = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_2,
 		gsi_ctx->per.ee, chan_hdl);
 
-}
-
-static void __gsi_read_ntn_channel_scratch2_reg(unsigned long chan_hdl,
-		                union __packed gsi_ntn_channel_scratch2_reg * val)
-{
-	val->data.word1 = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_2,
-		gsi_ctx->per.ee, chan_hdl);
-
-}
-
-static void __gsi_write_ntn_channel_scratch2_reg(unsigned long chan_hdl,
-				union __packed gsi_ntn_channel_scratch2_reg val)
-{
-	gsihal_write_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_2,
-		gsi_ctx->per.ee, chan_hdl, val.data.word1);
 }
 
 int gsi_write_channel_scratch(unsigned long chan_hdl,
@@ -3573,71 +3367,6 @@ int gsi_read_wdi3_channel_scratch2_reg(unsigned long chan_hdl,
 }
 EXPORT_SYMBOL(gsi_read_wdi3_channel_scratch2_reg);
 
-int gsi_read_ntn_channel_scratch2_reg(unsigned long chan_hdl,
-		union __packed gsi_ntn_channel_scratch2_reg * val)
-{
-	struct gsi_chan_ctx *ctx;
-
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-		return -GSI_STATUS_NODEV;
-	}
-
-	if (chan_hdl >= gsi_ctx->max_ch) {
-		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
-		return -GSI_STATUS_INVALID_PARAMS;
-	}
-
-	if (gsi_ctx->chan[chan_hdl].state != GSI_CHAN_STATE_ALLOCATED &&
-		gsi_ctx->chan[chan_hdl].state != GSI_CHAN_STATE_STARTED &&
-		gsi_ctx->chan[chan_hdl].state != GSI_CHAN_STATE_STOPPED) {
-		GSIERR("bad state %d\n",
-				gsi_ctx->chan[chan_hdl].state);
-		return -GSI_STATUS_UNSUPPORTED_OP;
-	}
-
-	ctx = &gsi_ctx->chan[chan_hdl];
-
-	mutex_lock(&ctx->mlock);
-	__gsi_read_ntn_channel_scratch2_reg(chan_hdl, val);
-	mutex_unlock(&ctx->mlock);
-
-	return GSI_STATUS_SUCCESS;
-}
-EXPORT_SYMBOL(gsi_read_ntn_channel_scratch2_reg);
-
-int gsi_write_ntn_channel_scratch2_reg(unsigned long chan_hdl,
-		union __packed gsi_ntn_channel_scratch2_reg val)
-{
-	struct gsi_chan_ctx *ctx;
-
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-		return -GSI_STATUS_NODEV;
-	}
-
-	if (chan_hdl >= gsi_ctx->max_ch) {
-		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
-		return -GSI_STATUS_INVALID_PARAMS;
-	}
-
-	if (gsi_ctx->chan[chan_hdl].state != GSI_CHAN_STATE_ALLOCATED &&
-		gsi_ctx->chan[chan_hdl].state != GSI_CHAN_STATE_STARTED &&
-		gsi_ctx->chan[chan_hdl].state != GSI_CHAN_STATE_STOPPED) {
-		GSIERR("bad state %d\n",
-				gsi_ctx->chan[chan_hdl].state);
-		return -GSI_STATUS_UNSUPPORTED_OP;
-	}
-
-	ctx = &gsi_ctx->chan[chan_hdl];
-
-	mutex_lock(&ctx->mlock);
-	__gsi_write_ntn_channel_scratch2_reg(chan_hdl, val);
-	mutex_unlock(&ctx->mlock);
-
-	return GSI_STATUS_SUCCESS;
-}
-EXPORT_SYMBOL(gsi_write_ntn_channel_scratch2_reg);
 
 int gsi_update_mhi_channel_scratch(unsigned long chan_hdl,
 		struct __packed gsi_mhi_channel_scratch mscr)
@@ -3707,39 +3436,6 @@ int gsi_query_channel_db_addr(unsigned long chan_hdl,
 }
 EXPORT_SYMBOL(gsi_query_channel_db_addr);
 
-int gsi_get_channel_event_db_base_addr(uint64_t *ch_db_base_addr,
-		uint64_t *ev_db_base_addr, uint32_t start_chan_id, uint32_t start_evtr_id)
-{
-        if (!gsi_ctx) {
-                pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-                return -GSI_STATUS_NODEV;
-        }
-
-        if (!ch_db_base_addr || !ev_db_base_addr) {
-                GSIERR("bad params ch_db=%pK ev_db=%pK\n", ch_db_base_addr,
-                                ev_db_base_addr);
-                return -GSI_STATUS_INVALID_PARAMS;
-        }
-
-		if (start_chan_id >= gsi_ctx->max_ch) {
-			GSIERR("bad params chan_hdl=%u\n", start_chan_id);
-			return -GSI_STATUS_INVALID_PARAMS;
-		}
-
-		if (start_evtr_id >= gsi_ctx->max_ev) {
-			GSIERR("bad params evt_ring_hdl=%u\n", start_evtr_id);
-			return -GSI_STATUS_INVALID_PARAMS;
-		}
-
-        *ch_db_base_addr = gsi_ctx->per.phys_addr +
-                gsihal_get_reg_nk_ofst(GSI_EE_n_GSI_CH_k_DOORBELL_0, 0, start_chan_id);
-        *ev_db_base_addr = gsi_ctx->per.phys_addr +
-                gsihal_get_reg_nk_ofst(GSI_EE_n_EV_CH_k_DOORBELL_0, 0, start_evtr_id);
-
-        return GSI_STATUS_SUCCESS;
-}
-EXPORT_SYMBOL(gsi_get_channel_event_db_base_addr);
-
 int gsi_pending_irq_type(void)
 {
 	int ee = gsi_ctx->per.ee;
@@ -3767,10 +3463,15 @@ int gsi_start_channel(unsigned long chan_hdl)
 
 	ctx = &gsi_ctx->chan[chan_hdl];
 
+	if (ctx->state == GSI_CHAN_STATE_STARTED) {
+		GSIDBG("chan_hdl=%lu already in started state\n", chan_hdl);
+		return GSI_STATUS_SUCCESS;
+	}
+
 	if (ctx->state != GSI_CHAN_STATE_ALLOCATED &&
 		ctx->state != GSI_CHAN_STATE_STOP_IN_PROC &&
 		ctx->state != GSI_CHAN_STATE_STOPPED) {
-		GSIERR("bad state %d for channel hdl %lu\n", ctx->state, chan_hdl);
+		GSIERR("bad state %d\n", ctx->state);
 		return -GSI_STATUS_UNSUPPORTED_OP;
 	}
 
@@ -3796,20 +3497,6 @@ int gsi_start_channel(unsigned long chan_hdl)
 		ctx,
 		GSI_START_CMD_TIMEOUT_MS, op);
 
-	if (ctx->state == GSI_CHAN_STATE_UNSUPPORTED) {
-		/*
-		 * MDM tiering feature
-		 * Hardware returned state unsupported status,
-		 * no need to crash, just log the error.
-		 */
-		GSIERR("chan=%lu state unsupported due to tiering\n",
-			chan_hdl);
-		gsi_dump_ch_info(chan_hdl, 0, NULL);
-		mutex_unlock(&gsi_ctx->mlock);
-
-		return -GSI_STATUS_UNSUPPORTED_OP;
-	}
-
 	if (ctx->state != GSI_CHAN_STATE_STARTED &&
 		ctx->state != GSI_CHAN_STATE_FLOW_CONTROL) {
 		/*
@@ -3818,7 +3505,7 @@ int gsi_start_channel(unsigned long chan_hdl)
 		 */
 		GSIERR("chan=%lu timed out, unexpected state=%u\n",
 			chan_hdl, ctx->state);
-		gsi_dump_ch_info(chan_hdl, 0, NULL);
+		gsi_dump_ch_info(chan_hdl);
 		GSI_ASSERT();
 	}
 
@@ -3834,11 +3521,9 @@ int gsi_start_channel(unsigned long chan_hdl)
 }
 EXPORT_SYMBOL(gsi_start_channel);
 
-void gsi_dump_ch_info(unsigned long chan_hdl, unsigned long ee,
-			struct chan_param_monitor *chan_param)
+void gsi_dump_ch_info(unsigned long chan_hdl)
 {
 	uint32_t val;
-	struct gsi_chan_ctx *ctx;
 
 	if (!gsi_ctx) {
 		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
@@ -3850,132 +3535,74 @@ void gsi_dump_ch_info(unsigned long chan_hdl, unsigned long ee,
 		return;
 	}
 
-	if(ee > 2 || ee < 0) {
-		GSIERR("invalid EE %lu\n", ee);
-		return;
-	}
-
-	ctx = &gsi_ctx->chan[chan_hdl];
-
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_0,
-		ee, chan_hdl);
-	if(chan_param) {
-		chan_param->prot = (enum gsi_chan_prot) (val & 0x07);
-		chan_param->ch_state = (enum gsi_chan_state) ((val >> 20) & 0xF);
-		chan_param->re_size = (enum gsi_chan_ring_elem_size) ((val >> 24) & 0xFF);
-	}
-	else {
-		GSIERR("CH%2lu CTX0  0x%x\n", chan_hdl, val);
-	}
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX0  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_1,
-		ee, chan_hdl);
-	if(chan_param) {
-		chan_param->ring_len = (val & 0xFFFF);
-	}
-	else {
-		GSIERR("CH%2lu CTX1  0x%x\n", chan_hdl, val);
-	}
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX1  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_2,
-		ee, chan_hdl);
-	if(chan_param)
-		chan_param->ring_base = val;
-	else
-		GSIERR("CH%2lu CTX2  0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX2  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_3,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu CTX3  0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX3  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_4,
-		ee, chan_hdl);
-	if(chan_param) {
-		chan_param->rp_ptr = val;
-		if(ctx->props.use_db_eng == GSI_CHAN_DB_MODE)
-			chan_param->rp_ptr = val & 0xFFFF;
-	}
-	else {
-		GSIERR("CH%2lu CTX4  0x%x\n", chan_hdl, val);
-	}
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX4  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_5,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu CTX5  0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX5  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_6,
-		ee, chan_hdl);
-	if(chan_param && ctx->props.use_db_eng != GSI_CHAN_DB_MODE)
-		chan_param->wp_ptr = val;
-	if(!chan_param)
+		gsi_ctx->per.ee, chan_hdl);
 	GSIERR("CH%2lu CTX6  0x%x\n", chan_hdl, val);
-
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_7,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu CTX7  0x%x\n", chan_hdl, val);
-	if (gsi_ctx->per.ver >= GSI_VER_3_0 && !chan_param) {
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu CTX7  0x%x\n", chan_hdl, val);
+	if (gsi_ctx->per.ver >= GSI_VER_3_0) {
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_8,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu CTX8  0x%x\n", chan_hdl, val);
 	}
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_RE_FETCH_READ_PTR,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu REFRP 0x%x\n", chan_hdl, val);
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu REFRP 0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_RE_FETCH_WRITE_PTR,
-		ee, chan_hdl);
-	/* currently reading first 16 bits as other 16bits are reserved value*/
-	if(chan_param && ctx->props.use_db_eng == GSI_CHAN_DB_MODE)
-		chan_param->wp_ptr = (val & 0xFFFF);
-	if(!chan_param)
-		GSIERR("CH%2lu REFWP 0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu REFWP 0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_QOS,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu QOS   0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu QOS   0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_0,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu SCR0  0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu SCR0  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_1,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu SCR1  0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu SCR1  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_2,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu SCR2  0x%x\n", chan_hdl, val);
-
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu SCR2  0x%x\n", chan_hdl, val);
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_3,
-		ee, chan_hdl);
-	if(!chan_param)
-		GSIERR("CH%2lu SCR3  0x%x\n", chan_hdl, val);
-
-	if (gsi_ctx->per.ver >= GSI_VER_3_0 && !chan_param) {
+		gsi_ctx->per.ee, chan_hdl);
+	GSIERR("CH%2lu SCR3  0x%x\n", chan_hdl, val);
+	if (gsi_ctx->per.ver >= GSI_VER_3_0) {
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_4,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu SCR4  0x%x\n", chan_hdl, val);
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_5,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu SCR5  0x%x\n", chan_hdl, val);
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_6,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu SCR6  0x%x\n", chan_hdl, val);
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_7,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu SCR7  0x%x\n", chan_hdl, val);
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_8,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu SCR8  0x%x\n", chan_hdl, val);
 		val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_9,
-			ee, chan_hdl);
+			gsi_ctx->per.ee, chan_hdl);
 		GSIERR("CH%2lu SCR9  0x%x\n", chan_hdl, val);
 	}
 
@@ -4042,7 +3669,7 @@ int gsi_stop_channel(unsigned long chan_hdl)
 	if (ctx->state != GSI_CHAN_STATE_STOPPED &&
 		ctx->state != GSI_CHAN_STATE_STOP_IN_PROC) {
 		GSIERR("chan=%lu unexpected state=%u\n", chan_hdl, ctx->state);
-		gsi_dump_ch_info(chan_hdl, 0, NULL);
+		gsi_dump_ch_info(chan_hdl);
 		res = -GSI_STATUS_BAD_STATE;
 		BUG();
 		goto free_lock;
@@ -4217,7 +3844,7 @@ revrfy_chnlstate:
 		reset_done = true;
 
 	/* workaround: reset GSI producers again */
-	if (ctx->props.dir == GSI_CHAN_DIR_FROM_GSI && !reset_done) {
+	if (ctx->props.dir == CHAN_DIR_FROM_GSI && !reset_done) {
 		usleep_range(GSI_RESET_WA_MIN_SLEEP, GSI_RESET_WA_MAX_SLEEP);
 		reset_done = true;
 		goto reset;
@@ -4432,6 +4059,41 @@ int gsi_query_channel_info(unsigned long chan_hdl,
 }
 EXPORT_SYMBOL(gsi_query_channel_info);
 
+int gsi_is_teth_channel_empty(unsigned long chan_hdl, bool *is_empty)
+{
+	uint32_t rp;
+	uint32_t wp;
+
+	if (!gsi_ctx) {
+		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
+		return -GSI_STATUS_NODEV;
+	}
+
+	if (chan_hdl >= gsi_ctx->max_ch || !is_empty) {
+		GSIERR("bad params chan_hdl=%lu is_empty=%pK\n",
+				chan_hdl, is_empty);
+		return -GSI_STATUS_INVALID_PARAMS;
+	}
+
+	rp = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_CNTXT_4,
+			gsi_ctx->per.ee, chan_hdl);
+	rp = rp & 0xfffff; /* Only 20bits to be checked. */
+	wp = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_RE_FETCH_WRITE_PTR,
+			gsi_ctx->per.ee, chan_hdl);
+	if (rp == wp) {
+		GSIDBG("Teth channel empty ch=%lu rp = 0x%x wp = 0x%x\n",
+				chan_hdl, rp, wp);
+		*is_empty = true;
+	} else {
+		GSIDBG("Teth channel not empty ch=%lu rp = 0x%x wp = 0x%x\n",
+				chan_hdl, rp, wp);
+		*is_empty = false;
+	}
+
+	return GSI_STATUS_SUCCESS;
+}
+EXPORT_SYMBOL_GPL(gsi_is_teth_channel_empty);
+
 int gsi_is_channel_empty(unsigned long chan_hdl, bool *is_empty)
 {
 	struct gsi_chan_ctx *ctx;
@@ -4470,7 +4132,7 @@ int gsi_is_channel_empty(unsigned long chan_hdl, bool *is_empty)
 
 	spin_lock_irqsave(slock, flags);
 
-	if (ctx->props.dir == GSI_CHAN_DIR_FROM_GSI && ctx->evtr) {
+	if (ctx->props.dir == CHAN_DIR_FROM_GSI && ctx->evtr) {
 		ev_ctx = &gsi_ctx->evtr[ctx->evtr->id];
 		/* Read the event ring rp from DDR to avoid mismatch */
 		rp = ev_ctx->props.gsi_read_event_ring_rp(&ev_ctx->props,
@@ -4499,14 +4161,14 @@ int gsi_is_channel_empty(unsigned long chan_hdl, bool *is_empty)
 		rp_local = ctx->ring.rp_local;
 	}
 
-	if (ctx->props.dir == GSI_CHAN_DIR_FROM_GSI)
+	if (ctx->props.dir == CHAN_DIR_FROM_GSI)
 		*is_empty = (rp_local == rp) ? true : false;
 	else
 		*is_empty = (wp == rp) ? true : false;
 
 	spin_unlock_irqrestore(slock, flags);
 
-	if (ctx->props.dir == GSI_CHAN_DIR_FROM_GSI && ctx->evtr)
+	if (ctx->props.dir == CHAN_DIR_FROM_GSI && ctx->evtr)
 		GSIDBG("ch=%ld ev=%d RP=0x%llx WP=0x%llx RP_LOCAL=0x%llx\n",
 			chan_hdl, ctx->evtr->id, rp, wp, rp_local);
 	else
@@ -4628,11 +4290,6 @@ int __gsi_populate_tre(struct gsi_chan_ctx *ctx,
 	memset(&tre, 0, sizeof(tre));
 	tre.buffer_ptr = xfer->addr;
 	tre.buf_len = xfer->len;
-	if (xfer->len == 0 && xfer->type == GSI_XFER_ELEM_DATA) {
-		GSIERR("xfer->len == 0 && xfer->type == GSI_XFER_ELEM_DATA\n");
-		BUG();
-		return -EINVAL;
-	}
 	if (xfer->type == GSI_XFER_ELEM_DATA) {
 		tre.re_type = GSI_RE_XFER;
 	} else if (xfer->type == GSI_XFER_ELEM_IMME_CMD) {
@@ -4722,9 +4379,8 @@ int gsi_queue_xfer(unsigned long chan_hdl, uint16_t num_xfers,
 	if (ctx->props.prot != GSI_CHAN_PROT_GCI) {
 		__gsi_query_channel_free_re(ctx, &free);
 		if (num_xfers > free) {
-			GSIDBG_LOW("chan_hdl=%lu num_xfers=%u free=%u\n",
+			GSIERR_RL("chan_hdl=%lu num_xfers=%u free=%u\n",
 				chan_hdl, num_xfers, free);
-			ctx->stats.pkt_queue_fail++;
 			spin_unlock_irqrestore(slock, flags);
 			return -GSI_STATUS_RING_INSUFFICIENT_SPACE;
 		}
@@ -4937,19 +4593,17 @@ int gsi_config_channel_mode(unsigned long chan_hdl, enum gsi_chan_mode mode)
 		return -GSI_STATUS_UNSUPPORTED_OP;
 	}
 
-	spin_lock_irqsave(&gsi_ctx->slock, flags);
-
 	if (atomic_read(&ctx->poll_mode))
 		curr = GSI_CHAN_MODE_POLL;
 	else
 		curr = GSI_CHAN_MODE_CALLBACK;
 
 	if (mode == curr) {
-		GSIERR("already in requested mode %u chan_hdl=%lu\n",
+		GSIDBG("already in requested mode %u chan_hdl=%lu\n",
 				curr, chan_hdl);
-		spin_unlock_irqrestore(&gsi_ctx->slock, flags);
 		return -GSI_STATUS_UNSUPPORTED_OP;
 	}
+	spin_lock_irqsave(&gsi_ctx->slock, flags);
 	if (curr == GSI_CHAN_MODE_CALLBACK &&
 			mode == GSI_CHAN_MODE_POLL) {
 		if (gsi_ctx->per.ver >= GSI_VER_3_0) {
@@ -5040,7 +4694,7 @@ int gsi_config_channel_mode(unsigned long chan_hdl, enum gsi_chan_mode mode)
 						gsihal_get_ch_reg_mask(ctx->evtr->id));
 				}
 				else {
-					__gsi_config_ieob_irq(gsi_ctx->per.ee, 1 <<
+					__gsi_config_ieob_irq(gsi_ctx->per.ee, 1 << 
 						ctx->evtr->id, 0);
 					gsihal_write_reg_n(
 						GSI_EE_n_CNTXT_SRC_IEOB_IRQ_CLR,
@@ -5292,7 +4946,7 @@ void gsi_get_inst_ram_offset_and_size(unsigned long *base_offset,
 		*size = gsihal_get_inst_ram_size();
 
 	if (base_offset) {
-		*base_offset = gsihal_get_reg_n_ofst(GSI_GSI_INST_RAM_0, 0);
+		*base_offset = gsihal_get_reg_n_ofst(GSI_GSI_INST_RAM_n, 0);
 	}
 }
 EXPORT_SYMBOL(gsi_get_inst_ram_offset_and_size);
@@ -5607,15 +5261,9 @@ int gsi_flow_control_ee(unsigned int chan_idx, int ep_id, unsigned int ee,
 		GSI_EE_n_GSI_EE_GENERIC_CMD, gsi_ctx->per.ee, &cmd);
 
 wait_again:
-	if (gsi_ctx->per.ver >= GSI_VER_6_0) {
-		fc_pending = gsihal_read_reg_n(GSI_GSI_SHRAM_0,
-                (ep_id * GSI_FC_NUM_WORDS_PER_CHNL_SHRAM) + GSI_FC_STATE_INDEX_SHRAM) &
-                GSI_FC_PENDING_MASK;
-	} else {
-		fc_pending = gsihal_read_reg_n(GSI_GSI_SHRAM_n,
-                (ep_id * GSI_FC_NUM_WORDS_PER_CHNL_SHRAM) + GSI_FC_STATE_INDEX_SHRAM) &
-                GSI_FC_PENDING_MASK;
-	}
+	fc_pending = gsihal_read_reg_n(GSI_GSI_SHRAM_n,
+		(ep_id * GSI_FC_NUM_WORDS_PER_CHNL_SHRAM) + GSI_FC_STATE_INDEX_SHRAM) &
+		GSI_FC_PENDING_MASK;
 	res = wait_for_completion_timeout(&gsi_ctx->gen_ee_cmd_compl,
 		msecs_to_jiffies(GSI_FC_CMD_TIMEOUT));
 	if (res == 0) {
@@ -5799,30 +5447,56 @@ int gsi_get_refetch_reg(unsigned long chan_hdl, bool is_rp)
 }
 EXPORT_SYMBOL(gsi_get_refetch_reg);
 
+/*
+ * ; +------------------------------------------------------+
+ * ; | NTN3 Rx Channel Scratch                              |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 32-bit word | Field                          | Bits  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 4           | NTN_PENDING_DB_AFTER_ROLLBACK  | 18-18 |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 5           | NTN_MSI_DB_INDEX_VALUE         | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 6           | NTN_RX_CHAIN_COUNTER           | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 7           | NTN_RX_ERR_COUNTER             | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 8           | NTN_ACCUMULATED_TRES_HANDLED   | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 9           | NTN_ROLLBACKS_COUNTER          | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | FOR_SEQ_HIGH| NTN_MSI_DB_COUNT               | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ *
+ * ; +------------------------------------------------------+
+ * ; | NTN3 Tx Channel Scratch                              |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 32-bit word | Field                          | Bits  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 4           | NTN_PENDING_DB_AFTER_ROLLBACK  | 18-18 |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 5           | NTN_MSI_DB_INDEX_VALUE         | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 6           | TX_DERR_COUNTER                | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 7           | NTN_TX_OOB_COUNTER             | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 8           | NTN_ACCUMULATED_TRES_HANDLED   | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | 9           | NTN_ROLLBACKS_COUNTER          | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ * ; | FOR_SEQ_HIGH| NTN_MSI_DB_COUNT               | 0-31  |
+ * ; +-------------+--------------------------------+-------+
+ */
 int gsi_ntn3_client_stats_get(unsigned ep_id, int scratch_id, unsigned chan_hdl)
 {
 	switch (scratch_id) {
-	case -2:
-		if (gsi_ctx->per.ver >= GSI_VER_6_0) {
-			return gsihal_read_reg_n(GSI_GSI_SHRAM_0, GSI_GSI_SHRAM_n_EP_FOR_SEQ_LOW_N_GET(ep_id));
-		} else {
-			return gsihal_read_reg_n(GSI_GSI_SHRAM_n, GSI_GSI_SHRAM_n_EP_FOR_SEQ_LOW_N_GET(ep_id));
-		}
 	case -1:
-		if (gsi_ctx->per.ver >= GSI_VER_6_0) {
-			return gsihal_read_reg_n(GSI_GSI_SHRAM_0, GSI_GSI_SHRAM_n_EP_FOR_SEQ_HIGH_N_GET(ep_id)) & 0xffff;
-		} else {
-			return gsihal_read_reg_n(GSI_GSI_SHRAM_n, GSI_GSI_SHRAM_n_EP_FOR_SEQ_HIGH_N_GET(ep_id)) & 0xffff;
-		}
-	case 3:
-		return gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_3, gsi_ctx->per.ee, chan_hdl) & 0xffff;
+		return gsihal_read_reg_n(GSI_GSI_SHRAM_n, GSI_GSI_SHRAM_n_EP_FOR_SEQ_HIGH_N_GET(ep_id));
 	case 4:
-		if (gsi_ctx->per.ver < GSI_VER_7_0)
-			return (gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_4, gsi_ctx->per.ee,
-				chan_hdl) >> GSI_NTN3_PENDING_DB_AFTER_RB_MASK) &
-				GSI_NTN3_PENDING_DB_AFTER_RB_SHIFT;
-		else
-			return gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_4, gsi_ctx->per.ee, chan_hdl);
+		return (gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_4, gsi_ctx->per.ee,
+			chan_hdl) >> GSI_NTN3_PENDING_DB_AFTER_RB_MASK) &
+			GSI_NTN3_PENDING_DB_AFTER_RB_SHIFT;
 		break;
 	case 5:
 		return gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_5, gsi_ctx->per.ee, chan_hdl);
@@ -5906,15 +5580,9 @@ int gsi_get_drop_stats(unsigned long ep_id, int scratch_id,
 			 * additional 28/4 = 7 to get to scratch 5 of the
 			 * required channel.
 			 */
-			if (gsi_ctx->per.ver >= GSI_VER_6_0) {
-				return gsihal_read_reg_n(
-                                        GSI_GSI_SHRAM_0,
-                                        ep_id * 12 + 7) & GSI_RTK_ERR_STATS_MASK;
-			} else {
-				return gsihal_read_reg_n(
-					GSI_GSI_SHRAM_n,
-					ep_id * 12 + 7) & GSI_RTK_ERR_STATS_MASK;
-			}
+			return gsihal_read_reg_n(
+				GSI_GSI_SHRAM_n,
+				ep_id * 12 + 7) & GSI_RTK_ERR_STATS_MASK;
 		}
 	}
 	return 0;
@@ -5983,45 +5651,6 @@ void gsi_wdi3_dump_register(unsigned long chan_hdl)
 	val = gsihal_read_reg_nk(GSI_EE_n_GSI_CH_k_SCRATCH_3,
 		gsi_ctx->per.ee, chan_hdl);
 	GSIDBG("GSI_EE_n_GSI_CH_k_SCRATCH_3 0x%x\n", val);
-
-	/* Dump Event Ring Context associated with this channel */
-	if (gsi_ctx->chan[chan_hdl].props.evt_ring_hdl != ~0) {
-		unsigned long evt_hdl = gsi_ctx->chan[chan_hdl].props.evt_ring_hdl;
-		GSIDBG("reg dump ev id %ld\n", evt_hdl);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_0,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_0 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_1,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_1 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_2,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_2 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_3,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_3 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_4,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_4 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_8,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_8 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_9,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_9 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_10,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_10 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_11,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_11 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_12,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_12 0x%x\n", val);
-		val = gsihal_read_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_13,
-			gsi_ctx->per.ee, evt_hdl);
-		GSIDBG("GSI_EE_n_EV_CH_k_CNTXT_13 0x%x\n", val);
-	}
 }
 EXPORT_SYMBOL(gsi_wdi3_dump_register);
 
@@ -6138,6 +5767,17 @@ uint64_t gsi_read_chan_ring_re_fetch_wp(int chan_id, int ee)
 }
 EXPORT_SYMBOL(gsi_read_chan_ring_re_fetch_wp);
 
+uint32_t gsi_get_outstanding_buffers(int ep_idx)
+{
+	uint32_t outstanding_buffers = 0;
+
+	outstanding_buffers = gsihal_read_reg_n(GSI_GSI_SHRAM_n,
+		((ep_idx * IPA_NUM_BYTES_PER_CHNL_SHRAM_5_5)
+		+ IPA_GSI_OFFSET_WORDS_SCRATCH_FOR_SEQ_HIGH_5_5));
+	return outstanding_buffers;
+}
+EXPORT_SYMBOL_GPL(gsi_get_outstanding_buffers);
+
 enum gsi_chan_prot gsi_get_chan_prot_type(int chan_hdl)
 {
 	return gsi_ctx->chan[chan_hdl].props.prot;
@@ -6149,45 +5789,6 @@ enum gsi_chan_state gsi_get_chan_state(int chan_hdl)
 	return gsi_ctx->chan[chan_hdl].state;
 }
 EXPORT_SYMBOL(gsi_get_chan_state);
-
-enum gsi_chan_state gsi_read_chan_state(unsigned long chan_hdl, unsigned int ee)
-{
-	struct gsihal_reg_ch_k_cntxt_0 ch_k_cntxt_0;
-
-	gsihal_read_reg_nk_fields(GSI_EE_n_GSI_CH_k_CNTXT_0,
-		ee, chan_hdl, &ch_k_cntxt_0);
-
-	return ch_k_cntxt_0.chstate;
-}
-EXPORT_SYMBOL(gsi_read_chan_state);
-
-uint32_t gsi_read_chan_evt_ring_idx(unsigned long chan_hdl, unsigned int ee)
-{
-	struct gsihal_reg_ch_k_cntxt_0 ch_k_cntxt_0;
-	struct gsihal_reg_ch_k_cntxt_1 ch_k_cntxt_1;
-
-	if (gsi_ctx->per.ver >= GSI_VER_3_0) {
-		gsihal_read_reg_nk_fields(GSI_EE_n_GSI_CH_k_CNTXT_1,
-			ee, chan_hdl, &ch_k_cntxt_1);
-		return ch_k_cntxt_1.erindex;
-	} else {
-		gsihal_read_reg_nk_fields(GSI_EE_n_GSI_CH_k_CNTXT_0,
-			ee, chan_hdl, &ch_k_cntxt_0);
-		return ch_k_cntxt_0.erindex;
-	}
-}
-EXPORT_SYMBOL(gsi_read_chan_evt_ring_idx);
-
-enum gsi_evt_ring_state gsi_read_evt_ring_state(unsigned long chan_hdl, unsigned int ee)
-{
-	struct gsihal_reg_ev_ch_k_cntxt_0 ev_ch_k_cntxt_0;
-
-	gsihal_read_reg_nk_fields(GSI_EE_n_EV_CH_k_CNTXT_0,
-		ee, chan_hdl, &ev_ch_k_cntxt_0);
-
-	return ev_ch_k_cntxt_0.chstate;
-}
-EXPORT_SYMBOL(gsi_read_evt_ring_state);
 
 int gsi_get_chan_poll_mode(int chan_hdl)
 {
@@ -6331,14 +5932,11 @@ int gsi_get_fw_version(struct gsi_fw_version *ver)
 	}
 
 	if (gsi_ctx->per.ver < GSI_VER_3_0)
-		raw = gsihal_read_reg_n(GSI_GSI_INST_RAM_0,
+		raw = gsihal_read_reg_n(GSI_GSI_INST_RAM_n,
 			GSI_INST_RAM_FW_VER_OFFSET);
-	else if (gsi_ctx->per.ver >= GSI_VER_3_0 && gsi_ctx->per.ver < GSI_VER_5_5)
-		raw = gsihal_read_reg_n(GSI_GSI_INST_RAM_0,
+	else
+		raw = gsihal_read_reg_n(GSI_GSI_INST_RAM_n,
 			GSI_INST_RAM_FW_VER_GSI_3_0_OFFSET);
-	else if (gsi_ctx->per.ver >= GSI_VER_5_5)
-		raw = gsihal_read_reg_n(GSI_GSI_INST_RAM_0,
-			GSI_INST_RAM_FW_VER_GSI_5_5_OFFSET);
 
 	ver->hw = (raw & GSI_INST_RAM_FW_VER_HW_MASK) >>
 				GSI_INST_RAM_FW_VER_HW_SHIFT;
@@ -6349,341 +5947,6 @@ int gsi_get_fw_version(struct gsi_fw_version *ver)
 
 	return 0;
 }
-
-/**
- * gsi_get_hw_ch_stats() - Read per-channel HW stats from GSI SHRAM
- * @chan_hdl:	[in] channel handle
- * @stats:	[out] stats structure populated by this function
- *
- * Available on GSI_VER_7_0 and above. The channel must have been allocated
- * with gsi_chan_props.gsi_stats_en = 1.
- *
- * Returns: 0 on success, negative on failure
- */
-int gsi_get_hw_ch_stats(unsigned long chan_hdl, struct gsi_hw_ch_stats *stats)
-{
-	struct gsi_chan_ctx *ctx;
-	u32 base_ptr, shram_base;
-	u32 lo, hi;
-
-	if (!stats) {
-		GSIERR("bad params: stats is NULL\n");
-		return -EINVAL;
-	}
-
-	if (!gsi_ctx) {
-		GSIERR("gsi_ctx not initialized\n");
-		return -EINVAL;
-	}
-
-	if (gsi_ctx->per.ver < GSI_VER_7_0) {
-		GSIERR("GSI HW ch stats require GSI_VER_7_0+\n");
-		return -EOPNOTSUPP;
-	}
-
-	if (chan_hdl >= gsi_ctx->max_ch) {
-		GSIERR("invalid chan_hdl %lu\n", chan_hdl);
-		return -EINVAL;
-	}
-
-	ctx = &gsi_ctx->chan[chan_hdl];
-	if (!ctx->allocated) {
-		GSIERR("chan_hdl %lu not allocated\n", chan_hdl);
-		return -EINVAL;
-	}
-
-	if (!ctx->props.gsi_stats_en) {
-		GSIDBG_LOW("chan_hdl %lu: gsi_stats_en not set\n", chan_hdl);
-		return -EINVAL;
-	}
-
-	gsi_ctx->per.vote_clk_cb();
-
-	base_ptr = gsihal_read_reg(GSI_SHRAM_PTR_MCS_STATS_BASE_ADDR)
-		   & GSI_SHRAM_PTR_MCS_STATS_SHRAM_PTR_BMSK;
-
-	if (!base_ptr) {
-		GSIERR("chan_hdl=%lu MCS stats SHRAM base pointer is 0 — stats not configured\n",
-		       chan_hdl);
-		gsi_ctx->per.unvote_clk_cb();
-		return -ENODATA;
-	}
-
-	{
-		u32 vp = gsihal_read_reg_nk(GSI_DEBUG_EE_n_CH_k_VP_TABLE,
-					    gsi_ctx->per.ee, chan_hdl);
-
-		if (!(vp & GSI_DEBUG_EE_n_CH_k_VP_TABLE_VALID_BMSK)) {
-			GSIERR("chan_hdl=%lu VP_TABLE entry not valid\n", chan_hdl);
-			gsi_ctx->per.unvote_clk_cb();
-			return -ENODATA;
-		}
-		/* base_ptr is in 8B SHRAM-line units; convert to 4B dword units
-		 * for gsihal_read_reg_n (n_ofst = 4).
-		 */
-		shram_base = (base_ptr + GSI_HW_STATS_WORDS_PER_CH *
-			      (vp & GSI_DEBUG_EE_n_CH_k_VP_TABLE_PHY_CH_BMSK))
-			     * GSI_HW_STATS_SHRAM_DWORDS_PER_WORD;
-	}
-
-#define GSI_READ_STAT_WORD(word_idx) ({					\
-	u32 _idx = shram_base +						\
-		   (word_idx) * GSI_HW_STATS_SHRAM_DWORDS_PER_WORD;	\
-	lo = gsihal_read_reg_n(GSI_GSI_SHRAM_0, _idx);			\
-	hi = gsihal_read_reg_n(GSI_GSI_SHRAM_0, _idx + 1);		\
-	((u64)hi << 32) | lo; })
-
-	/* Word 0: num_oob_full in lo-32, num_tre in hi-32 */
-	{
-		u64 w0 = GSI_READ_STAT_WORD(GSI_HW_CH_STATS_WORD_TRE_OOB_CNT);
-
-		stats->num_oob_full = (u32)(w0 & 0xFFFFFFFF);
-		stats->num_tre      = (u32)(w0 >> 32);
-	}
-	stats->tlv_in_bytes  = GSI_READ_STAT_WORD(GSI_HW_CH_STATS_WORD_TLV_IN);
-	stats->tlv_out_bytes = GSI_READ_STAT_WORD(GSI_HW_CH_STATS_WORD_TLV_OUT);
-	stats->oob_full_time = GSI_READ_STAT_WORD(GSI_HW_CH_STATS_WORD_OOB_FULL_TIME);
-	stats->oob_full_ts   = GSI_READ_STAT_WORD(GSI_HW_CH_STATS_WORD_OOB_FULL_TS);
-
-#undef GSI_READ_STAT_WORD
-
-	gsi_ctx->per.unvote_clk_cb();
-
-	return 0;
-}
-EXPORT_SYMBOL(gsi_get_hw_ch_stats);
-
-/**
- * gsi_cleanup_channel - resets and deallocates channel without context
- *
- * @chan_hdl: channel id
- * @Return 0 if success, else failure
- *
- * Some scenarios may require a deallocation of GSI channels that
- * are still active but software context is lost, e.g. GVM SSR.
- */
-int gsi_cleanup_channel(unsigned long chan_hdl)
-{
-	enum gsi_ch_cmd_opcode op = GSI_CH_RESET;
-	int res;
-	struct gsihal_reg_ee_n_gsi_ch_cmd ch_cmd;
-	struct gsi_chan_ctx *ctx;
-	enum gsi_chan_state chan_state;
-	uint32_t retry_cnt = 0;
-
-	/* Dummy structures to clean GSI state. */
-	struct gsi_chan_props props = {0};
-	union __packed gsi_channel_scratch scratch = {0};
-
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-		return -GSI_STATUS_NODEV;
-	}
-
-	if (chan_hdl >= gsi_ctx->max_ch) {
-		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
-		return -GSI_STATUS_INVALID_PARAMS;
-	}
-
-	ctx = &gsi_ctx->chan[chan_hdl];
-	chan_state = gsi_read_chan_state(chan_hdl, gsi_ctx->per.ee);
-	/*
-	 * In WDI3 case, if SAP enabled but no client connected,
-	 * GSI will be in allocated state. When SAP disabled,
-	 * gsi_reset_channel will be called and reset is needed.
-	 */
-	if (chan_state != GSI_CHAN_STATE_STOPPED &&
-		chan_state != GSI_CHAN_STATE_ALLOCATED) {
-		GSIERR("bad state %d\n", chan_state);
-		return -GSI_STATUS_UNSUPPORTED_OP;
-	}
-
-	mutex_lock(&gsi_ctx->mlock);
-
-	/* Use completion struct even though rest of context is empty,
-	   it will still be updated in ISR context. */
-	init_completion(&ctx->compl);
-	gsi_ctx->ch_dbg[chan_hdl].ch_reset++;
-	ch_cmd.chid = chan_hdl;
-	ch_cmd.opcode = op;
-	gsihal_write_reg_n_fields(GSI_EE_n_GSI_CH_CMD,
-		gsi_ctx->per.ee, &ch_cmd);
-	res = wait_for_completion_timeout(&ctx->compl, GSI_CMD_TIMEOUT);
-	if (res == 0) {
-		GSIERR("chan_hdl=%lu timed out\n", chan_hdl);
-		mutex_unlock(&gsi_ctx->mlock);
-		return -GSI_STATUS_TIMED_OUT;
-	}
-
-revrfy_chnlstate:
-	chan_state = gsi_read_chan_state(chan_hdl, gsi_ctx->per.ee);
-	if (chan_state != GSI_CHAN_STATE_ALLOCATED) {
-		GSIERR("chan_hdl=%lu unexpected state=%u\n", chan_hdl,
-				chan_state);
-		/* GSI register update state not sync with gsi channel
-		 * context state not sync, need to wait for 1ms to sync.
-		 */
-		retry_cnt++;
-		if (retry_cnt <= GSI_CHNL_STATE_MAX_RETRYCNT) {
-			usleep_range(GSI_RESET_WA_MIN_SLEEP,
-				GSI_RESET_WA_MAX_SLEEP);
-			goto revrfy_chnlstate;
-		}
-		/*
-		 * Hardware returned incorrect state, unexpected
-		 * hardware state.
-		 */
-		GSI_ASSERT();
-	}
-
-	gsi_program_chan_ctx(&props, gsi_ctx->per.ee, GSI_NO_EVT_ERINDEX);
-
-	/* restore scratch */
-	__gsi_write_channel_scratch(chan_hdl, scratch);
-
-	/* Deallocate channel */
-	op = GSI_CH_DE_ALLOC;
-
-	/*In GSI_VER_2_2 version deallocation channel not supported*/
-	if (gsi_ctx->per.ver != GSI_VER_2_2) {
-		init_completion(&ctx->compl);
-		gsi_ctx->ch_dbg[chan_hdl].ch_de_alloc++;
-		ch_cmd.chid = chan_hdl;
-		ch_cmd.opcode = op;
-		gsihal_write_reg_n_fields(GSI_EE_n_GSI_CH_CMD,
-			gsi_ctx->per.ee, &ch_cmd);
-		res = wait_for_completion_timeout(&ctx->compl, GSI_CMD_TIMEOUT);
-		if (res == 0) {
-			GSIERR("chan_hdl=%lu timed out\n", chan_hdl);
-			mutex_unlock(&gsi_ctx->mlock);
-			return -GSI_STATUS_TIMED_OUT;
-		}
-
-		chan_state = gsi_read_chan_state(chan_hdl, gsi_ctx->per.ee);
-
-		if (chan_state != GSI_CHAN_STATE_NOT_ALLOCATED) {
-			GSIERR("chan_hdl=%lu unexpected state=%u\n", chan_hdl,
-					chan_state);
-			/* Hardware returned incorrect value */
-			GSI_ASSERT();
-		}
-	} else {
-		GSIDBG("In GSI_VER_2_2 channel deallocation not supported\n");
-		GSIDBG("chan_hdl=%lu Channel state = %u\n", chan_hdl,
-								chan_state);
-	}
-
-	mutex_unlock(&gsi_ctx->mlock);
-	ctx->allocated = false;
-	return GSI_STATUS_SUCCESS;
-}
-EXPORT_SYMBOL(gsi_cleanup_channel);
-
-/**
- * gsi_cleanup_evt_ring - resets and deallocates channel without context
- *
- * @evt_ring_hdl: event ring index
- * @Return 0 if success, else failure
- *
- * Some scenarios may require a deallocation of GSI event rings that
- * are still active but software context is lost, e.g. GVM SSR.
- */
-int gsi_cleanup_evt_ring(unsigned long evt_ring_hdl)
-{
-	struct gsihal_reg_ee_n_ev_ch_cmd ev_ch_cmd;
-	enum gsi_evt_ch_cmd_opcode op = GSI_EVT_RESET;
-	struct gsi_evt_ctx *ctx;
-	enum gsi_evt_ring_state evt_ring_state;
-	int res;
-
-	/* Dummy structures to clean GSI state. */
-	struct gsi_evt_ring_props props = {0};
-	union __packed gsi_evt_scratch scratch = {0};
-
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
-		return -GSI_STATUS_NODEV;
-	}
-
-	if (evt_ring_hdl >= gsi_ctx->max_ev) {
-		GSIERR("bad params evt_ring_hdl=%lu\n", evt_ring_hdl);
-		return -GSI_STATUS_INVALID_PARAMS;
-	}
-
-	ctx = &gsi_ctx->evtr[evt_ring_hdl];
-	evt_ring_state = gsi_read_evt_ring_state(evt_ring_hdl, gsi_ctx->per.ee);
-
-	if (evt_ring_state != GSI_EVT_RING_STATE_ALLOCATED) {
-		GSIERR("bad state %d\n", evt_ring_state);
-		return -GSI_STATUS_UNSUPPORTED_OP;
-	}
-
-	mutex_lock(&gsi_ctx->mlock);
-
-	/* Use completion struct even though rest of context is empty,
-	   it will still be updated in ISR context. */
-	init_completion(&ctx->compl);
-	ev_ch_cmd.chid = evt_ring_hdl;
-	ev_ch_cmd.opcode = op;
-	gsihal_write_reg_n_fields(GSI_EE_n_EV_CH_CMD,
-		gsi_ctx->per.ee, &ev_ch_cmd);
-	res = wait_for_completion_timeout(&ctx->compl, GSI_CMD_TIMEOUT);
-	if (res == 0) {
-		GSIERR("evt_id=%lu timed out\n", evt_ring_hdl);
-		mutex_unlock(&gsi_ctx->mlock);
-		return -GSI_STATUS_TIMED_OUT;
-	}
-
-	evt_ring_state = gsi_read_evt_ring_state(evt_ring_hdl, gsi_ctx->per.ee);
-
-	if (evt_ring_state != GSI_EVT_RING_STATE_ALLOCATED) {
-		GSIERR("evt_id=%lu unexpected state=%u\n", evt_ring_hdl,
-				evt_ring_state);
-		/*
-		 * IPA Hardware returned GSI RING not allocated, which is
-		 * unexpected. Indicates hardware instability.
-		 */
-		GSI_ASSERT();
-	}
-
-	gsi_program_evt_ring_ctx(&props, evt_ring_hdl, gsi_ctx->per.ee);
-	gsi_init_evt_ring(&props, &ctx->ring);
-
-	/* restore scratch */
-	__gsi_write_evt_ring_scratch(evt_ring_hdl, scratch);
-
-	/* Dealloc event ring */
-	op = GSI_EVT_DE_ALLOC;
-
-	init_completion(&ctx->compl);
-
-	ev_ch_cmd.chid = evt_ring_hdl;
-	ev_ch_cmd.opcode = op;
-	gsihal_write_reg_n_fields(GSI_EE_n_EV_CH_CMD,
-		gsi_ctx->per.ee, &ev_ch_cmd);
-	res = wait_for_completion_timeout(&ctx->compl, GSI_CMD_TIMEOUT);
-	if (res == 0) {
-		GSIERR("evt_id=%lu timed out\n", evt_ring_hdl);
-		mutex_unlock(&gsi_ctx->mlock);
-		return -GSI_STATUS_TIMED_OUT;
-	}
-
-	evt_ring_state = gsi_read_evt_ring_state(evt_ring_hdl, gsi_ctx->per.ee);
-
-	if (evt_ring_state != GSI_EVT_RING_STATE_NOT_ALLOCATED) {
-		GSIERR("evt_id=%lu unexpected state=%u\n", evt_ring_hdl,
-				evt_ring_state);
-		/*
-		 * IPA Hardware returned GSI RING not allocated, which is
-		 * unexpected hardware state.
-		 */
-		GSI_ASSERT();
-	}
-
-	mutex_unlock(&gsi_ctx->mlock);
-	return GSI_STATUS_SUCCESS;
-}
-EXPORT_SYMBOL(gsi_cleanup_evt_ring);
 
 #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
 static int qcom_va_md_gsi_notif_handler(struct notifier_block *this,
@@ -6716,12 +5979,11 @@ static int msm_gsi_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 	gsi_ctx->ipc_logbuf = ipc_log_context_create(GSI_IPC_LOG_PAGES,
 		"gsi", MINIDUMP_MASK);
 	if (gsi_ctx->ipc_logbuf == NULL)
 		GSIERR("failed to create IPC log, continue...\n");
-#endif
+
 	result = of_property_read_u32(pdev->dev.of_node, "qcom,num-msi",
 			&gsi_ctx->msi.num);
 	if (result)
@@ -6737,11 +5999,7 @@ static int msm_gsi_probe(struct platform_device *pdev)
 
 	gsi_ctx->dev = dev;
 	init_completion(&gsi_ctx->gen_ee_cmd_compl);
-#ifdef CONFIG_DEBUG_FS
 	gsi_debugfs_init();
-#else
-	gsi_sysfs_init();
-#endif
 
 #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
 	result = qcom_va_md_register("gsi_mini", &qcom_va_md_gsi_notif_blk);
@@ -6797,9 +6055,6 @@ arch_initcall(gsi_init);
  */
 static void __exit gsi_exit(void)
 {
-#ifndef CONFIG_DEBUG_FS
-	gsi_sysfs_destroy();
-#endif
 	if (running_emulation && pdev)
 		platform_device_unregister(pdev);
 	platform_driver_unregister(&msm_gsi_driver);

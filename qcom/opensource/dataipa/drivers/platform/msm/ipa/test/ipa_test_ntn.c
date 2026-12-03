@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- *
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_ut_framework.h"
@@ -107,17 +106,16 @@ struct rx_event_ring_ele
 }__packed;
 
 static inline void ipa_test_ntn_set_client_params(enum ipa_client_type cons_type,
-	enum ipa_client_type prod_type, int inst_id, enum ipa_eth_client_type eth_client_type)
+	enum ipa_client_type prod_type, int inst_id)
 {
 	test_ntn_ctx->cons_client_type = cons_type;
 	test_ntn_ctx->prod_client_type = prod_type;
 	test_ntn_ctx->eth_client_inst_id = inst_id;
-	test_ntn_ctx->client.client_type = eth_client_type;
 }
 
 static void ipa_test_ntn_free_dma_buff(struct ipa_mem_buffer *mem)
 {
-	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH1);
+	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN);
 
 	if (!mem) {
 		IPA_UT_ERR("empty pointer\n");
@@ -132,7 +130,7 @@ static int ipa_test_ntn_alloc_mmio(void)
 {
 	int ret = 0;
 	u32 size;
-	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_ETH1);
+	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN);
 
 	if (!test_ntn_ctx) {
 		IPA_UT_ERR("test_ntn_ctx is not initialized.\n");
@@ -272,7 +270,7 @@ static int ipa_test_ntn_alloc_mmio(void)
 	 */
 	test_ntn_ctx->bar_addr.size = 2 * DB_REGISTER_SIZE + 8;
 	test_ntn_ctx->bar_addr.base =
-		dma_alloc_coherent(cb->dev,
+		dma_alloc_coherent(ipa3_ctx->pdev,
 			test_ntn_ctx->bar_addr.size,
 			&test_ntn_ctx->bar_addr.phys_base,
 			GFP_KERNEL);
@@ -411,12 +409,7 @@ static int ipa_test_ntn_suite_setup(void **priv)
 		return -ENOMEM;
 	}
 
-	if (ipa3_ctx->iemac_exist)
-		ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-			IPA_ETH_CLIENT_IEMAC);
-	else
-		ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET_CONS, IPA_CLIENT_ETHERNET_PROD, 0,
-			IPA_ETH_CLIENT_NTN3);
+	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET_CONS, IPA_CLIENT_ETHERNET_PROD, 0);
 
 	init_completion(&test_ntn_ctx->init_completion_obj);
 
@@ -456,10 +449,6 @@ static void ipa_ntn_test_print_stats(void)
 	int tx_ep, rx_ep;
 	struct ipa3_eth_error_stats tx_stats;
 	struct ipa3_eth_error_stats rx_stats;
-
-	if (test_ntn_ctx->client.client_type == IPA_ETH_CLIENT_IEMAC)
-		return;
-
 
 	/* first get uC stats */
 	ret = ipa3_get_ntn_gsi_stats(&stats);
@@ -558,38 +547,25 @@ static int ipa_ntn_test_setup_pipes(void)
 	struct ipa_eth_client *client;
 	int ret, i;
 #if IPA_ETH_API_VER >= 2
-	struct net_device *dummy_net_dev;
+	struct net_device dummy_net_dev;
 	unsigned char dummy_dev_addr = 1;
-	struct tx_transfer_ring_ele *tx_ele;
 
-	dummy_net_dev = kzalloc(sizeof(*dummy_net_dev), GFP_KERNEL);
-	if (dummy_net_dev == NULL){
-		IPA_UT_ERR("kzalloc failed\n");
-		return -ENOMEM;
-	}
+	memset(dummy_net_dev.name, 0, sizeof(dummy_net_dev.name));
+	dummy_net_dev.dev_addr = &dummy_dev_addr;
 
-	memset(dummy_net_dev->name, 0, sizeof(dummy_net_dev->name));
-	dummy_net_dev->dev_addr = &dummy_dev_addr;
-
-
-	/* client_type is set in ipa_test_ntn_set_client_params */
+	test_ntn_ctx->client.client_type = IPA_ETH_CLIENT_NTN3;
 	test_ntn_ctx->client.inst_id = test_ntn_ctx->eth_client_inst_id;
 #else
 	test_ntn_ctx->client.client_type = IPA_ETH_CLIENT_NTN;
 	test_ntn_ctx->client.inst_id = 0;
 #endif
-#if IPA_ETH_API_VER < 3
 	test_ntn_ctx->client.traffic_type = IPA_ETH_PIPE_BEST_EFFORT;
-#endif
 #if IPA_ETH_API_VER >= 2
-	test_ntn_ctx->client.net_dev = dummy_net_dev;
+	test_ntn_ctx->client.net_dev = &dummy_net_dev;
 #endif
 
 	/* RX pipe */
 	/* ring */
-#if IPA_ETH_API_VER >= 3
-	test_ntn_ctx->rx_pipe_info.traffic_type = IPA_ETH_PIPE_BEST_EFFORT;
-#endif
 	test_ntn_ctx->rx_pipe_info.dir = IPA_ETH_PIPE_DIR_RX;
 	test_ntn_ctx->rx_pipe_info.client_info = &test_ntn_ctx->client;
 	test_ntn_ctx->rx_pipe_info.info.is_transfer_ring_valid = true;
@@ -641,9 +617,6 @@ static int ipa_ntn_test_setup_pipes(void)
 
 	/* TX pipe */
 	/* ring */
-#if IPA_ETH_API_VER >= 3
-	test_ntn_ctx->tx_pipe_info.traffic_type = IPA_ETH_PIPE_BEST_EFFORT;
-#endif
 	test_ntn_ctx->tx_pipe_info.dir = IPA_ETH_PIPE_DIR_TX;
 	test_ntn_ctx->tx_pipe_info.client_info = &test_ntn_ctx->client;
 	test_ntn_ctx->tx_pipe_info.info.is_transfer_ring_valid = true;
@@ -665,8 +638,6 @@ static int ipa_ntn_test_setup_pipes(void)
 	test_ntn_ctx->tx_pipe_info.info.fix_buffer_size = BUFFER_SIZE;
 	test_ntn_ctx->tx_pipe_info.info.data_buff_list =
 		test_ntn_ctx->tx_data_buff_list;
-	tx_ele = (struct tx_transfer_ring_ele *)
-			(test_ntn_ctx->tx_transfer_ring_addr.base);
 	for (i = 0; i < NUM_TX_BUFS; i++) {
 		test_ntn_ctx->tx_pipe_info.info.data_buff_list[i].iova =
 			(phys_addr_t)((u8 *)test_ntn_ctx->tx_buf.phys_base +
@@ -676,12 +647,10 @@ static int ipa_ntn_test_setup_pipes(void)
 				+ (BUFFER_SIZE * i))) |
 			((phys_addr_t)(test_ntn_ctx->tx_buf.base +
 			(BUFFER_SIZE * i)) & ~PAGE_MASK);
-		tx_ele[i].res1 = 
-			(u32)test_ntn_ctx->tx_pipe_info.info.data_buff_list[i].iova;
-		IPA_UT_DBG("tx_pipe_info.info.data_buff_list[%d].iova = 0x%llx:0x%x",
+
+		IPA_UT_DBG("tx_pipe_info.info.data_buff_list[%d].iova = 0x%llx",
 			i,
-			test_ntn_ctx->tx_pipe_info.info.data_buff_list[i].iova,
-			tx_ele[i].res1);
+			test_ntn_ctx->tx_pipe_info.info.data_buff_list[i].iova);
 		IPA_UT_DBG("tx_pipe_info.info.data_buff_list[%d].pa = 0x%llx",
 			i,
 			test_ntn_ctx->tx_pipe_info.info.data_buff_list[i].pa);
@@ -720,22 +689,21 @@ static int ipa_ntn_test_setup_pipes(void)
 	ret = ipa_eth_client_conn_pipes(client);
 	if(ret) {
 		IPA_UT_ERR("ipa_eth_client_conn_pipes failed ret %d\n", ret);
-		ipa_ntn_test_del_client_list();
+		goto conn_failed;
 	}
 
-#if IPA_ETH_API_VER >= 2
-	kfree(dummy_net_dev);
-#endif
+	return 0;
 
+conn_failed:
+	ipa_ntn_test_del_client_list();
 	return ret;
-
 }
 
 static int ipa_ntn_test_reg_intf(void)
 {
 	struct ipa_eth_intf_info intf;
 #if IPA_ETH_API_VER >= 2
-	struct net_device *dummy_net_dev;
+	struct net_device dummy_net_dev;
 	unsigned char dummy_dev_addr[ETH_ALEN] = { 0 };
 #else
 	char netdev_name[IPA_RESOURCE_NAME_MAX] = { 0 };
@@ -745,17 +713,11 @@ static int ipa_ntn_test_reg_intf(void)
 
 	memset(&intf, 0, sizeof(intf));
 #if IPA_ETH_API_VER >= 2
-	dummy_net_dev = kzalloc(sizeof(*dummy_net_dev), GFP_KERNEL);
-	if (dummy_net_dev == NULL){
-		IPA_UT_ERR("kzalloc failed\n");
-		return -ENOMEM;
-	}
+	memset(dummy_net_dev.name, 0, sizeof(dummy_net_dev.name));
 
-	memset(dummy_net_dev->name, 0, sizeof(dummy_net_dev->name));
-	intf.net_dev = dummy_net_dev;
+	intf.net_dev = &dummy_net_dev;
 	intf.net_dev->dev_addr = (unsigned char *)dummy_dev_addr;
 	intf.is_conn_evt = true;
-	intf.client = &test_ntn_ctx->client;
 
 	snprintf(intf.net_dev->name, sizeof(intf.net_dev->name), "ntn_test");
 	IPA_UT_INFO("netdev name: %s strlen: %lu\n", intf.net_dev->name, strlen(intf.net_dev->name));
@@ -795,7 +757,6 @@ static int ipa_ntn_test_reg_intf(void)
 	}
 
 #if IPA_ETH_API_VER >= 2
-	kfree(dummy_net_dev);
 #else
 	kfree(intf.pipe_hdl_list);
 #endif
@@ -806,24 +767,17 @@ static int ipa_ntn_test_reg_intf(void)
 static int ipa_ntn_test_unreg_intf(void)
 {
 	struct ipa_eth_intf_info intf;
-	int ret = 0;
 #if IPA_ETH_API_VER >= 2
-	struct net_device *dummy_net_dev;
+	struct net_device dummy_net_dev;
 #else
 	char netdev_name[IPA_RESOURCE_NAME_MAX] = { 0 };
 #endif
 
 	memset(&intf, 0, sizeof(intf));
 #if IPA_ETH_API_VER >= 2
-	dummy_net_dev = kzalloc(sizeof(*dummy_net_dev), GFP_KERNEL);
-	if (dummy_net_dev == NULL){
-		IPA_UT_ERR("kzalloc failed\n");
-		return -ENOMEM;
-	}
+	memset(dummy_net_dev.name, 0, sizeof(dummy_net_dev.name));
 
-	memset(dummy_net_dev->name, 0, sizeof(dummy_net_dev->name));
-	intf.net_dev = dummy_net_dev;
-	intf.client = &test_ntn_ctx->client;
+	intf.net_dev = &dummy_net_dev;
 
 	snprintf(intf.net_dev->name, sizeof(intf.net_dev->name), "ntn_test");
 	IPA_UT_INFO("netdev name: %s strlen: %lu\n", intf.net_dev->name, strlen(intf.net_dev->name));
@@ -834,14 +788,7 @@ static int ipa_ntn_test_unreg_intf(void)
 		strlen(intf.netdev_name));
 #endif
 
-	ret = ipa_eth_client_unreg_intf(&intf);
-
-#if IPA_ETH_API_VER >= 2
-	kfree(dummy_net_dev);
-#endif
-
-	return ret;
-
+	return (ipa_eth_client_unreg_intf(&intf));
 }
 
 static void ipa_ntn_test_advance_db(u32 *db, int steps,
@@ -909,8 +856,7 @@ static int ipa_ntn_send_one_packet(void)
 
 	IPA_UT_DBG("orig tx tail 0x%X\n", orig_tx_tail);
 	IPA_UT_DBG("orig rx tail 0x%X\n", orig_rx_tail);
-	wmb();
-	dma_wmb();
+
 	/* ring db and send packet */
 	iowrite32(test_ntn_ctx->rx_db_local +
 		lower_32_bits(test_ntn_ctx->rx_transfer_ring_addr.phys_base),
@@ -918,7 +864,7 @@ static int ipa_ntn_send_one_packet(void)
 	IPA_UT_DBG("rx_db_local increased to 0x%X\n",
 		test_ntn_ctx->rx_db_local +
 		lower_32_bits(test_ntn_ctx->rx_transfer_ring_addr.phys_base));
-	IPA_UT_DBG("rx_db:0x%p value updated\n", test_ntn_ctx->rx_pipe_info.info.db_pa);
+
 	loop_cnt = 0;
 	while ((orig_rx_tail == *rx_ring_tail) ||
 		(orig_tx_tail == *tx_ring_tail)) {
@@ -1025,7 +971,7 @@ static int ipa_ntn_teardown_pipes(void)
 }
 static int ipa_ntn_test_prepare_test(void)
 {
-	struct ipa_ep_cfg *ep_cfg;
+	struct ipa_ep_cfg ep_cfg = { { 0 } };
 	int offset = 0;
 	int ret = 0;
 
@@ -1068,29 +1014,21 @@ static int ipa_ntn_test_prepare_test(void)
 	}
 
 	/* configure NTN RX EP in DMA mode */
-	ep_cfg = kzalloc(sizeof(*ep_cfg), GFP_KERNEL);
-	if (ep_cfg == NULL){
-		IPA_UT_ERR("kzalloc failed\n");
-		return -ENOMEM;
-	}
+	ep_cfg.mode.mode = IPA_DMA;
+	ep_cfg.mode.dst = test_ntn_ctx->cons_client_type;
 
-	ep_cfg->mode.mode = IPA_DMA;
-	ep_cfg->mode.dst = test_ntn_ctx->cons_client_type;
-	ep_cfg->seq.set_dynamic = true;
+	ep_cfg.seq.set_dynamic = true;
 
-
-	if (ipa3_cfg_ep(ipa_get_ep_mapping(test_ntn_ctx->prod_client_type), ep_cfg)) {
+	if (ipa3_cfg_ep(ipa_get_ep_mapping(test_ntn_ctx->prod_client_type),
+		&ep_cfg)) {
 		IPA_UT_ERR("fail to configure DMA mode.\n");
 		ret = -EFAULT;
 		goto unreg;
 	}
 
-	kfree(ep_cfg);
-
 	return 0;
 
 unreg:
-	kfree(ep_cfg);
 	if (ipa_ntn_test_unreg_intf()) {
 		IPA_UT_ERR("fail to unregister interface.\n");
 		ret = -EFAULT;
@@ -1481,7 +1419,6 @@ static int ipa_ntn_test_multi_transfer_burst(void *priv)
 	}
 	IPA_UT_INFO("sent the last packet succesfully!\n");
 
-
 	ipa_ntn_test_print_stats();
 
 fail:
@@ -1495,77 +1432,16 @@ fail:
 	return ret;
 }
 
-#if IPA_ETH_API_VER >= 2
-static int ipa_ntn_test_eth1_multi_transfer_burst(void *priv)
+static int ipa_ntn_test_clients2_multi_transfer_burst(void *priv)
 {
 	int ret;
 
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-		IPA_ETH_CLIENT_NTN3);
+	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1);
 	ret = ipa_ntn_test_multi_transfer_burst(priv);
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET_CONS, IPA_CLIENT_ETHERNET_PROD, 0,
-		IPA_ETH_CLIENT_NTN3);
+	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET_CONS, IPA_CLIENT_ETHERNET_PROD, 0);
 
 	return ret;
 }
-
-static int ipa_iemac_test_single_transfer(void *priv)
-{
-	int ret;
-
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-		IPA_ETH_CLIENT_IEMAC);
-	ret = ipa_ntn_test_single_transfer(priv);
-
-	return ret;
-}
-
-static int ipa_iemac_test_multi_transfer(void *priv)
-{
-	int ret;
-
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-		IPA_ETH_CLIENT_IEMAC);
-	ret = ipa_ntn_test_multi_transfer(priv);
-
-	return ret;
-}
-
-static int ipa_iemac_test_multi_transfer_wrap_around(void *priv)
-{
-	int ret;
-
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-		IPA_ETH_CLIENT_IEMAC);
-	ret = ipa_ntn_test_multi_transfer_wrap_around(priv);
-
-	return ret;
-}
-
-static int ipa_iemac_test_multi_transfer_burst(void *priv)
-{
-	int ret;
-
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-		IPA_ETH_CLIENT_IEMAC);
-	ret = ipa_ntn_test_multi_transfer_burst(priv);
-
-	return ret;
-}
-
-static int ipa_iemac_test_eth1_multi_transfer_burst(void *priv)
-{
-	int ret;
-
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET2_CONS, IPA_CLIENT_ETHERNET2_PROD, 1,
-		IPA_ETH_CLIENT_IEMAC);
-	ret = ipa_ntn_test_multi_transfer_burst(priv);
-	ipa_test_ntn_set_client_params(IPA_CLIENT_ETHERNET_CONS, IPA_CLIENT_ETHERNET_PROD, 0,
-		IPA_ETH_CLIENT_NTN3);
-
-	return ret;
-}
-#endif
 
 /* Suite definition block */
 IPA_UT_DEFINE_SUITE_START(ntn, "NTN3 tests",
@@ -1596,37 +1472,10 @@ IPA_UT_DEFINE_SUITE_START(ntn, "NTN3 tests",
 			ipa_ntn_test_multi_transfer_burst,
 			true, IPA_HW_v5_0, IPA_HW_MAX),
 
-#if IPA_ETH_API_VER >= 2
-	IPA_UT_ADD_TEST(eth1_multi_transfer_burst,
-			"eth1: send entire ring in one shot",
-			ipa_ntn_test_eth1_multi_transfer_burst,
+	IPA_UT_ADD_TEST(clients2_multi_transfer_burst,
+			"Clients pair 2 send entire ring in one shot",
+			ipa_ntn_test_clients2_multi_transfer_burst,
 			true, IPA_HW_v5_0, IPA_HW_MAX),
-
-	IPA_UT_ADD_TEST(iemac_single_transfer,
-		"iemac: single data transfer",
-		ipa_iemac_test_single_transfer,
-		true, IPA_HW_v6_0, IPA_HW_MAX),
-
-	IPA_UT_ADD_TEST(iemac_multi_transfer,
-		"iemac: multi data transfer without wrap around",
-		ipa_iemac_test_multi_transfer,
-		true, IPA_HW_v6_0, IPA_HW_MAX),
-
-	IPA_UT_ADD_TEST(iemac_multi_transfer_w_wrap,
-		"iemac: multi data transfer with wrap around",
-		ipa_iemac_test_multi_transfer_wrap_around,
-		true, IPA_HW_v6_0, IPA_HW_MAX),
-
-	IPA_UT_ADD_TEST(iemac_multi_transfer_burst,
-			"iemac: send entire ring in one shot",
-			ipa_iemac_test_multi_transfer_burst,
-			true, IPA_HW_v6_0, IPA_HW_MAX),
-
-	IPA_UT_ADD_TEST(iemac_eth1_multi_transfer_burst,
-			"iemac-eth1: send entire ring in one shot",
-			ipa_iemac_test_eth1_multi_transfer_burst,
-			true, IPA_HW_v6_0, IPA_HW_MAX),
-#endif
 } IPA_UT_DEFINE_SUITE_END(ntn);
 
 

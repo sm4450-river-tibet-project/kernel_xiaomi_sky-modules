@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM gsi
 #define TRACE_INCLUDE_FILE gsi_trace
-#include <linux/timekeeping.h>
-
 
 #if !defined(_GSI_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _GSI_TRACE_H
@@ -28,7 +26,6 @@ TRACE_EVENT(
 		__field(uint8_t,	evt)
 		__field(uint32_t,	ch)
 		__field(uint32_t,	msk)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
@@ -37,25 +34,26 @@ TRACE_EVENT(
 		__entry->evt = evt;
 		__entry->ch = ch;
 		__entry->msk = msk;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("qtimer=%llu is_ll=%s, evt=%u, ch=0x%x, msk=0x%x UTC time %lld",
+	TP_printk("qtimer=%llu is_ll=%s, evt=%u, ch=0x%x, msk=0x%x",
 		__entry->qtimer,
 		__entry->is_ll ? "true" : "false",
 		__entry->evt,
 		__entry->ch,
-		__entry->msk,
-		__entry->qtime)
+		__entry->msk)
 );
 
 #endif /* _GSI_TRACE_H */
 
 /* This part must be outside protection */
-#undef TRACE_INCLUDE_PATH
+#ifndef GSI_TRACE_INCLUDE_PATH
 #ifdef CONFIG_IPA_VENDOR_DLKM
-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/dataipa/drivers/platform/msm/gsi
+#define GSI_TRACE_INCLUDE_PATH ../../../../sm4450-modules/qcom/opensource/dataipa/drivers/platform/msm/gsi
 #else
-#define TRACE_INCLUDE_PATH ../gsi
+#define GSI_TRACE_INCLUDE_PATH ../../techpack/dataipa/drivers/platform/msm/gsi
 #endif
+#endif
+
+#define TRACE_INCLUDE_PATH GSI_TRACE_INCLUDE_PATH
 #include <trace/define_trace.h>

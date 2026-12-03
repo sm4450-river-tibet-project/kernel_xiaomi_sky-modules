@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
- *
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/debugfs.h>
@@ -13,27 +11,13 @@
 #include "ipa.h"
 #include <linux/msm_gsi.h>
 #include <linux/ipa_mhi.h>
-#include <linux/mhi_dma.h>
-#include <linux/fs.h>
-#include <linux/etherdevice.h>
-#include <linux/if_vlan.h>
-#include <linux/netdevice.h>
-#include <linux/skbuff.h>
-#include <linux/atomic.h>
 #include "gsi.h"
 #include "ipa_common_i.h"
 #include "ipa_pm.h"
 #include "ipa_i.h"
 #include "ipahal.h"
-#include <linux/random.h>
 
 #define IPA_MHI_DRV_NAME "ipa_mhi_client"
-#define IPA_MHI_MAX_MSG_LEN 512
-#define MHI_IPA_IPV4_HDR_NAME "mhi_eth_ipv4"
-#define MHI_IPA_IPV6_HDR_NAME "mhi_eth_ipv6"
-#define DEFAULT_OUTSTANDING_HIGH 64
-#define DEFAULT_OUTSTANDING_LOW 32
-#define TX_TIMEOUT (5 * HZ)
 
 #define IPA_MHI_DBG(fmt, args...) \
 	do { \
@@ -43,21 +27,14 @@
 			IPA_MHI_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_MHI_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, IPA_MHI_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_MHI_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(IPA_MHI_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				IPA_MHI_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				IPA_MHI_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			IPA_MHI_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
 
@@ -69,8 +46,6 @@
 				IPA_MHI_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 				IPA_MHI_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPA_MHI_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_MHI_FUNC_ENTRY() \
@@ -83,17 +58,8 @@
 #define IPA_MHI_SUSPEND_SLEEP_MIN 900
 #define IPA_MHI_SUSPEND_SLEEP_MAX 1100
 
-#define IPA_MHI_MAX_UL_CHANNELS 3  //3 out channels below
-#define IPA_MHI_MAX_DL_CHANNELS 6  //4 in channels + QDSS + COAL
-
-#define IPA_MHI_TOTAL_CLIENTS 6
-static enum ipa_client_type mhi_clients[IPA_MHI_TOTAL_CLIENTS] =
-		{IPA_CLIENT_MHI_PROD,
-		IPA_CLIENT_MHI_CONS,
-		IPA_CLIENT_MHI_LOW_LAT_PROD,
-		IPA_CLIENT_MHI_LOW_LAT_CONS,
-		IPA_CLIENT_MHI_QDSS_CONS,
-		IPA_CLIENT_MHI_DPL_CONS};
+#define IPA_MHI_MAX_UL_CHANNELS 2
+#define IPA_MHI_MAX_DL_CHANNELS 4
 
 /* bit #40 in address should be asserted for MHI transfers over pcie */
 #define IPA_MHI_CLIENT_HOST_ADDR_COND(addr) \
@@ -103,7 +69,6 @@ static enum ipa_client_type mhi_clients[IPA_MHI_TOTAL_CLIENTS] =
 #define IPA_MHI_CLIENT_IP_HW_0_IN 101
 #define IPA_MHI_CLIENT_ADPL_IN 102
 #define IPA_MHI_CLIENT_IP_HW_QDSS 103
-#define IPA_MHI_CLIENT_IP_HW_COAL 104
 #define IPA_MHI_CLIENT_IP_HW_1_OUT 105
 #define IPA_MHI_CLIENT_IP_HW_1_IN 106
 #define IPA_MHI_CLIENT_QMAP_FLOW_CTRL_OUT 109
@@ -160,17 +125,7 @@ struct ipa_mhi_channel_ctx {
 	unsigned long cached_gsi_evt_ring_hdl;
 };
 
-/*
- * @priv: private data given upon ipa_connect
- * @evt: event enum, should be IPA_WRITE_DONE
- * @data: for tx path the data field is the sent socket buffer.
- */
-typedef void (*mhi_ipa_callback)(void *priv,
-		enum ipa_dp_evt_type evt,
-		unsigned long data);
-
 struct ipa_mhi_client_ctx {
-	struct net_device *net;
 	enum ipa_mhi_state state;
 	spinlock_t state_lock;
 	mhi_client_cb cb_notify;
@@ -180,6 +135,7 @@ struct ipa_mhi_client_ctx {
 	struct workqueue_struct *wq;
 	struct ipa_mhi_channel_ctx ul_channels[IPA_MHI_MAX_UL_CHANNELS];
 	struct ipa_mhi_channel_ctx dl_channels[IPA_MHI_MAX_DL_CHANNELS];
+	u32 total_channels;
 	struct ipa_mhi_msi_info msi;
 	u32 mmio_addr;
 	u32 first_ch_idx;
@@ -194,22 +150,8 @@ struct ipa_mhi_client_ctx {
 	bool test_mode;
 	u32 pm_hdl;
 	u32 modem_pm_hdl;
-	u32 mhi_eth_pm_hdl;
 	enum ipa_mhi_mstate mhi_mstate;
-	u32 eth_ipv4_hdr_hdl;
-	u32 eth_ipv6_hdr_hdl;
-	atomic_t outstanding_pkts;
-	u8 outstanding_high;
-	u8 outstanding_low;
-	bool is_vlan_mode;
-	int (*netif_rx_function)(struct sk_buff *skb);
-	mhi_ipa_callback mhi_ipa_tx_dp_notify;
-	mhi_ipa_callback mhi_ipa_rx_dp_notify;
-	bool is_mhi_connected;
-	bool is_mhi_up;
-	void *private;
 };
-
 
 static struct ipa_mhi_client_ctx *ipa_mhi_client_ctx;
 static DEFINE_MUTEX(mhi_client_general_mutex);
@@ -328,7 +270,11 @@ fail_dma_enable:
 	dma_free_coherent(pdev, mem.size, mem.base, mem.phys_base);
 	return res;
 }
+
+#ifdef CONFIG_DEBUG_FS
+#define IPA_MHI_MAX_MSG_LEN 512
 static char dbg_buff[IPA_MHI_MAX_MSG_LEN];
+static struct dentry *dent;
 
 static int ipa_mhi_print_channel_info(struct ipa_mhi_channel_ctx *channel,
 	char *buff, int len)
@@ -395,9 +341,6 @@ static int ipa_mhi_print_host_channel_ctx_info(
 
 	return nbytes;
 }
-
-#ifdef CONFIG_DEBUG_FS
-static struct dentry *dent;
 
 static ssize_t ipa_mhi_debugfs_stats(struct file *file,
 	char __user *ubuf,
@@ -534,141 +477,10 @@ static void ipa_mhi_debugfs_init(void)
 fail:
 	debugfs_remove_recursive(dent);
 }
-#else // !CONFIG_DEBUG_FS
-static ssize_t use_ipadma_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint32_t),"%d", ipa_mhi_client_ctx->use_ipadma);
-	return sizeof(uint32_t);
-}
 
-static ssize_t use_ipadma_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtou32(ubuf, 0, &ipa_mhi_client_ctx->use_ipadma);
-	if(!ret)
-		return count;
-	return ret;
-}
-
-static ssize_t mhi_stats_show(struct device *dev, 
-			struct device_attribute *attr, 
-			char *ubuf)
-{
-	int nbytes = 0;
-	int i;
-	struct ipa_mhi_channel_ctx *channel;
-
-	nbytes += scnprintf(&dbg_buff[nbytes],
-		IPA_MHI_MAX_MSG_LEN - nbytes,
-		"IPA MHI state: %s\n",
-		MHI_STATE_STR(ipa_mhi_client_ctx->state));
-
-	for (i = 0; i < IPA_MHI_MAX_UL_CHANNELS; i++) {
-		channel = &ipa_mhi_client_ctx->ul_channels[i];
-		nbytes += ipa_mhi_print_channel_info(channel,
-			&dbg_buff[nbytes], IPA_MHI_MAX_MSG_LEN - nbytes);
-	}
-
-	for (i = 0; i < IPA_MHI_MAX_DL_CHANNELS; i++) {
-		channel = &ipa_mhi_client_ctx->dl_channels[i];
-		nbytes += ipa_mhi_print_channel_info(channel,
-			&dbg_buff[nbytes], IPA_MHI_MAX_MSG_LEN - nbytes);
-	}
-
-	memcpy(ubuf, dbg_buff, nbytes);
-	return nbytes;
-}
-
-static ssize_t dump_host_channel_ctx_array_show(struct device *dev, 
-			struct device_attribute *attr, 
-			char *ubuf)
-{
-	int i, nbytes = 0;
-	struct ipa_mhi_channel_ctx *channel;
-
-	if (ipa_mhi_client_ctx->state == IPA_MHI_STATE_INITIALIZED ||
-	    ipa_mhi_client_ctx->state == IPA_MHI_STATE_READY) {
-		nbytes += scnprintf(&dbg_buff[nbytes],
-		IPA_MHI_MAX_MSG_LEN - nbytes,
-			"Cannot dump host channel context ");
-		nbytes += scnprintf(&dbg_buff[nbytes],
-				IPA_MHI_MAX_MSG_LEN - nbytes,
-				"before IPA MHI was STARTED\n");
-		memcpy(ubuf, dbg_buff, nbytes);
-		return nbytes;
-	}
-	if (ipa_mhi_client_ctx->state == IPA_MHI_STATE_SUSPENDED) {
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPA_MHI_MAX_MSG_LEN - nbytes,
-			"IPA MHI is suspended, cannot dump channel ctx array");
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPA_MHI_MAX_MSG_LEN - nbytes,
-			" from host -PCIe can be in D3 state\n");
-		memcpy(ubuf, dbg_buff, nbytes);
-		return nbytes;
-	}
-
-	nbytes += scnprintf(&dbg_buff[nbytes],
-			IPA_MHI_MAX_MSG_LEN - nbytes,
-			"channel contex array - dump from host\n");
-	nbytes += scnprintf(&dbg_buff[nbytes],
-			IPA_MHI_MAX_MSG_LEN - nbytes,
-			"***** UL channels *******\n");
-
-	for (i = 0; i < IPA_MHI_MAX_UL_CHANNELS; i++) {
-		channel = &ipa_mhi_client_ctx->ul_channels[i];
-		if (!channel->valid)
-			continue;
-		nbytes += ipa_mhi_print_host_channel_ctx_info(channel,
-			&dbg_buff[nbytes],
-			IPA_MHI_MAX_MSG_LEN - nbytes);
-	}
-
-	nbytes += scnprintf(&dbg_buff[nbytes],
-			IPA_MHI_MAX_MSG_LEN - nbytes,
-			"\n***** DL channels *******\n");
-
-	for (i = 0; i < IPA_MHI_MAX_DL_CHANNELS; i++) {
-		channel = &ipa_mhi_client_ctx->dl_channels[i];
-		if (!channel->valid)
-			continue;
-		nbytes += ipa_mhi_print_host_channel_ctx_info(channel,
-			&dbg_buff[nbytes], IPA_MHI_MAX_MSG_LEN - nbytes);
-	}
-
-	memcpy(ubuf, dbg_buff, nbytes);
-	return nbytes;
-}
-static DEVICE_ATTR_RO(mhi_stats);
-static DEVICE_ATTR_RW(use_ipadma);
-static DEVICE_ATTR_RO(dump_host_channel_ctx_array);
-
-static struct attribute *ipa_mhi_attrs[] = {
-	&dev_attr_mhi_stats.attr,
-	&dev_attr_use_ipadma.attr,
-	&dev_attr_dump_host_channel_ctx_array.attr,
-	NULL
-};
-
-const struct attribute_group ipa_mhi_attr_group = {
-	.name		= "ipa_mhi",
-	.attrs		= ipa_mhi_attrs,
-};
-
-static int ipa_mhi_sysfs_init(void)
-{
-	int ret = -1;
-
-	ret = sysfs_create_group(kernel_kobj, &ipa_mhi_attr_group);
-	if (ret != 0) {
-		pr_err("Fail to create IPA-MHI sysfs attribute\n");
-	}
-	return ret;
-}
-static void ipa_mhi_sysfs_destroy(void)
-{
-	sysfs_remove_group(kernel_kobj, &ipa_mhi_attr_group);
-}
+#else
+static void ipa_mhi_debugfs_init(void) {}
+static void ipa_mhi_debugfs_destroy(void) {}
 #endif /* CONFIG_DEBUG_FS */
 
 static union IpaHwMhiDlUlSyncCmdData_t ipa_cached_dl_ul_sync_info;
@@ -678,196 +490,6 @@ static DECLARE_WORK(ipa_mhi_notify_wakeup_work, ipa_mhi_wq_notify_wakeup);
 
 static void ipa_mhi_wq_notify_ready(struct work_struct *work);
 static DECLARE_WORK(ipa_mhi_notify_ready_work, ipa_mhi_wq_notify_ready);
-
-static int mhi_ipa_open(struct net_device *net);
-static void mhi_ipa_packet_receive_notify(void *priv, enum ipa_dp_evt_type evt, unsigned long data);
-static void mhi_ipa_tx_complete_notify(void *priv, enum ipa_dp_evt_type evt, unsigned long data);
-static void mhi_ipa_tx_timeout(struct net_device *net,
-	unsigned int txqueue);
-static int mhi_ipa_stop(struct net_device *net);
-static int mhi_ipa_hdrs_cfg(const void *dst_mac,const void *src_mac);
-static void mhi_ipa_rules_destroy(struct ipa_mhi_client_ctx *mhi_ipa_ctx);
-static int mhi_ipa_register_properties(void);
-static void mhi_ipa_deregister_properties(void);
-static struct net_device_stats *mhi_ipa_get_stats(struct net_device *net);
-static netdev_tx_t mhi_ipa_start_xmit(struct sk_buff *skb, struct net_device *net);
-static int mhi_ipa_set_device_ethernet_addr(u8 *dev_ethaddr, u8 device_ethaddr[]);
-
-static const struct net_device_ops mhi_ipa_netdev_ops = {
-	.ndo_open		= mhi_ipa_open,
-	.ndo_stop		= mhi_ipa_stop,
-	.ndo_start_xmit = mhi_ipa_start_xmit,
-	.ndo_set_mac_address = eth_mac_addr,
-	.ndo_tx_timeout = mhi_ipa_tx_timeout,
-	.ndo_get_stats = mhi_ipa_get_stats,
-};
-
-static void ipa_eth_msg_free_cb(void *buff, u32 len, u32 type)
-{
-	kfree(buff);
-}
-
-static void generate_random_mac(u8 *mac) {
-	int i;
-	u8 rand;
-
-	// Generate random bytes for the MAC address
-	for (i = 0; i < 6; i++) {
-		get_random_bytes(&rand, sizeof(rand));
-		mac[i] = rand % 256;
-	}
-
-	// Set the locally administered and unicast bits
-	mac[0] = (mac[0] & 0xFC) | 0x02;
-}
-
-/**
- * mhi_ipa_set_device_ethernet_addr() - set device ethernet address
- * @dev_ethaddr: device ethernet address
- *
- * Returns 0 for success, negative otherwise
- */
-static int mhi_ipa_set_device_ethernet_addr(u8 *dev_ethaddr, u8 device_ethaddr[])
-{
-	if (!is_valid_ether_addr(device_ethaddr))
-	{
-		/* Generate random MAC addr for now*/
-		IPA_MHI_DBG("mac is not valid, generate random mac\n");
-		generate_random_mac(device_ethaddr);
-	}
-	memcpy(dev_ethaddr, device_ethaddr, ETH_ALEN);
-	IPA_MHI_DBG("device ethernet address: %pM\n", dev_ethaddr);
-	return 0;
-}
-
-static void mhi_ipa_prepare_header_insertion(
-	int eth_type,
-	const char *hdr_name, struct ipa_hdr_add *add_hdr,
-	const void *dst_mac, const void *src_mac, bool is_vlan_mode)
-{
-	struct ethhdr *eth_hdr;
-	struct vlan_ethhdr *eth_vlan_hdr;
-
-	add_hdr->is_partial = 0;
-	strscpy(add_hdr->name, hdr_name, IPA_RESOURCE_NAME_MAX);
-	add_hdr->is_eth2_ofst_valid = true;
-	add_hdr->eth2_ofst = 0;
-
-	if (is_vlan_mode) {
-		eth_vlan_hdr = (struct vlan_ethhdr *)add_hdr->hdr;
-		memcpy(eth_vlan_hdr->h_dest, dst_mac, ETH_ALEN);
-		memcpy(eth_vlan_hdr->h_source, src_mac, ETH_ALEN);
-		eth_vlan_hdr->h_vlan_encapsulated_proto =
-			htons(eth_type);
-		eth_vlan_hdr->h_vlan_proto = htons(ETH_P_8021Q);
-		add_hdr->hdr_len = VLAN_ETH_HLEN;
-		add_hdr->type = IPA_HDR_L2_802_1Q;
-	} else {
-		eth_hdr = (struct ethhdr *)add_hdr->hdr;
-		memcpy(eth_hdr->h_dest, dst_mac, ETH_ALEN);
-		memcpy(eth_hdr->h_source, src_mac, ETH_ALEN);
-		eth_hdr->h_proto = htons(eth_type);
-		add_hdr->hdr_len = ETH_HLEN;
-		add_hdr->type = IPA_HDR_L2_ETHERNET_II;
-	}
-}
-
-/**
- * mhi_ipa_hdrs_cfg() - set header insertion and register Tx/Rx properties
- *				Headers will be committed to HW
- * @dst_mac: destination MAC address
- * @src_mac: source MAC address
- *
- * Returns negative errno, or zero on success
- */
-static int mhi_ipa_hdrs_cfg(const void *dst_mac, const void *src_mac)
-{
-	struct ipa_ioc_add_hdr *hdrs;
-	struct ipa_hdr_add *ipv4_hdr;
-	struct ipa_hdr_add *ipv6_hdr;
-	int result = 0;
-
-	IPA_MHI_FUNC_ENTRY();
-
-	hdrs = kzalloc(sizeof(*hdrs) + sizeof(*ipv4_hdr) + sizeof(*ipv6_hdr), GFP_KERNEL);
-	if (!hdrs) {
-		result = -ENOMEM;
-		goto out;
-	}
-
-	ipv4_hdr = &hdrs->hdr[0];
-	mhi_ipa_prepare_header_insertion(ETH_P_IP, MHI_IPA_IPV4_HDR_NAME,
-		ipv4_hdr, dst_mac, src_mac, ipa_mhi_client_ctx->is_vlan_mode);
-
-	ipv6_hdr = &hdrs->hdr[1];
-	mhi_ipa_prepare_header_insertion(ETH_P_IPV6, MHI_IPA_IPV6_HDR_NAME,
-		ipv6_hdr, dst_mac, src_mac, ipa_mhi_client_ctx->is_vlan_mode);
-
-	hdrs->commit = 1;
-	hdrs->num_hdrs = 2;
-	result = ipa_add_hdr(hdrs);
-	if (result) {
-		IPA_MHI_ERR("Fail on Header-Insertion(%d)\n", result);
-		goto out_free_mem;
-	}
-	if (ipv4_hdr->status) {
-		IPA_MHI_ERR("Fail on Header-Insertion ipv4(%d)\n",
-			ipv4_hdr->status);
-		result = ipv4_hdr->status;
-		goto out_free_mem;
-	}
-	if (ipv6_hdr->status) {
-		IPA_MHI_ERR("Fail on Header-Insertion ipv6(%d)\n",
-			ipv6_hdr->status);
-		result = ipv6_hdr->status;
-		goto out_free_mem;
-	}
-	ipa_mhi_client_ctx->eth_ipv4_hdr_hdl = ipv4_hdr->hdr_hdl;
-	ipa_mhi_client_ctx->eth_ipv6_hdr_hdl = ipv6_hdr->hdr_hdl;
-
-	IPA_MHI_FUNC_EXIT();
-
-out_free_mem:
-	kfree(hdrs);
-out:
-	return result;
-}
-
-/**
- * mhi_ipa_rules_destroy() - remove the IPA core configuration done for
- *  the driver data path.
- *  @mhi_ipa_ctx: the driver context
- *
- *  Revert the work done on mhi_ipa_rules_cfg.
- */
-static void mhi_ipa_rules_destroy(struct ipa_mhi_client_ctx *mhi_ipa_ctx)
-{
-	struct ipa_ioc_del_hdr *del_hdr;
-	struct ipa_hdr_del *ipv4;
-	struct ipa_hdr_del *ipv6;
-	int result;
-
-	IPA_MHI_FUNC_ENTRY();
-
-	del_hdr = kzalloc(sizeof(*del_hdr) + sizeof(*ipv4) + sizeof(*ipv6),
-			GFP_KERNEL);
-	if (!del_hdr)
-		return;
-
-	del_hdr->commit = 1;
-	del_hdr->num_hdls = 2;
-	ipv4 = &del_hdr->hdl[0];
-	ipv4->hdl = mhi_ipa_ctx->eth_ipv4_hdr_hdl;
-	ipv6 = &del_hdr->hdl[1];
-	ipv6->hdl = mhi_ipa_ctx->eth_ipv6_hdr_hdl;
-
-	result = ipa_del_hdr(del_hdr);
-	if (result || ipv4->status || ipv6->status)
-		IPA_MHI_ERR("ipa_del_hdr failed\n");
-	kfree(del_hdr);
-
-	IPA_MHI_FUNC_EXIT();
-}
 
 /**
  * ipa_mhi_notify_wakeup() - Schedule work to notify data available
@@ -927,25 +549,6 @@ static void ipa_mhi_notify_ready(void)
 	IPA_MHI_FUNC_ENTRY();
 	queue_work(ipa_mhi_client_ctx->wq, &ipa_mhi_notify_ready_work);
 	IPA_MHI_FUNC_EXIT();
-}
-
-/**
- * ipa_mhi_get_ch_bitmap() - Get MHI channels numbers in bitmap.
- *
- * @ch_bitmap: the bitmap to fill with the MHI clients channels
- *           numbers.
- */
-static void ipa_mhi_get_ch_bitmap(u32 *ch_bitmap)
-{
-	int i;
-	const struct ipa_gsi_ep_config *gsi_ep_config;
-
-	*ch_bitmap = 0;
-	for (i = 0; i < IPA_MHI_TOTAL_CLIENTS; i++) {
-		gsi_ep_config = ipa_get_gsi_ep_info(mhi_clients[i]);
-		if (gsi_ep_config)
-			*ch_bitmap |= 1 << gsi_ep_config->ipa_gsi_chan_num;
-	}
 }
 
 /**
@@ -1088,27 +691,15 @@ int ipa_mhi_start(struct ipa_mhi_start_params *params)
 	IPA_MHI_DBG("event_context_array_addr 0x%llx\n",
 		ipa_mhi_client_ctx->event_context_array_addr);
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		res = ipa_pm_activate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("failed activate client %d\n", res);
-			goto fail_pm_activate;
-		}
+	res = ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
+	if (res) {
+		IPA_MHI_ERR("failed activate client %d\n", res);
+		goto fail_pm_activate;
 	}
-	else
-	{
-		res = ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("failed activate client %d\n", res);
-			goto fail_pm_activate;
-		}
-
-		res = ipa_pm_activate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("failed activate modem client %d\n", res);
-			goto fail_pm_activate_modem;
-		}
+	res = ipa_pm_activate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
+	if (res) {
+		IPA_MHI_ERR("failed activate modem client %d\n", res);
+		goto fail_pm_activate_modem;
 	}
 
 	/* gsi params */
@@ -1132,22 +723,13 @@ int ipa_mhi_start(struct ipa_mhi_start_params *params)
 		goto fail_init_engine;
 	}
 
-	if(ipa3_ctx->cesta_enable && !ipa3_ctx->ipa_mhi_eth) {
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-		ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
-	}
-
 	IPA_MHI_FUNC_EXIT();
 	return 0;
 
 fail_init_engine:
-if(!ipa3_ctx->ipa_mhi_eth)
 	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
 fail_pm_activate_modem:
-if(!ipa3_ctx->ipa_mhi_eth)
 	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
-else
-	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
 fail_pm_activate:
 	ipa_mhi_set_state(IPA_MHI_STATE_INITIALIZED);
 	return res;
@@ -1197,6 +779,7 @@ static struct ipa_mhi_channel_ctx *ipa_mhi_get_channel_context(
 
 	channels[ch_idx].valid = true;
 	channels[ch_idx].id = channel_id;
+	channels[ch_idx].index = ipa_mhi_client_ctx->total_channels++;
 	channels[ch_idx].client = client;
 	channels[ch_idx].state = IPA_HW_MHI_CHANNEL_STATE_INVALID;
 
@@ -1405,7 +988,8 @@ static bool ipa_mhi_wait_for_ul_empty_timeout(unsigned int msecs)
 			break;
 		}
 
-		usleep_range(IPA_GSI_CHANNEL_STOP_SLEEP_MIN_USEC,
+		if (IPA_MHI_MAX_UL_CHANNELS == 1)
+			usleep_range(IPA_GSI_CHANNEL_STOP_SLEEP_MIN_USEC,
 			IPA_GSI_CHANNEL_STOP_SLEEP_MAX_USEC);
 	}
 
@@ -1635,11 +1219,6 @@ static enum ipa_client_type ipa3_mhi_get_client_by_chid(u32 chid)
 	case IPA_MHI_CLIENT_IP_HW_QDSS:
 		client = IPA_CLIENT_MHI_QDSS_CONS;
 		break;
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-	case IPA_MHI_CLIENT_IP_HW_COAL:
-		client = IPA_CLIENT_MHI_COAL_CONS;
-		break;
-#endif
 	case IPA_MHI_CLIENT_IP_HW_0_OUT:
 		client = IPA_CLIENT_MHI_PROD;
 		break;
@@ -1694,8 +1273,6 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 	unsigned long flags;
 	struct ipa_mhi_channel_ctx *channel = NULL;
 	struct ipa_mhi_connect_params_internal internal;
-	struct ipa_msg_meta msg_meta;
-	struct ipa_ecm_msg *eth_msg;
 
 	IPA_MHI_FUNC_ENTRY();
 
@@ -1761,10 +1338,6 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 		IPA_MHI_ERR("ipa_mhi_read_ch_ctx failed %d\n", res);
 		goto fail_start_channel;
 	}
-	channel->index = channel->ch_ctx_host.erindex - ipa_mhi_client_ctx->first_er_idx;
-	IPA_MHI_DBG("ch_ctx_host.erindex = %d first_er_idx = %d index = %d\n",
-			channel->ch_ctx_host.erindex, ipa_mhi_client_ctx->first_er_idx,
-			channel->index);
 
 	internal.channel_id = in->channel_id;
 	internal.sys = &in->sys;
@@ -1785,77 +1358,15 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 	internal.start.gsi.cached_gsi_evt_ring_hdl =
 			&channel->cached_gsi_evt_ring_hdl;
 	internal.start.gsi.evchid = channel->index;
-	internal.sys->priv = ipa_mhi_client_ctx->private;
-
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		if((IPA_CLIENT_IS_MHI_CONS(ipa_get_ep_mapping(in->sys.client))))
-		{
-			internal.sys->notify = ipa_mhi_client_ctx->mhi_ipa_tx_dp_notify;
-		}
-		else
-		{
-			internal.sys->notify = ipa_mhi_client_ctx->mhi_ipa_rx_dp_notify;
-		}
-
-		res = mhi_ipa_register_properties();
-		if (res) {
-			IPA_MHI_ERR("fail on properties set\n");
-			goto fail_register_prop;
-		}
-	}
-	else
-	{
-		internal.sys->notify = in->sys.notify;
-	}
 
 	res = ipa3_connect_mhi_pipe(&internal, clnt_hdl);
 	if (res) {
 		IPA_MHI_ERR("ipa_connect_mhi_pipe failed %d\n", res);
 		goto fail_connect_pipe;
 	}
-
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		if((IPA_CLIENT_IS_MHI_CONS(ipa_get_ep_mapping(in->sys.client))))
-		{
-			/*send peripheral connect for IPACM */
-			eth_msg = kzalloc(sizeof(*eth_msg), GFP_KERNEL);
-			if (eth_msg == NULL)
-			{
-				IPA_MHI_ERR("alloc failed");
-				return -ENOMEM;
-			}
-			strscpy(eth_msg->name, ipa_mhi_client_ctx->net->name, sizeof(eth_msg->name));
-			eth_msg->ifindex = ipa_mhi_client_ctx->net->ifindex;
-			memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
-			msg_meta.msg_len = sizeof(struct ipa_ecm_msg);
-			msg_meta.msg_type = IPA_PERIPHERAL_CONNECT;
-
-			IPA_MHI_DBG("Send IPA_PERIPHERAL_CONNECT, len:%d, buff %p", msg_meta.msg_len, eth_msg);
-			res = ipa_send_msg(&msg_meta, eth_msg, ipa_eth_msg_free_cb);
-		}
-	}
 	channel->state = IPA_HW_MHI_CHANNEL_STATE_RUN;
 	channel->brstmode_enabled =
 			channel->ch_scratch.mhi.burst_mode_enabled;
-
-	ipa_mhi_client_ctx->is_mhi_connected = true;
-
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		netif_carrier_on(ipa_mhi_client_ctx->net);
-
-		if (!netif_carrier_ok(ipa_mhi_client_ctx->net)) {
-			IPA_MHI_ERR("netif_carrier_ok error\n");
-			res = -EBUSY;
-			goto fail_netif_carrier;
-		}
-
-		if(ipa_mhi_client_ctx->is_mhi_connected && ipa_mhi_client_ctx->is_mhi_up){
-			netif_start_queue(ipa_mhi_client_ctx->net);
-		}
-	}
 
 	res = ipa_mhi_read_write_host(IPA_MHI_DMA_TO_HOST,
 		&channel->state, channel->channel_context_addr +
@@ -1874,24 +1385,6 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 	else if (in->sys.client == IPA_CLIENT_MHI_LOW_LAT_CONS)
 		ipa3_update_mhi_ctrl_state(IPA_MHI_CTRL_DL_SETUP, true);
 
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-	if (in->sys.client == IPA_CLIENT_MHI_COAL_CONS)
-	{
-		mutex_lock(&ipa3_ctx->lock);
-		ipa3_ctx->is_mhi_coal_set = true;
-		mutex_unlock(&ipa3_ctx->lock);
-		ipa_send_mhi_coal_endp_ind_to_modem(true);
-	}
-#endif
-
-	if(ipa3_ctx->cesta_enable) {
-		res = ipa3_uc_send_mhi_cesta_pipe_info(in->sys.client, true);
-		if(res) {
-			IPA_MHI_ERR("send connected ch info to uC cmd failed in cesta mode\n");
-			goto fail_connect_pipe;
-		}
-	}
-
 	mutex_unlock(&mhi_client_general_mutex);
 
 	if (!in->sys.keep_ipa_awake)
@@ -1902,349 +1395,12 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 	return 0;
 fail_connect_pipe:
 	ipa_mhi_reset_channel(channel, true);
-fail_netif_carrier:
-fail_register_prop:
-	mhi_ipa_deregister_properties();
 fail_start_channel:
 	mutex_unlock(&mhi_client_general_mutex);
 	IPA_ACTIVE_CLIENTS_DEC_EP(in->sys.client);
 	return -EPERM;
 }
 EXPORT_SYMBOL(ipa_mhi_connect_pipe);
-
-/**
- * mhi_ipa_open() - notify Linux network stack to start sending packets
- * @net: the network interface supplied by the network stack
- *
- * Linux uses this API to notify the driver that the network interface
- * transitions to the up state.
- * The driver will instruct the Linux network stack to start
- * delivering data packets.
- */
-static int mhi_ipa_open(struct net_device *net)
-{
-	IPA_MHI_FUNC_ENTRY();
-
-	ipa_mhi_client_ctx->is_mhi_up = true;
-	if(ipa_mhi_client_ctx->is_mhi_connected){
-		netif_start_queue(net);
-	}
-
-	IPA_MHI_FUNC_EXIT();
-
-	return 0;
-}
-
-/**
- * mhi_ipa_start_xmit() - send data from APPs to MHI via IPA core
- * @skb: packet received from Linux network stack
- * @net: the network device being used to send this packet
- *
- * Several conditions needed in order to send the packet to IPA:
- * - Transmit queue for the network driver is currently
- *   in "send" state
- * - The driver internal state is in "UP" state.
- * - Filter Tx switch is turned off
- * - Outstanding high boundary did not reach.
- *
- * In case all of the above conditions are met, the network driver will
- * send the packet by using the IPA API for Tx.
- * In case the outstanding packet high boundary is reached, the driver will
- * stop the send queue until enough packet were proceeded by the IPA core.
- */
-static netdev_tx_t mhi_ipa_start_xmit
-	(struct sk_buff *skb, struct net_device *net)
-{
-	int ret;
-	netdev_tx_t status = NETDEV_TX_BUSY;
-	struct ipa_mhi_client_ctx *mhi_ipa_ctx = netdev_priv(net);
-
-	netif_trans_update(net);
-
-	IPA_MHI_DBG("Tx, len=%d, skb->protocol=%d, outstanding=%d\n",
-		skb->len, skb->protocol,
-		atomic_read(&mhi_ipa_ctx->outstanding_pkts));
-
-	if (unlikely(netif_queue_stopped(net))) {
-		IPA_MHI_ERR("interface queue is stopped\n");
-		goto out;
-	}
-
-	if (unlikely(!(mhi_ipa_ctx->is_mhi_connected && mhi_ipa_ctx->is_mhi_up))) {
-		IPA_MHI_ERR("Missing pipe connected and/or iface up\n");
-		return NETDEV_TX_BUSY;
-	}
-
-	ret = ipa_pm_activate(mhi_ipa_ctx->mhi_eth_pm_hdl);
-	if (ret) {
-		IPA_MHI_DBG("Failed to activate mhi eth PM client\n");
-		netif_stop_queue(net);
-		goto fail_pm_activate;
-	}
-
-	if (atomic_read(&mhi_ipa_ctx->outstanding_pkts) >=
-					mhi_ipa_ctx->outstanding_high) {
-		IPA_MHI_DBG
-			("outstanding high (%d)- stopping\n",
-			mhi_ipa_ctx->outstanding_high);
-		netif_stop_queue(net);
-		status = NETDEV_TX_BUSY;
-		goto out;
-	}
-
-	if (mhi_ipa_ctx->is_vlan_mode)
-		if (unlikely(skb->protocol != htons(ETH_P_8021Q)))
-			IPA_MHI_DBG("ether_type != ETH_P_8021Q && vlan, prot = 0x%X\n",
-				skb->protocol);
-
-	ret = ipa_tx_dp(IPA_CLIENT_MHI_CONS, skb, NULL);
-	if (ret) {
-		IPA_MHI_DBG("ipa transmit failed (%d)\n", ret);
-		goto fail_tx_packet;
-	}
-
-	atomic_inc(&mhi_ipa_ctx->outstanding_pkts);
-
-	status = NETDEV_TX_OK;
-
-	goto out;
-
-fail_tx_packet:
-out:
-	if (atomic_read(&mhi_ipa_ctx->outstanding_pkts) == 0)
-		ipa_pm_deferred_deactivate(mhi_ipa_ctx->mhi_eth_pm_hdl);
-fail_pm_activate:
-	return status;
-}
-
-/**
- * mhi_ipa_packet_receive_notify() - Rx notify
- *
- * @priv: mhi driver context
- * @evt: event type
- * @data: data provided with event
- *
- * IPA will pass a packet to the Linux network stack with skb->data pointing
- * to Ethernet packet frame.
- */
-static void mhi_ipa_packet_receive_notify
-	(void *priv, enum ipa_dp_evt_type evt, unsigned long data)
-{
-	struct sk_buff *skb = (struct sk_buff *)data;
-	struct ipa_mhi_client_ctx *mhi_ipa_ctx = priv;
-	unsigned int packet_len;
-
-	if (!skb) {
-		IPA_MHI_ERR("Bad SKB received from IPA driver\n");
-		return;
-	}
-
-	packet_len = skb->len;
-
-	if (unlikely(mhi_ipa_ctx == NULL)) {
-		IPA_MHI_DBG("Private context is NULL. Drop SKB.\n");
-		dev_kfree_skb_any(skb);
-		return;
-	}
-
-	if (unlikely(!(mhi_ipa_ctx->is_mhi_connected && mhi_ipa_ctx->is_mhi_up))) {
-		IPA_MHI_DBG("Missing pipe connected and/or iface up\n");
-		dev_kfree_skb_any(skb);
-		return;
-	}
-
-	if (unlikely(evt != IPA_RECEIVE)) {
-		IPA_MHI_ERR("A none IPA_RECEIVE event in mhi ipa receive\n");
-		dev_kfree_skb_any(skb);
-		return;
-	}
-
-	skb->dev = mhi_ipa_ctx->net;
-	skb->protocol = eth_type_trans(skb, mhi_ipa_ctx->net);
-
-	mhi_ipa_ctx->netif_rx_function(skb);
-
-	mhi_ipa_ctx->net->stats.rx_packets++;
-	mhi_ipa_ctx->net->stats.rx_bytes += packet_len;
-}
-
-/** mhi_ipa_stop() - called when network device transitions to the down
- *     state.
- *  @net: the network device being stopped.
- *
- * This API is used by Linux network stack to notify the network driver that
- * its state was changed to "down"
- * The driver will stop the "send" queue and change its internal
- * state to "Connected".
- */
-static int mhi_ipa_stop(struct net_device *net)
-{
-	IPA_MHI_FUNC_ENTRY();
-
-	if(!ipa_mhi_client_ctx->is_mhi_up){
-		return -EPERM;
-	}
-	ipa_mhi_client_ctx->is_mhi_up = false;
-
-	netif_stop_queue(net);
-
-	IPA_MHI_FUNC_EXIT();
-
-	return 0;
-}
-
-/**
- * mhi_ipa_tx_complete_notify() - Rx notify
- *
- * @priv: mhi driver context
- * @evt: event type
- * @data: data provided with event
- *
- * Check that the packet is the one we sent and release it
- * This function will be called in defered context in IPA wq.
- */
-static void mhi_ipa_tx_complete_notify
-		(void *priv,
-		enum ipa_dp_evt_type evt,
-		unsigned long data)
-{
-	struct sk_buff *skb = (struct sk_buff *)data;
-	struct ipa_mhi_client_ctx *mhi_ipa_ctx = priv;
-
-	if (!skb) {
-		IPA_MHI_ERR("Bad SKB received from IPA driver\n");
-		return;
-	}
-
-	if (!mhi_ipa_ctx) {
-		IPA_MHI_ERR("mhi_ipa_ctx is NULL pointer\n");
-		return;
-	}
-
-	if (evt != IPA_WRITE_DONE) {
-		IPA_MHI_ERR("unsupported event on Tx callback\n");
-		return;
-	}
-
-	if (unlikely(!(mhi_ipa_ctx->is_mhi_connected &&  mhi_ipa_ctx->is_mhi_up))) {
-		IPA_MHI_DBG("dropping Tx-complete pkt");
-		goto out;
-	}
-
-	mhi_ipa_ctx->net->stats.tx_packets++;
-	mhi_ipa_ctx->net->stats.tx_bytes += skb->len;
-
-	if (atomic_read(&mhi_ipa_ctx->outstanding_pkts) > 0)
-		atomic_dec(&mhi_ipa_ctx->outstanding_pkts);
-
-	if
-		(netif_queue_stopped(mhi_ipa_ctx->net) &&
-		netif_carrier_ok(mhi_ipa_ctx->net) &&
-		atomic_read(&mhi_ipa_ctx->outstanding_pkts)
-		< (mhi_ipa_ctx->outstanding_low)) {
-		IPA_MHI_DBG
-			("outstanding low (%d) - waking up queue\n",
-			mhi_ipa_ctx->outstanding_low);
-		netif_wake_queue(mhi_ipa_ctx->net);
-	}
-
-	if (atomic_read(&mhi_ipa_ctx->outstanding_pkts) == 0)
-		ipa_pm_deferred_deactivate(mhi_ipa_ctx->mhi_eth_pm_hdl);
-out:
-	dev_kfree_skb_any(skb);
-
-}
-
-static struct net_device_stats *mhi_ipa_get_stats(struct net_device *net)
-{
-	return &net->stats;
-}
-
-static void mhi_ipa_tx_timeout(struct net_device *net, unsigned int txqueue)
-{
-	struct ipa_mhi_client_ctx *mhi_ipa_ctx = netdev_priv(net);
-	IPA_MHI_ERR
-		("possible IPA stall was detected, %d outstanding",
-		atomic_read(&mhi_ipa_ctx->outstanding_pkts));
-	net->stats.tx_errors++;
-}
-
-/* mhi_ipa_register_properties() - set Tx/Rx properties for ipacm
- *
- * Register mhi_eth0 interface with 2 Tx properties and 2 Rx properties:
- * The 2 Tx properties are for data flowing from IPA to USB, they
- * have Header-Insertion properties both for Ipv4 and Ipv6 Ethernet framing.
- * The 2 Rx properties are for data flowing from USB to IPA, they have
- * simple rule which always "hit".
- *
- */
-static int mhi_ipa_register_properties(void)
-{
-	struct ipa_tx_intf tx_properties = {0};
-	struct ipa_ioc_tx_intf_prop properties[2] = { {0}, {0} };
-	struct ipa_ioc_tx_intf_prop *ipv4_property;
-	struct ipa_ioc_tx_intf_prop *ipv6_property;
-	struct ipa_ioc_rx_intf_prop rx_ioc_properties[2] = { {0}, {0} };
-	struct ipa_rx_intf rx_properties = {0};
-	struct ipa_ioc_rx_intf_prop *rx_ipv4_property;
-	struct ipa_ioc_rx_intf_prop *rx_ipv6_property;
-	enum ipa_hdr_l2_type hdr_l2_type = IPA_HDR_L2_ETHERNET_II;
-	int result = 0;
-
-	IPA_MHI_FUNC_ENTRY();
-
-	if (ipa_mhi_client_ctx->is_vlan_mode)
-		hdr_l2_type = IPA_HDR_L2_802_1Q;
-
-	tx_properties.prop = properties;
-	ipv4_property = &tx_properties.prop[0];
-	ipv4_property->ip = IPA_IP_v4;
-	ipv4_property->dst_pipe = IPA_CLIENT_MHI_CONS;
-	strscpy
-		(ipv4_property->hdr_name, MHI_IPA_IPV4_HDR_NAME,
-		IPA_RESOURCE_NAME_MAX);
-	ipv4_property->hdr_l2_type = hdr_l2_type;
-	ipv6_property = &tx_properties.prop[1];
-	ipv6_property->ip = IPA_IP_v6;
-	ipv6_property->dst_pipe = IPA_CLIENT_MHI_CONS;
-	ipv6_property->hdr_l2_type = hdr_l2_type;
-	strscpy
-		(ipv6_property->hdr_name, MHI_IPA_IPV6_HDR_NAME,
-		IPA_RESOURCE_NAME_MAX);
-	tx_properties.num_props = 2;
-
-	rx_properties.prop = rx_ioc_properties;
-	rx_ipv4_property = &rx_properties.prop[0];
-	rx_ipv4_property->ip = IPA_IP_v4;
-	rx_ipv4_property->attrib.attrib_mask = 0;
-	rx_ipv4_property->src_pipe = IPA_CLIENT_MHI_PROD;
-	rx_ipv4_property->hdr_l2_type = hdr_l2_type;
-	rx_ipv6_property = &rx_properties.prop[1];
-	rx_ipv6_property->ip = IPA_IP_v6;
-	rx_ipv6_property->attrib.attrib_mask = 0;
-	rx_ipv6_property->src_pipe = IPA_CLIENT_MHI_PROD;
-	rx_ipv6_property->hdr_l2_type = hdr_l2_type;
-	rx_properties.num_props = 2;
-
-	result = ipa_register_intf("mhi_eth0", &tx_properties, &rx_properties, 0);
-	if (result)
-		IPA_MHI_ERR("fail on Tx/Rx properties registration\n");
-
-	IPA_MHI_FUNC_EXIT();
-
-	return result;
-}
-
-static void mhi_ipa_deregister_properties(void)
-{
-	int result;
-
-	IPA_MHI_FUNC_ENTRY();
-	result = ipa_deregister_intf("mhi_eth0");
-	if (result)
-		IPA_MHI_DBG("Fail on Tx prop deregister\n");
-	IPA_MHI_FUNC_EXIT();
-}
 
 /**
  * ipa_mhi_disconnect_pipe() - Disconnect pipe from IPA and reset corresponding
@@ -2265,10 +1421,6 @@ int ipa_mhi_disconnect_pipe(u32 clnt_hdl)
 	int res;
 	enum ipa_client_type client;
 	static struct ipa_mhi_channel_ctx *channel;
-	int outstanding_dropped_pkts;
-	struct ipa_msg_meta msg_meta;
-	struct ipa_ecm_msg *eth_msg;
-
 
 	IPA_MHI_FUNC_ENTRY();
 
@@ -2294,25 +1446,7 @@ int ipa_mhi_disconnect_pipe(u32 clnt_hdl)
 		ipa3_update_mhi_ctrl_state(IPA_MHI_CTRL_UL_SETUP, false);
 	else if (client == IPA_CLIENT_MHI_LOW_LAT_CONS)
 		ipa3_update_mhi_ctrl_state(IPA_MHI_CTRL_DL_SETUP, false);
-
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-	if (client == IPA_CLIENT_MHI_COAL_CONS)
-	{
-		mutex_lock(&ipa3_ctx->lock);
-		ipa3_ctx->is_mhi_coal_set = false;
-		mutex_unlock(&ipa3_ctx->lock);
-	}
-#endif
-
 	IPA_ACTIVE_CLIENTS_INC_EP(client);
-
-	if(ipa3_ctx->cesta_enable) {
-		res = ipa3_uc_send_mhi_cesta_pipe_info(client, false);
-		if(res) {
-			IPA_MHI_ERR("send disconnected ch info to uC cmd failed in cesta mode\n");
-			goto fail_reset_channel;
-		}
-	}
 
 	res = ipa_mhi_reset_channel(channel, false);
 	if (res) {
@@ -2332,41 +1466,6 @@ int ipa_mhi_disconnect_pipe(u32 clnt_hdl)
 
 	IPA_ACTIVE_CLIENTS_DEC_EP(client);
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		if(IPA_CLIENT_IS_MHI_PROD(client))
-		{
-			/* send peripheral disconnect */
-			eth_msg = kzalloc(sizeof(*eth_msg), GFP_KERNEL);
-			if (eth_msg == NULL)
-			{
-				IPA_MHI_ERR("alloc failed");
-				return -ENOMEM;
-			}
-			strscpy(eth_msg->name, ipa_mhi_client_ctx->net->name, sizeof(eth_msg->name));
-			eth_msg->ifindex = ipa_mhi_client_ctx->net->ifindex;
-			memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
-			msg_meta.msg_len = sizeof(struct ipa_ecm_msg);
-			msg_meta.msg_type = IPA_PERIPHERAL_DISCONNECT;
-
-			IPA_MHI_DBG("Send IPA_PERIPHERAL_DISCONNECT, len:%d, buff %p", msg_meta.msg_len, eth_msg);
-			res = ipa_send_msg(&msg_meta, eth_msg, ipa_eth_msg_free_cb);
-		}
-
-		netif_carrier_off(ipa_mhi_client_ctx->net);
-		IPA_MHI_DBG("carrier_off notifcation was sent\n");
-
-		netif_stop_queue(ipa_mhi_client_ctx->net);
-		IPA_MHI_DBG("queue stopped\n");
-
-		outstanding_dropped_pkts =
-			atomic_read(&ipa_mhi_client_ctx->outstanding_pkts);
-		ipa_mhi_client_ctx->net->stats.tx_errors += outstanding_dropped_pkts;
-		atomic_set(&ipa_mhi_client_ctx->outstanding_pkts, 0);
-	}
-
-	ipa_mhi_client_ctx->is_mhi_connected = false;
-
 	IPA_MHI_DBG("client (ep: %d) disconnected\n", clnt_hdl);
 	IPA_MHI_FUNC_EXIT();
 	return 0;
@@ -2385,8 +1484,7 @@ static int ipa_mhi_suspend_channels(struct ipa_mhi_channel_ctx *channels,
 	int res;
 
 	IPA_MHI_FUNC_ENTRY();
-	/* have to suspend channel backwards for coalescing channel */
-	for (i = max_channels - 1; i >= 0; i--) {
+	for (i = 0; i < max_channels; i++) {
 		if (!channels[i].valid)
 			continue;
 		if (channels[i].state !=
@@ -2458,7 +1556,7 @@ static int ipa_mhi_resume_channels(bool LPTransitionRejected,
 {
 	int i;
 	int res = 0;
-	bool is_switch_to_dbmode = false;
+	bool is_switch_to_dbmode;
 	struct ipa_mhi_channel_ctx *channel;
 
 	IPA_MHI_FUNC_ENTRY();
@@ -2481,10 +1579,8 @@ static int ipa_mhi_resume_channels(bool LPTransitionRejected,
 			is_switch_to_dbmode = false;
 			break;
 		case IPA_MHI_STATE_M0:
-			if (ipa_mhi_client_ctx->state != IPA_MHI_STATE_SUSPEND_IN_PROGRESS) {
-				IPA_MHI_ERR("Resume in M0 - not expected\n");
-				res = -EINVAL;
-			}
+			IPA_MHI_ERR("Resume in M0 - not expected\n");
+			res = -EINVAL;
 			break;
 		case IPA_MHI_STATE_M_MAX:
 			IPA_MHI_ERR("No knowledge of M state\n");
@@ -2784,11 +1880,6 @@ int ipa_mhi_suspend(bool force)
 
 	IPA_MHI_FUNC_ENTRY();
 
-	if(ipa3_ctx->cesta_enable) {
-		IPA_MHI_ERR("MHI should not call this if cesta enabled, so asserting\n");
-		ipa_assert();
-	}
-
 	res = ipa_mhi_set_state(IPA_MHI_STATE_SUSPEND_IN_PROGRESS);
 	if (res) {
 		IPA_MHI_ERR("ipa_mhi_set_state failed %d\n", res);
@@ -2818,26 +1909,15 @@ int ipa_mhi_suspend(bool force)
 	 */
 	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		res = ipa_pm_deactivate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("fail to deactivate client %d\n", res);
-			goto fail_deactivate_pm;
-		}
+	res = ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
+	if (res) {
+		IPA_MHI_ERR("fail to deactivate client %d\n", res);
+		goto fail_deactivate_pm;
 	}
-	else
-	{
-		res = ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("fail to deactivate client %d\n", res);
-			goto fail_deactivate_pm;
-		}
-		res = ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("fail to deactivate client %d\n", res);
-			goto fail_deactivate_modem_pm;
-		}
+	res = ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
+	if (res) {
+		IPA_MHI_ERR("fail to deactivate client %d\n", res);
+		goto fail_deactivate_modem_pm;
 	}
 	usleep_range(IPA_MHI_SUSPEND_SLEEP_MIN, IPA_MHI_SUSPEND_SLEEP_MAX);
 
@@ -2855,13 +1935,9 @@ int ipa_mhi_suspend(bool force)
 	return 0;
 
 fail_release_cons:
-	if(!ipa3_ctx->ipa_mhi_eth)
-		ipa_pm_activate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-	else
-		ipa_pm_activate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
+	ipa_pm_activate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
 fail_deactivate_modem_pm:
-	if(!ipa3_ctx->ipa_mhi_eth)
-		ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
+	ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
 fail_deactivate_pm:
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 fail_suspend_ul_channel:
@@ -2904,37 +1980,22 @@ int ipa_mhi_resume(void)
 
 	IPA_MHI_FUNC_ENTRY();
 
-	if(ipa3_ctx->cesta_enable) {
-		IPA_MHI_ERR("MHI should not call this if cesta enabled, so asserting\n");
-		ipa_assert();
-	}
-
 	res = ipa_mhi_set_state(IPA_MHI_STATE_RESUME_IN_PROGRESS);
 	if (res) {
 		IPA_MHI_ERR("ipa_mhi_set_state failed %d\n", res);
 		return res;
 	}
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		res = ipa_pm_activate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("fail to activate client %d\n", res);
-			goto fail_pm_activate;
-		}
+	res = ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
+	if (res) {
+		IPA_MHI_ERR("fail to activate client %d\n", res);
+		goto fail_pm_activate;
 	}
-	else
-	{ /* legacy pm clients */
-		res = ipa_pm_activate_sync(ipa_mhi_client_ctx->pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("fail to activate client %d\n", res);
-			goto fail_pm_activate;
-		}
-		res = ipa_pm_activate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-		if (res) {
-			IPA_MHI_ERR("fail to activate client %d\n", res);
-			goto fail_pm_activate_modem;
-		}
+
+	res = ipa_pm_activate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
+	if (res) {
+		IPA_MHI_ERR("fail to activate client %d\n", res);
+		goto fail_pm_activate_modem;
 	}
 
 	/* resume all UL channels */
@@ -2973,13 +2034,9 @@ fail_resume_dl_channels:
 	ipa_mhi_suspend_channels(ipa_mhi_client_ctx->ul_channels,
 		IPA_MHI_MAX_UL_CHANNELS);
 fail_resume_ul_channels:
-	if(!ipa3_ctx->ipa_mhi_eth)
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-	else
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
+	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
 fail_pm_activate_modem:
-	if(!ipa3_ctx->ipa_mhi_eth)
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
+	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
 fail_pm_activate:
 	ipa_mhi_set_state(IPA_MHI_STATE_SUSPENDED);
 	return res;
@@ -2994,8 +2051,7 @@ static int  ipa_mhi_destroy_channels(struct ipa_mhi_channel_ctx *channels,
 	int i, res;
 	u32 clnt_hdl;
 
-	/* have to destroy backward for coalescing channels */
-	for (i = num_of_channels - 1; i >= 0; i--) {
+	for (i = 0; i < num_of_channels; i++) {
 		channel = &channels[i];
 		if (!channel->valid)
 			continue;
@@ -3068,25 +2124,13 @@ static void ipa_mhi_debugfs_destroy(void)
 
 static void ipa_mhi_deregister_pm(void)
 {
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		IPA_MHI_DBG("Deregistering MHI ETH pm hdl\n");
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-		ipa_pm_deregister(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-		ipa_mhi_client_ctx->mhi_eth_pm_hdl = ~0;
-	}
-	else
-	{
-		IPA_MHI_DBG("Deregistering MHI and MHI(modem) pm hdl\n");
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
-		ipa_pm_deregister(ipa_mhi_client_ctx->pm_hdl);
-		ipa_mhi_client_ctx->pm_hdl = ~0;
+	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->pm_hdl);
+	ipa_pm_deregister(ipa_mhi_client_ctx->pm_hdl);
+	ipa_mhi_client_ctx->pm_hdl = ~0;
 
-		ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
-		ipa_pm_deregister(ipa_mhi_client_ctx->modem_pm_hdl);
-		ipa_mhi_client_ctx->modem_pm_hdl = ~0;
-	}
-
+	ipa_pm_deactivate_sync(ipa_mhi_client_ctx->modem_pm_hdl);
+	ipa_pm_deregister(ipa_mhi_client_ctx->modem_pm_hdl);
+	ipa_mhi_client_ctx->modem_pm_hdl = ~0;
 }
 
 /**
@@ -3119,22 +2163,9 @@ void ipa_mhi_destroy(void)
 
 	ipa_mhi_deregister_pm();
 	ipa_dma_destroy();
-#ifdef CONFIG_DEBUG_FS
 	ipa_mhi_debugfs_destroy();
-#else
-	ipa_mhi_sysfs_destroy();
-#endif
 	destroy_workqueue(ipa_mhi_client_ctx->wq);
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		mhi_ipa_rules_destroy(ipa_mhi_client_ctx);
-		unregister_netdev(ipa_mhi_client_ctx->net);
-		free_netdev(ipa_mhi_client_ctx->net);
-	}
-	else
-	{
-		kfree(ipa_mhi_client_ctx);
-	}
+	kfree(ipa_mhi_client_ctx);
 	ipa_mhi_client_ctx = NULL;
 	IPA_MHI_DBG("IPA MHI was reset, ready for re-init\n");
 
@@ -3170,50 +2201,10 @@ static void ipa_mhi_pm_cb(void *p, enum ipa_pm_cb_event event)
 	IPA_MHI_DBG("EXIT");
 }
 
-static int ipa_mhi_register_pm_mhi_eth(void)
-{
-	int res;
-	struct ipa_pm_register_params params;
-
-	IPA_MHI_DBG("Registering MHI ETH pm hdl\n");
-
-	memset(&params, 0, sizeof(params));
-	params.name = "MHI_ETH";
-	params.callback = ipa_mhi_pm_cb;
-	params.group = IPA_PM_GROUP_DEFAULT;
-	res = ipa_pm_register(&params, &ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-	if (res) {
-		IPA_MHI_ERR("fail to register with PM %d\n", res);
-		return res;
-	}
-
-	res = ipa_pm_associate_ipa_cons_to_client(ipa_mhi_client_ctx->mhi_eth_pm_hdl,
-		IPA_CLIENT_MHI_PROD); //change to CONS
-	if (res) {
-		IPA_MHI_ERR("fail to associate cons with PM %d\n", res);
-		goto fail_pm_cons;
-	}
-
-	res = ipa_pm_set_throughput(ipa_mhi_client_ctx->mhi_eth_pm_hdl, 2200);
-	if (res) {
-		IPA_MHI_ERR("fail to set perf profile to PM %d\n", res);
-		goto fail_pm_cons;
-	}
-
-	return 0;
-
-fail_pm_cons:
-	ipa_pm_deregister(ipa_mhi_client_ctx->mhi_eth_pm_hdl);
-	ipa_mhi_client_ctx->mhi_eth_pm_hdl = ~0;
-	return res;
-}
-
 static int ipa_mhi_register_pm(void)
 {
 	int res;
 	struct ipa_pm_register_params params;
-
-	IPA_MHI_DBG("Registering MHI and MHI(modem) pm hdl\n");
 
 	memset(&params, 0, sizeof(params));
 	params.name = "MHI";
@@ -3239,15 +2230,6 @@ static int ipa_mhi_register_pm(void)
 		goto fail_pm_cons;
 	}
 
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-	res = ipa_pm_associate_ipa_cons_to_client(ipa_mhi_client_ctx->pm_hdl,
-		IPA_CLIENT_MHI_COAL_CONS);
-	if (res) {
-		IPA_MHI_ERR("fail to associate low_lat_cons with PM %d\n", res);
-		goto fail_pm_cons;
-	}
-
-#endif
 	res = ipa_pm_set_throughput(ipa_mhi_client_ctx->pm_hdl, 1000);
 	if (res) {
 		IPA_MHI_ERR("fail to set perf profile to PM %d\n", res);
@@ -3262,12 +2244,6 @@ static int ipa_mhi_register_pm(void)
 	res = ipa_pm_register(&params, &ipa_mhi_client_ctx->modem_pm_hdl);
 	if (res) {
 		IPA_MHI_ERR("fail to register with PM %d\n", res);
-		goto fail_pm_cons;
-	}
-
-	res = ipa_pm_set_throughput(ipa_mhi_client_ctx->modem_pm_hdl, 2000);
-	if (res) {
-		IPA_MHI_ERR("fail to set perf profile to PM %d\n", res);
 		goto fail_pm_cons;
 	}
 
@@ -3295,8 +2271,7 @@ fail_pm_cons:
  */
 int ipa_mhi_init(struct ipa_mhi_init_params *params)
 {
-	int res = 0;
-	struct net_device *net;
+	int res;
 
 	IPA_MHI_FUNC_ENTRY();
 
@@ -3326,36 +2301,11 @@ int ipa_mhi_init(struct ipa_mhi_init_params *params)
 	IPA_MHI_DBG("assert_bit40=%d\n", params->assert_bit40);
 	IPA_MHI_DBG("test_mode=%d\n", params->test_mode);
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		IPA_MHI_DBG("host_ethaddr=%pM, device_ethaddr=%pM\n",
-		params->host_ethaddr,
-		params->device_ethaddr);
-
-		net = alloc_etherdev(sizeof(struct ipa_mhi_client_ctx));
-		if (!net) {
-			res = -ENOMEM;
-			IPA_MHI_ERR("fail to allocate etherdev\n");
-			goto fail_alloc_etherdev;
-		}
-		IPA_MHI_ERR("network device was successfully allocated\n");
-
-		ipa_mhi_client_ctx = netdev_priv(net);
-		if (!ipa_mhi_client_ctx) {
-			IPA_MHI_ERR("fail to extract netdev priv\n");
-			res = -ENOMEM;
-			goto fail_netdev_priv;
-		}
-		memset(ipa_mhi_client_ctx, 0, sizeof(*ipa_mhi_client_ctx));
-	}
-	else
-	{
-		/* Initialize context */
-		ipa_mhi_client_ctx = kzalloc(sizeof(*ipa_mhi_client_ctx), GFP_KERNEL);
-		if (!ipa_mhi_client_ctx) {
-			res = -EFAULT;
-			goto fail_alloc_ctx;
-		}
+	/* Initialize context */
+	ipa_mhi_client_ctx = kzalloc(sizeof(*ipa_mhi_client_ctx), GFP_KERNEL);
+	if (!ipa_mhi_client_ctx) {
+		res = -EFAULT;
+		goto fail_alloc_ctx;
 	}
 
 	ipa_mhi_client_ctx->state = IPA_MHI_STATE_INITIALIZED;
@@ -3372,65 +2322,6 @@ int ipa_mhi_init(struct ipa_mhi_init_params *params)
 	ipa_mhi_client_ctx->test_mode = params->test_mode;
 	ipa_mhi_client_ctx->mhi_mstate = IPA_MHI_STATE_M0;
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		ipa_mhi_client_ctx->net = net;
-		ipa_mhi_client_ctx->outstanding_high = DEFAULT_OUTSTANDING_HIGH;
-		ipa_mhi_client_ctx->outstanding_low = DEFAULT_OUTSTANDING_LOW;
-		atomic_set(&ipa_mhi_client_ctx->outstanding_pkts, 0);
-		snprintf(net->name, sizeof(net->name), "%s%%d", "mhi_eth");
-		net->netdev_ops = &mhi_ipa_netdev_ops;
-		net->watchdog_timeo = TX_TIMEOUT;
-		if (ipa_get_lan_rx_napi()) {
-			ipa_mhi_client_ctx->netif_rx_function = netif_receive_skb;
-			IPA_MHI_DBG("LAN RX NAPI enabled = True");
-		} else {
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0))
-			ipa_mhi_client_ctx->netif_rx_function = netif_rx_ni;
-#endif
-			ipa_mhi_client_ctx->netif_rx_function = netif_rx;
-			IPA_MHI_DBG("LAN RX NAPI enabled = False");
-		}
-
-		if (ipa_is_vlan_mode(IPA_VLAN_IF_MHI_ETH, &ipa_mhi_client_ctx->is_vlan_mode))
-		{
-			IPA_MHI_ERR("couldn't acquire vlan mode, is ipa ready?\n");
-			goto fail_get_vlan_mode;
-		}
-		IPA_MHI_DBG("is vlan mode %d\n", ipa_mhi_client_ctx->is_vlan_mode);
-
-		res = mhi_ipa_set_device_ethernet_addr((u8*)(net->dev_addr), params->device_ethaddr);
-		if (res) {
-			IPA_MHI_ERR("set device MAC failed\n");
-			goto fail_set_device_ethernet;
-		}
-		IPA_MHI_DBG("Device Ethernet address set %pM\n", net->dev_addr);
-
-		res = mhi_ipa_hdrs_cfg(params->host_ethaddr, params->device_ethaddr);
-		if (res) {
-			IPA_MHI_ERR("fail on ipa rules set\n");
-			goto fail_rules_cfg;
-		}
-		IPA_MHI_DBG("Ethernet header insertion set\n");
-
-		netif_carrier_off(net);
-		IPA_MHI_DBG("netif_carrier_off() was called\n");
-
-		netif_stop_queue(ipa_mhi_client_ctx->net);
-		IPA_MHI_DBG("netif_stop_queue() was called");
-
-		res = register_netdev(net);
-		if (res) {
-			IPA_MHI_ERR("register_netdev failed: %d\n", res);
-			goto fail_register_netdev;
-		}
-		IPA_MHI_DBG("register_netdev succeeded\n");
-
-		ipa_mhi_client_ctx->mhi_ipa_rx_dp_notify = mhi_ipa_packet_receive_notify;
-		ipa_mhi_client_ctx->mhi_ipa_tx_dp_notify = mhi_ipa_tx_complete_notify;
-		ipa_mhi_client_ctx->private = (void *)ipa_mhi_client_ctx;
-	}
-
 	ipa_mhi_client_ctx->wq = create_singlethread_workqueue("ipa_mhi_wq");
 	if (!ipa_mhi_client_ctx->wq) {
 		IPA_MHI_ERR("failed to create workqueue\n");
@@ -3444,35 +2335,21 @@ int ipa_mhi_init(struct ipa_mhi_init_params *params)
 		goto fail_dma_init;
 	}
 
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		res = ipa_mhi_register_pm_mhi_eth();
-		if (res) {
-			IPA_MHI_ERR("failed to create PM resources\n");
-			res = -EFAULT;
-			goto fail_pm;
-		}
-	}
-	else
-	{
-		res = ipa_mhi_register_pm();
-		if (res) {
-			IPA_MHI_ERR("failed to create PM resources\n");
-			res = -EFAULT;
-			goto fail_pm;
-		}
+	res = ipa_mhi_register_pm();
+	if (res) {
+		IPA_MHI_ERR("failed to create PM resources\n");
+		res = -EFAULT;
+		goto fail_pm;
 	}
 
 	ipa_mhi_set_state(IPA_MHI_STATE_READY);
 
 	ipa3_register_client_callback(&ipa_mhi_set_lock_unlock, NULL,
 					IPA_CLIENT_MHI_PROD);
-#ifdef CONFIG_DEBUG_FS
+
 	/* Initialize debugfs */
 	ipa_mhi_debugfs_init();
-#else
-	ipa_mhi_sysfs_init();
-#endif
+
 	IPA_MHI_FUNC_EXIT();
 	return 0;
 
@@ -3481,30 +2358,9 @@ fail_pm:
 fail_dma_init:
 	destroy_workqueue(ipa_mhi_client_ctx->wq);
 fail_create_wq:
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		unregister_netdev(ipa_mhi_client_ctx->net);
-	}
-fail_register_netdev:
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		mhi_ipa_rules_destroy(ipa_mhi_client_ctx);
-	}
-fail_rules_cfg:
-fail_set_device_ethernet:
-fail_get_vlan_mode:
-fail_alloc_ctx:
-	if(!ipa3_ctx->ipa_mhi_eth)
-	{
-		kfree(ipa_mhi_client_ctx);
-	}
-fail_netdev_priv:
-	if(ipa3_ctx->ipa_mhi_eth)
-	{
-		free_netdev(net);
-	}
+	kfree(ipa_mhi_client_ctx);
 	ipa_mhi_client_ctx = NULL;
-fail_alloc_etherdev:
+fail_alloc_ctx:
 	return res;
 }
 EXPORT_SYMBOL(ipa_mhi_init);
@@ -3578,187 +2434,6 @@ int ipa_mhi_update_mstate(enum ipa_mhi_mstate mstate_info)
 }
 EXPORT_SYMBOL(ipa_mhi_update_mstate);
 
-/* New mhi API implementation for mhi_dma.h */
-
-int ipa_mhi_dma_register_ready_cb(void (*mhi_ready_cb)(void *user_data),
-		void *user_data)
-{
-	IPA_MHI_DBG("Begin\n");
-	return ipa_register_ipa_ready_cb(mhi_ready_cb,user_data);
-	IPA_MHI_DBG("End\n");
-}
-EXPORT_SYMBOL(ipa_mhi_dma_register_ready_cb);
-
-int ipa_mhi_dma_init(struct mhi_dma_function_params function,
-                struct mhi_dma_init_params *params,
-                struct mhi_dma_init_out *out)
-{
-	int gsi_res;
-
-	if (!out) {
-		IPA_MHI_ERR("null out arg\n");
-		return -EINVAL;
-	}
-
-	gsi_res = gsi_get_channel_event_db_base_addr(&out->ch_db_fwd_base,
-		&out->ev_db_fwd_base, 0, ipa3_ctx->mhi_evid_limits[0]);
-	if (gsi_res != GSI_STATUS_SUCCESS) {
-		IPA_MHI_ERR("Error getting DB base addresses: %d\n", gsi_res);
-		return -EFAULT;
-	}
-
-	ipa_mhi_get_ch_bitmap(&out->ch_db_fwd_msk);
-	out->ev_db_fwd_msk = out->ch_db_fwd_msk;
-
-	return ipa_mhi_init((struct ipa_mhi_init_params *)params);;
-}
-EXPORT_SYMBOL(ipa_mhi_dma_init);
-
-int ipa_mhi_dma_start(struct mhi_dma_function_params function,
-		struct mhi_dma_start_params *params)
-{
-	return ipa_mhi_start((struct ipa_mhi_start_params *)params);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_start);
-
-int ipa_mhi_dma_connect_endp(struct mhi_dma_function_params function,
-		struct mhi_dma_connect_params *in, u32 *clnt_hdl)
-{
-	struct ipa_mhi_connect_params connect_params = {0};
-
-	/* struct mhi_dma_function_params is not the same as struct ipa_mhi_connect_params.
-	  Casting needs to be done explictly.*/
-	connect_params.channel_id = in->channel_id;
-	connect_params.sys.desc_fifo_sz = in->desc_fifo_sz;
-	connect_params.sys.priv = in->priv;
-	connect_params.sys.notify = (ipa_notify_cb)in->notify;
-	connect_params.sys.int_modt = in->int_modt;
-	connect_params.sys.int_modc = in->int_modc;
-	connect_params.sys.buff_size = in->buff_size;
-
-	connect_params.sys.skip_ep_cfg = !ipa3_ctx->ipa_mhi_eth;
-
-	return ipa_mhi_connect_pipe(&connect_params, clnt_hdl);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_connect_endp);
-
-int ipa_mhi_dma_disconnect_endp(struct mhi_dma_function_params function,
-                struct mhi_dma_disconnect_params *in)
-{
-	return ipa_mhi_disconnect_pipe(in->clnt_hdl);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_disconnect_endp);
-
-int ipa_mhi_dma_suspend(struct mhi_dma_function_params function, bool force)
-{
-	return ipa_mhi_suspend(force);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_suspend);
-
-int ipa_mhi_client_get_ep_mapping(u8 channel_id)
-{
-	enum ipa_client_type client;
-	int clnt_hdl;
-
-	client = ipa3_mhi_get_client_by_chid(channel_id);
-
-	if (client >= IPA_CLIENT_MAX) {
-		IPA_MHI_ERR("bad param client:%d\n", client);
-		return -EINVAL;
-	}
-
-	clnt_hdl = ipa_get_ep_mapping(client);
-	IPA_MHI_DBG("channel_id = %d clnt_hdl = %d client = %s\n",
-			channel_id, clnt_hdl, ipa_clients_strings[client]);
-	return clnt_hdl;
-}
-EXPORT_SYMBOL(ipa_mhi_client_get_ep_mapping);
-
-int ipa_mhi_dma_resume(struct mhi_dma_function_params function)
-{
-	return ipa_mhi_resume();
-}
-EXPORT_SYMBOL(ipa_mhi_dma_resume);
-
-int ipa_mhi_dma_update_mstate(struct mhi_dma_function_params function,
-		enum mhi_dma_mstate mstate_info)
-{
-	return ipa_mhi_update_mstate((enum ipa_mhi_mstate)mstate_info);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_update_mstate);
-
-void ipa_mhi_dma_destroy(struct mhi_dma_function_params function)
-{
-	ipa_mhi_destroy();
-}
-EXPORT_SYMBOL(ipa_mhi_dma_destroy);
-
-static dma_addr_t ipa_mhi_dma_map_buffer(void* virt, size_t size,
-	enum dma_data_direction dir)
-{
-	dma_addr_t phys;
-	IPA_MHI_DBG_LOW("Begin\n");
-
-	phys = dma_map_single(ipa3_ctx->pdev, virt, size, dir);
-	if (dma_mapping_error(ipa3_ctx->pdev, phys)) {
-		IPA_MHI_ERR("failed to do dma map.\n");
-		ipa_assert();
-	}
-
-	return phys;
-}
-
-static void ipa_mhi_dma_unmap_buffer(dma_addr_t phys, size_t size,
-	enum dma_data_direction dir)
-{
-	IPA_MHI_DBG_LOW("Begin\n");
-	dma_unmap_single(ipa3_ctx->pdev, phys, size, dir);
-}
-
-static void *ipa_mhi_dma_alloc_buffer(size_t size,
-	dma_addr_t* phys, gfp_t gfp)
-{
-	IPA_MHI_DBG_LOW("Begin\n");
-	return  dma_alloc_coherent(ipa3_ctx->pdev, size, phys, gfp);
-}
-
-static void ipa_mhi_dma_free_buffer(size_t size, void* virt,
-	dma_addr_t phys)
-{
-	IPA_MHI_DBG_LOW("Begin\n");
-	dma_free_coherent(ipa3_ctx->pdev, size, virt, phys);
-}
-
-/* API exposed structure */
-const struct mhi_dma_ops ipa_dma_mhi_driver_ops = {
-	.mhi_dma_register_ready_cb = ipa_mhi_dma_register_ready_cb,
-	.mhi_dma_init = ipa_mhi_dma_init,
-	.mhi_dma_start = ipa_mhi_dma_start,
-	.mhi_dma_connect_endp = ipa_mhi_dma_connect_endp,
-	.mhi_dma_disconnect_endp = ipa_mhi_dma_disconnect_endp,
-	.mhi_dma_destroy = ipa_mhi_dma_destroy,
-	.mhi_dma_memcpy_init = ipa_mhi_dma_memcpy_init,
-	.mhi_dma_memcpy_destroy = ipa_mhi_dma_memcpy_destroy,
-	.mhi_dma_sync_memcpy = ipa_mhi_dma_sync_memcpy,
-	.mhi_dma_async_memcpy = ipa_mhi_dma_async_memcpy,
-	.mhi_dma_memcpy_enable = ipa_mhi_dma_memcpy_enable,
-	.mhi_dma_memcpy_disable = ipa_mhi_dma_memcpy_disable,
-	.mhi_dma_map_buffer = ipa_mhi_dma_map_buffer,
-	.mhi_dma_unmap_buffer = ipa_mhi_dma_unmap_buffer,
-	.mhi_dma_alloc_buffer = ipa_mhi_dma_alloc_buffer,
-	.mhi_dma_free_buffer = ipa_mhi_dma_free_buffer,
-	.mhi_dma_update_mstate = ipa_mhi_dma_update_mstate,
-	.mhi_dma_resume = ipa_mhi_dma_resume,
-	.mhi_dma_suspend = ipa_mhi_dma_suspend,
-	.mhi_dma_get_ep_mapping = ipa_mhi_client_get_ep_mapping,
-};
-
-int ipa_dma_mhi_provide_ops(void)
-{
-	return mhi_dma_provide_ops(&ipa_dma_mhi_driver_ops);
-}
-EXPORT_SYMBOL(ipa_dma_mhi_provide_ops);
-/* End of the new mhi API */
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("IPA MHI client driver");

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.​
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 #include "ipa_i.h"
 #include <linux/if_vlan.h>
@@ -41,273 +41,69 @@
 #define IPA_ETH_PCIE_MASK BIT_ULL(40)
 #define IPA_ETH_PCIE_SET(val) (val | IPA_ETH_PCIE_MASK)
 
-#define PPPOE_VLAN_ETH_HLEN 26
-#define VLAN_VLAN_ETH_HLEN 22
-
 #define IPA_CLIENT_IS_SMMU_ETH_INSTANCE(client) \
 	((client) == IPA_CLIENT_AQC_ETHERNET_PROD || \
 	(client) == IPA_CLIENT_AQC_ETHERNET_CONS || \
 	(client) == IPA_CLIENT_RTK_ETHERNET_PROD || \
 	(client) == IPA_CLIENT_RTK_ETHERNET_CONS || \
 	(client) == IPA_CLIENT_ETHERNET_PROD || \
-	(client) == IPA_CLIENT_ETHERNET_CONS || \
-	(client) == IPA_CLIENT_ETHERNET_PROD1 || \
-	(client) == IPA_CLIENT_ETHERNET_LOW_LAT_CONS || \
-	(client) == IPA_CLIENT_ETHERNET_CONS1 || \
-	(client) == IPA_CLIENT_ETHERNET_PROD2 || \
-	(client) == IPA_CLIENT_ETHERNET_CONS2 || \
-	(client) == IPA_CLIENT_ETHERNET_PROD3 || \
-	(client) == IPA_CLIENT_ETHERNET_CONS3 || \
-	(client) == IPA_CLIENT_ETHERNET_PROD4 || \
-	(client) == IPA_CLIENT_ETHERNET_CONS4 || \
-	(client) == IPA_CLIENT_ETHERNET_QOS_PROD || \
-	(client) == IPA_CLIENT_ETHERNET_QOS_CONS || \
-	(client) == IPA_CLIENT_ETHERNET_QOS2_CONS)
+	(client) == IPA_CLIENT_ETHERNET_CONS)
 
 #define IPA_CLIENT_IS_SMMU_ETH1_INSTANCE(client) \
 	((client) == IPA_CLIENT_ETHERNET2_PROD || \
-	(client) == IPA_CLIENT_ETHERNET2_CONS || \
-	(client) == IPA_CLIENT_ETHERNET2_QOS_PROD || \
-	(client) == IPA_CLIENT_ETHERNET2_QOS_CONS || \
-	(client) == IPA_CLIENT_ETHERNET2_QOS2_CONS)
-
-#define IPA_CLIENT_IS_SMMU_ETH2_INSTANCE(client) \
-	((client) == IPA_CLIENT_ETHERNET3_PROD || \
-	(client) == IPA_CLIENT_ETHERNET3_CONS || \
-	(client) == IPA_CLIENT_ETHERNET3_QOS_PROD || \
-	(client) == IPA_CLIENT_ETHERNET3_QOS_CONS || \
-	(client) == IPA_CLIENT_ETHERNET3_QOS2_CONS)
+	(client) == IPA_CLIENT_ETHERNET2_CONS)
 
 enum ipa_eth_dir {
 	IPA_ETH_RX = 0,
 	IPA_ETH_TX = 1,
 };
 
-/* HOLB timeouts in us, indexed by relative priority: [0] loosest, [last]
- * tightest. Sized for the v7 CPE TX layout (1 BE + 2 QoS); pre-7.0 uses the
- * first two entries. qos_holb_tmr_auto is the legacy pre-7.0 auto DMA-channel
- * layout (1 BE + up to 4 graded channels); IPA_7_0_AUTO uses the same 1 BE +
- * 2 QoS client-type layout as v7 CPE, so it shares that table/count instead.
- * Reach only through ipa3_eth_qos_holb_tmr_uS().
- */
-static u32 qos_holb_tmr[IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE_V7] = {31000, 500, 500};
-static u32 qos_holb_tmr_auto[IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_AUTO] = {31000, 20000, 500, 500, 500};
-
-/* Picks the right table and bound for the current config; a priority past the
- * end clamps to the last (tightest) entry.
- */
-u32 ipa3_eth_qos_holb_tmr_uS(u8 priority)
-{
-	u32 *tbl;
-	u32 cnt;
-
-	if (ipa3_ctx->ipa_config_is_auto) {
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-			tbl = qos_holb_tmr;
-			cnt = IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE_V7;
-		} else {
-			tbl = qos_holb_tmr_auto;
-			cnt = IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_AUTO;
-		}
-	} else {
-		tbl = qos_holb_tmr;
-		cnt = (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) ?
-			IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE_V7 :
-			IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE;
-	}
-
-	return (priority < cnt) ? tbl[priority] : tbl[cnt - 1];
-}
-
-static void ipa_iemac_smmu_cb_save_mapping_i(enum ipa_smmu_cb_type cb_type, phys_addr_t pa,
-	unsigned long iova, size_t len, int instance_id, enum ipa_eth_pipe_direction dir, u8 pipe_idx)
-{
-	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(cb_type);
-
-	cb->m_map[instance_id][dir][pipe_idx].m_pa = pa;
-	cb->m_map[instance_id][dir][pipe_idx].m_iova = iova;
-	cb->m_map[instance_id][dir][pipe_idx].m_size = len;
-}
-
-static int ipa_iemac_smmu_cb_add_mapping_pa(enum ipa_smmu_cb_type cb_type, phys_addr_t pa, size_t len,
-	bool device, unsigned long *iova, int instance_id, enum ipa_eth_pipe_direction dir, u8 pipe_idx)
-{
-	struct ipa_smmu_cb_ctx *cb;
-	unsigned long va, eth_next_addr;
-	int prot = IOMMU_READ | IOMMU_WRITE;
-	size_t true_len = roundup(len + pa - rounddown(pa, PAGE_SIZE), PAGE_SIZE);
-	int ret;
-	u32 eth_offset = IPA_AP_CB_WLAN_END_MAPPING;
-
-	if (len == 0) {
-		IPAERR("Invalid SMMU CB mapping size: %zu\n", len);
-		return -EINVAL;
-	}
-	if (instance_id >= IPA_ETH_INST_ID_MAX) {
-                IPAERR("Invalid ETH instance ID\n");
-                return -EINVAL;
-        }
-	if (dir == IPA_ETH_PIPE_DIR_MAX) {
-		IPAERR("Invalid pipe direction: %d\n", dir);
-		return -EINVAL;
-	}
-	if (cb_type == IPA_SMMU_CB_MAX) {
-		IPAERR("Invalid SMMU CB: %d\n", cb_type);
-		return -EINVAL;
-	}
-	cb = ipa3_get_smmu_ctx(cb_type);
-	if (!cb->valid) {
-		IPAERR("No SMMU CB setup\n");
-		return -EINVAL;
-	}
-
-	if (ipa3_ctx->s1_bypass_arr[cb_type]) {
-		IPADBG("SMMU is set to s1 bypass\n");
-		*iova = pa;
-		return 0;
-	}
-	/**
-	 * Assuming each IEMAC client does maximum of 1 mapping with
-	 * constant size per direction. The per-instance IOVA window stride
-	 * and TX-pipe count must match how many channels are actually
-	 * connected: AUTO uses the QOS_AUTO counts; IPA v7.0+ CPE uses the
-	 * BE+QoS QOS_CPE_V7 counts (5/instance, 3 TX); pre-v7.0 CPE uses the
-	 * legacy QOS_CPE counts.
-	 */
-	if (ipa3_ctx->ipa_config_is_auto)
-	{
-		eth_next_addr = cb->va_end + eth_offset +
-			PAGE_SIZE * ((instance_id * IPA_ETH_MAX_DMA_CHANNEL_QOS_AUTO) +
-			(IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_AUTO * dir + pipe_idx));
-	}
-	else if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-	{
-		eth_next_addr = cb->va_end + eth_offset +
-			PAGE_SIZE * ((instance_id * IPA_ETH_MAX_DMA_CHANNEL_QOS_CPE_V7) +
-			(IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE_V7 * dir + pipe_idx));
-	}
-	else
-	{
-		eth_next_addr = cb->va_end + eth_offset +
-			PAGE_SIZE * ((instance_id * IPA_ETH_MAX_DMA_CHANNEL_QOS_CPE) +
-			(IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE * dir + pipe_idx));
-	}
-	va = roundup(eth_next_addr, PAGE_SIZE);
-	if (len > PAGE_SIZE)
-		va = roundup(eth_next_addr, len);
-	ret = ipa3_iommu_map(cb->iommu_domain, va, rounddown(pa, PAGE_SIZE), true_len,
-		device ? (prot | IOMMU_MMIO) : prot);
-	if (ret) {
-		IPAERR("IOMMU map failed for pa=%pa len=%zu\n", &pa, true_len);
-		return -EINVAL;
-	}
-	*iova = va + pa - rounddown(pa, PAGE_SIZE);
-	ipa_iemac_smmu_cb_save_mapping_i(cb_type, pa, va, true_len, instance_id, dir, pipe_idx);
-
-	return 0;
-}
-
-static int ipa_iemac_smmu_cb_reset_mapping(enum ipa_smmu_cb_type cb_type, int instance_id,
-	enum ipa_eth_pipe_direction dir, u8 pipe_idx)
-{
-	struct ipa_smmu_cb_ctx *cb;
-
-	if (instance_id >= IPA_ETH_INST_ID_MAX) {
-                IPAERR("Invalid ETH instance ID\n");
-                return -EINVAL;
-        }
-	if (dir == IPA_ETH_PIPE_DIR_MAX) {
-                IPAERR("Invalid pipe direction: %d\n", dir);
-                return -EINVAL;
-        }
-	if (cb_type == IPA_SMMU_CB_MAX) {
-		IPAERR("Invalid SMMU CB: %d\n", cb_type);
-		return -EINVAL;
-	}
-	cb = ipa3_get_smmu_ctx(cb_type);
-	if (!cb->valid) {
-		IPAERR("No SMMU CB setup\n");
-		return -EINVAL;
-	}
-	if (cb->m_map[instance_id][dir][pipe_idx].m_size != 0) {
-		iommu_unmap(cb->iommu_domain, cb->m_map[instance_id][dir][pipe_idx].m_iova,
-			cb->m_map[instance_id][dir][pipe_idx].m_size);
-		cb->m_map[instance_id][dir][pipe_idx].m_pa = 0;
-		cb->m_map[instance_id][dir][pipe_idx].m_iova = 0;
-		cb->m_map[instance_id][dir][pipe_idx].m_size = 0;
-	}
-
-	return 0;
-}
-
 static void ipa3_eth_save_client_mapping(
 	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type type,
+	enum ipa_client_type type, int id,
 	int pipe_id, int ch_id)
 {
 	struct ipa_eth_client *client_info;
 	enum ipa_eth_client_type client_type;
 	u8 inst_id, pipe_hdl;
 	struct ipa3_eth_info *eth_info;
-	int i;
 
 	client_info = pipe->client_info;
 	client_type = client_info->client_type;
 	inst_id = client_info->inst_id;
 	pipe_hdl = pipe->pipe_hdl;
 	eth_info = &ipa3_ctx->eth_info[client_type][inst_id];
-
-	/*
-	 * Find the first free map slot. A single EMAC instance can connect
-	 * multiple TX + RX channels (best-effort + QoS), so the map cannot be
-	 * indexed by direction alone (that only allows one TX + one RX and
-	 * silently drops the QoS channels from the debugfs "status" node).
-	 * Slots are packed densely so the reader's "k < num_ch" loop visits
-	 * every valid entry.
-	 */
-	for (i = 0; i < IPA_MAX_CH_STATS_SUPPORTED; i++) {
-		if (!eth_info->map[i].valid) {
-			eth_info->num_ch++;
-			eth_info->map[i].type = type;
-			eth_info->map[i].pipe_id = pipe_id;
-			eth_info->map[i].ch_id = ch_id;
-			eth_info->map[i].valid = true;
-			eth_info->map[i].pipe_hdl = pipe_hdl;
-			return;
-		}
+	if (!eth_info->map[id].valid) {
+		eth_info->num_ch++;
+		eth_info->map[id].type = type;
+		eth_info->map[id].pipe_id = pipe_id;
+		eth_info->map[id].ch_id = ch_id;
+		eth_info->map[id].valid = true;
+		eth_info->map[id].pipe_hdl = pipe_hdl;
 	}
-	IPAERR("no free eth_info map slot for client_type %d inst %d\n",
-		type, inst_id);
 }
 
 static void ipa3_eth_release_client_mapping(
-	struct ipa_eth_client_pipe_info *pipe)
+	struct ipa_eth_client_pipe_info *pipe,
+	int id)
 {
 	struct ipa_eth_client *client_info;
 	enum ipa_eth_client_type client_type;
 	u8 inst_id, pipe_hdl;
 	struct ipa3_eth_info *eth_info;
-	int i;
 
 	client_info = pipe->client_info;
 	client_type = client_info->client_type;
 	inst_id = client_info->inst_id;
 	pipe_hdl = pipe->pipe_hdl;
 	eth_info = &ipa3_ctx->eth_info[client_type][inst_id];
-
-	/* Match the slot by pipe_hdl (unique per connected pipe) rather than
-	 * by a direction-derived index, mirroring the free-slot save above. */
-	for (i = 0; i < IPA_MAX_CH_STATS_SUPPORTED; i++) {
-		if (eth_info->map[i].valid &&
-		    eth_info->map[i].pipe_hdl == pipe_hdl) {
-			eth_info->num_ch--;
-			eth_info->map[i].type = 0;
-			eth_info->map[i].pipe_id = 0;
-			eth_info->map[i].ch_id = 0;
-			eth_info->map[i].valid = false;
-			eth_info->map[i].pipe_hdl = 0;
-			return;
-		}
+	if (eth_info->map[id].valid) {
+		eth_info->num_ch--;
+		eth_info->map[id].type = 0;
+		eth_info->map[id].pipe_id = 0;
+		eth_info->map[id].ch_id = 0;
+		eth_info->map[id].valid = false;
+		eth_info->map[id].pipe_hdl = 0;
 	}
 }
 
@@ -380,9 +176,7 @@ static int ipa3_eth_config_uc(bool init,
 	u8 protocol,
 	u8 dir,
 	u8 gsi_ch,
-	u8 peripheral_ch,
-	u8 inst_id,
-	u8 priority)
+	u8 peripheral_ch)
 {
 	struct ipa_mem_buffer cmd;
 	enum ipa_cpu_2_hw_offload_commands command;
@@ -408,20 +202,11 @@ static int ipa3_eth_config_uc(bool init,
 			cmd_data->SetupCh_params.aqc_params.aqc_ch = peripheral_ch;
 			break;
 		case IPA_HW_PROTOCOL_RTK:
-		case IPA_HW_PROTOCOL_RTK3:
 			cmd_data->SetupCh_params.rtk_params.dir = dir;
 			cmd_data->SetupCh_params.rtk_params.gsi_ch = gsi_ch;
 			break;
-		case IPA_HW_PROTOCOL_IEMAC:
-			cmd_data->SetupCh_params.iemac_params.direction = dir;
-			cmd_data->SetupCh_params.iemac_params.gsi_channel = gsi_ch;
-			/* Emac0 - 1, Emac1 - 2*/
-			cmd_data->SetupCh_params.iemac_params.port_id =
-				(inst_id == 0) ? 1 : 2;
-			cmd_data->SetupCh_params.iemac_params.priority = priority;
-			break;
 		default:
-			IPAERR("Unsupported protocol %d\n", protocol);
+			IPAERR("Unsupported protocol%d\n", protocol);
 		}
 		command = IPA_CPU_2_HW_CMD_OFFLOAD_CHANNEL_SET_UP;
 
@@ -444,14 +229,10 @@ static int ipa3_eth_config_uc(bool init,
 			cmd_data->CommonCh_params.aqc_params.gsi_ch = gsi_ch;
 			break;
 		case IPA_HW_PROTOCOL_RTK:
-		case IPA_HW_PROTOCOL_RTK3:
 			cmd_data->CommonCh_params.rtk_params.gsi_ch = gsi_ch;
 			break;
-		case IPA_HW_PROTOCOL_IEMAC:
-			cmd_data->CommonCh_params.iemac_params.gsi_channel = gsi_ch;
-			break;
 		default:
-			IPAERR("Unsupported protocol %d\n", protocol);
+			IPAERR("Unsupported protocol%d\n", protocol);
 		}
 		cmd_data->CommonCh_params.rtk_params.gsi_ch = gsi_ch;
 		command = IPA_CPU_2_HW_CMD_OFFLOAD_CHANNEL_TEAR_DOWN;
@@ -524,7 +305,7 @@ static void ipa_eth_gsi_chan_err_cb(struct gsi_chan_err_notify *notify)
 
 static int ipa_eth_setup_rtk_gsi_channel(
 	struct ipa_eth_client_pipe_info *pipe,
-	struct ipa3_ep_context *ep, u8 pipe_idx)
+	struct ipa3_ep_context *ep)
 {
 	struct gsi_evt_ring_props gsi_evt_ring_props;
 	struct gsi_chan_props gsi_channel_props;
@@ -534,7 +315,6 @@ static int ipa_eth_setup_rtk_gsi_channel(
 	int result, len;
 	int queue_number;
 	u64 bar_addr;
-	unsigned long iova;
 
 	if (unlikely(!pipe->info.is_transfer_ring_valid)) {
 		IPAERR("RTK transfer ring invalid\n");
@@ -542,39 +322,13 @@ static int ipa_eth_setup_rtk_gsi_channel(
 		return -EFAULT;
 	}
 
-	if(pipe->client_info->client_type == IPA_ETH_CLIENT_RTK8111K) {
-		/* setup event ring */
-		result = ipa_iemac_smmu_cb_add_mapping_pa(IPA_SMMU_CB_AP,
-			pipe->info.client_info.rtk.bar_addr, 8, true, &iova, pipe->client_info->inst_id, pipe->dir, pipe_idx);
-		bar_addr = iova;
-	} else {
-		/* setup event ring */
-		bar_addr =
-			IPA_ETH_PCIE_SET(pipe->info.client_info.rtk.bar_addr);
-	}
+	/* setup event ring */
+	bar_addr =
+		IPA_ETH_PCIE_SET(pipe->info.client_info.rtk.bar_addr);
 	memset(&gsi_evt_ring_props, 0, sizeof(gsi_evt_ring_props));
-	/*Setting up EV for RTK8111K*/
-	if(pipe->client_info->client_type == IPA_ETH_CLIENT_RTK8111K)
-		gsi_evt_ring_props.intf = GSI_EVT_CHTYPE_RTK3_EV;
-	else
-		gsi_evt_ring_props.intf = GSI_EVT_CHTYPE_RTK_EV;
+	gsi_evt_ring_props.intf = GSI_EVT_CHTYPE_RTK_EV;
 	gsi_evt_ring_props.intr = GSI_INTR_MSI;
-	
-	/*Setting up ring element size for RTK8111K, Element size = 16B for RTK
-	 * CONS and 32B for RTK PROD  */
-	if(pipe->client_info->client_type == IPA_ETH_CLIENT_RTK8111K)
-	{
-		if(pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-			gsi_evt_ring_props.re_size = GSI_EVT_RING_RE_SIZE_16B;
-		}
-		else {
-			gsi_evt_ring_props.re_size = GSI_EVT_RING_RE_SIZE_32B;
-		}
-	}
-	else {
-		gsi_evt_ring_props.re_size = GSI_EVT_RING_RE_SIZE_32B;
-	}
-
+	gsi_evt_ring_props.re_size = GSI_EVT_RING_RE_SIZE_32B;
 	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
 		gsi_evt_ring_props.int_modt = IPA_ETH_RTK_MODT;
 		gsi_evt_ring_props.int_modc = IPA_ETH_RTK_MODC;
@@ -603,21 +357,11 @@ static int ipa_eth_setup_rtk_gsi_channel(
 
 	/* setup channel ring */
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
-
-	/*Setting up Channel ring for RTK8111K*/
-	if(pipe->client_info->client_type == IPA_ETH_CLIENT_RTK8111K)
-		gsi_channel_props.prot = GSI_CHAN_PROT_RTK3;
+	gsi_channel_props.prot = GSI_CHAN_PROT_RTK;
+	if (pipe->dir == IPA_ETH_PIPE_DIR_TX)
+		gsi_channel_props.dir = CHAN_DIR_FROM_GSI;
 	else
-		gsi_channel_props.prot = GSI_CHAN_PROT_RTK;
-
-	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		gsi_channel_props.dir = GSI_CHAN_DIR_FROM_GSI;
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-			gsi_channel_props.gsi_stats_en = 1;
-		}
-	} else {
-		gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
-	}
+		gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 	gsi_ep_info = ipa_get_gsi_ep_info(ep->client);
 	if (!gsi_ep_info) {
 		IPAERR("Failed getting GSI EP info for client=%d\n",
@@ -627,20 +371,7 @@ static int ipa_eth_setup_rtk_gsi_channel(
 	} else
 		gsi_channel_props.ch_id = gsi_ep_info->ipa_gsi_chan_num;
 	gsi_channel_props.evt_ring_hdl = ep->gsi_evt_ring_hdl;
-
-	if(pipe->client_info->client_type == IPA_ETH_CLIENT_RTK8111K)
-	{
-		if(pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-			gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_16B;
-		}
-		else {
-			gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_32B;
-		}
-	}
-	else {
-		gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_32B;
-	}
-
+	gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_32B;
 	gsi_channel_props.use_db_eng = GSI_CHAN_DB_MODE;
 	gsi_channel_props.db_in_bytes = 1;
 	gsi_channel_props.max_prefetch = GSI_ONE_PREFETCH_SEG;
@@ -684,11 +415,6 @@ static int ipa_eth_setup_rtk_gsi_channel(
 		(pipe->dir == IPA_ETH_PIPE_DIR_RX) ?
 		pipe->info.client_info.rtk.queue_number :
 		(queue_number == 0) ? 16 : 18;
-
-	if(pipe->client_info->client_type == IPA_ETH_CLIENT_RTK8111K) {
-		ch_scratch.rtk.num_queues_enabled =
-			pipe->info.client_info.rtk.num_queues_enabled;
-	}
 	ch_scratch.rtk.fix_buff_size =
 		ilog2(pipe->info.fix_buffer_size);
 	ch_scratch.rtk.rtk_buff_addr_low =
@@ -719,8 +445,6 @@ static struct iommu_domain *ipa_eth_get_smmu_domain(
 		return ipa3_get_eth_smmu_domain();
 	if (IPA_CLIENT_IS_SMMU_ETH1_INSTANCE(client_type))
 		return ipa3_get_eth1_smmu_domain();
-	if (IPA_CLIENT_IS_SMMU_ETH2_INSTANCE(client_type))
-		return ipa3_get_eth2_smmu_domain();
 
 	return NULL;
 }
@@ -734,23 +458,18 @@ static bool ipa_eth_is_smmu_buff_cb_bypass(
 		return ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_ETH];
 	if (IPA_CLIENT_IS_SMMU_ETH1_INSTANCE(client_type))
 		return ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_ETH1];
-	if (IPA_CLIENT_IS_SMMU_ETH2_INSTANCE(client_type))
-		return ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_ETH2];
 	return false;
 }
 
-static enum ipa_smmu_cb_type ipa_eth_get_cb_type(const enum ipa_client_type client_type)
+static enum ipa_smmu_cb_type ipa_eth_get_cb_type(
+	enum ipa_client_type client_type)
 {
-	enum ipa_smmu_cb_type smmu_cb_type = ipa_get_client_smmu_cb_type(client_type);
+	if (IPA_CLIENT_IS_SMMU_ETH_INSTANCE(client_type))
+		return IPA_SMMU_CB_ETH;
+	if (IPA_CLIENT_IS_SMMU_ETH1_INSTANCE(client_type))
+		return IPA_SMMU_CB_ETH1;
 
-	switch (smmu_cb_type) {
-	case IPA_SMMU_CB_ETH:
-	case IPA_SMMU_CB_ETH1:
-	case IPA_SMMU_CB_ETH2:
-		return smmu_cb_type;
-	default:
-		return IPA_SMMU_CB_MAX;
-	}
+	return IPA_SMMU_CB_MAX;
 }
 
 static int ipa3_smmu_map_eth_pipes(struct ipa_eth_client_pipe_info *pipe,
@@ -762,10 +481,10 @@ static int ipa3_smmu_map_eth_pipes(struct ipa_eth_client_pipe_info *pipe,
 	u64 iova;
 	phys_addr_t pa;
 	u64 iova_p;
-	u64 prev_map_end;
+	u64 prev_iova_p;
 	phys_addr_t pa_p;
 	u32 size_p;
-	enum ipa_smmu_cb_type cb_type = IPA_SMMU_CB_AP;
+	enum ipa_smmu_cb_type cb_type;
 
 	if (pipe->info.fix_buffer_size > PAGE_SIZE) {
 		IPAERR("%s: invalid data buff size %d\n",
@@ -779,18 +498,16 @@ static int ipa3_smmu_map_eth_pipes(struct ipa_eth_client_pipe_info *pipe,
 		goto map_buffer;
 	}
 
-	if (ipa3_ctx->ipa_hw_type < IPA_HW_v7_0) {
-		result = ipa3_smmu_map_peer_buff(
-			(u64)pipe->info.transfer_ring_base,
-			pipe->info.transfer_ring_size,
-			map,
-			pipe->info.transfer_ring_sgt,
-			cb_type);
-		if (result) {
-			IPAERR("failed to %s ring %d\n",
-				map ? "map" : "unmap", result);
-			return -EINVAL;
-		}
+	result = ipa3_smmu_map_peer_buff(
+		(u64)pipe->info.transfer_ring_base,
+		pipe->info.transfer_ring_size,
+		map,
+		pipe->info.transfer_ring_sgt,
+		IPA_SMMU_CB_AP);
+	if (result) {
+		IPAERR("failed to %s ring %d\n",
+			map ? "map" : "unmap", result);
+		return -EINVAL;
 	}
 
 map_buffer:
@@ -811,20 +528,6 @@ map_buffer:
 	} else {
 		IPADBG(
 		"SMMU cb %d is not shared, continue to map buffers\n", cb_type);
-	}
-
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-		result = ipa3_smmu_map_peer_buff(
-			(u64)pipe->info.transfer_ring_base,
-			pipe->info.transfer_ring_size,
-			map,
-			pipe->info.transfer_ring_sgt,
-			cb_type);
-		if (result) {
-			IPAERR("failed to %s ring %d\n",
-				map ? "map" : "unmap", result);
-			return -EINVAL;
-		}
 	}
 
 	if (pipe->info.is_buffer_pool_valid) {
@@ -849,31 +552,20 @@ map_buffer:
 			goto fail_map_buffer_smmu_enabled;
 		}
 
-		prev_map_end = 0;
+		prev_iova_p = 0;
 		for (i = 0; i < pipe->info.data_buff_list_size; i++) {
 			iova = (u64)pipe->info.data_buff_list[i].iova;
 			pa = (phys_addr_t)pipe->info.data_buff_list[i].pa;
 			IPA_SMMU_ROUND_TO_PAGE(iova, pa, pipe->info.fix_buffer_size,
 				iova_p, pa_p, size_p);
-			/*
-			 * Skip if this buffer's required mapping is entirely
-			 * covered by what we've already mapped. Otherwise, map
-			 * only the new pages beyond prev_map_end to avoid
-			 * overlapping iommu_map calls.
-			 */
-			if ((iova_p + size_p) <= prev_map_end) {
+			/* Add check on every 2nd buffer for AQC smmu-dup issue */
+			if (prev_iova_p == iova_p) {
 				IPADBG_LOW(
-					"buffer %d covered by prev mapping, skip\n",
-					i);
+					"current buffer and previous are on the same page, skip page mapping\n"
+				);
 				continue;
 			}
-			if (iova_p < prev_map_end) {
-				/* Partial overlap: only map the extension */
-				pa_p += (prev_map_end - iova_p);
-				size_p -= (prev_map_end - iova_p);
-				iova_p = prev_map_end;
-			}
-			prev_map_end = iova_p + size_p;
+			prev_iova_p = iova_p;
 			IPADBG_LOW("%s 0x%llx to 0x%pa size %d\n", map ? "mapping" :
 				"unmapping", iova_p, &pa_p, size_p);
 			if (map) {
@@ -898,7 +590,7 @@ fail_map_buffer_smmu_enabled:
 		pipe->info.transfer_ring_size,
 		!map,
 		pipe->info.transfer_ring_sgt,
-		cb_type);
+		IPA_SMMU_CB_AP);
 	return result;
 }
 
@@ -956,14 +648,10 @@ static int ipa_eth_setup_aqc_gsi_channel(
 	/* setup channel ring */
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
 	gsi_channel_props.prot = GSI_CHAN_PROT_AQC;
-	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		gsi_channel_props.dir = GSI_CHAN_DIR_FROM_GSI;
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-			gsi_channel_props.gsi_stats_en = 1;
-		}
-	} else {
-		gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
-	}
+	if (pipe->dir == IPA_ETH_PIPE_DIR_TX)
+		gsi_channel_props.dir = CHAN_DIR_FROM_GSI;
+	else
+		gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 	gsi_ep_info = ipa_get_gsi_ep_info(ep->client);
 	if (!gsi_ep_info) {
 		IPAERR("Failed getting GSI EP info for client=%d\n",
@@ -1034,7 +722,7 @@ fail_get_gsi_ep_info:
 
 static int ipa_eth_setup_ntn_gsi_channel(
 	struct ipa_eth_client_pipe_info *pipe,
-	struct ipa3_ep_context *ep, u8 pipe_idx)
+	struct ipa3_ep_context *ep)
 {
 	struct gsi_evt_ring_props gsi_evt_ring_props;
 	struct gsi_chan_props gsi_channel_props;
@@ -1043,9 +731,6 @@ static int ipa_eth_setup_ntn_gsi_channel(
 	const struct ipa_gsi_ep_config *gsi_ep_info;
 	int result, len;
 	u64 bar_addr;
-	unsigned long iova;
-	enum ipa_eth_pipe_traffic_type traffic_type = 0;
-	enum ipa_smmu_cb_type cb_type = IPA_SMMU_CB_AP;
 
 	if (unlikely(!pipe->info.is_transfer_ring_valid)) {
 		IPAERR("NTN transfer ring invalid\n");
@@ -1053,14 +738,11 @@ static int ipa_eth_setup_ntn_gsi_channel(
 		return -EFAULT;
 	}
 
-	/* Bit 40 means the address is in PCIe address space. Non-IEMAC clients' address is in
-	 * PCIe address space. IEMAC clients' address is not in PCIe address space. In test mode
-	 * we emulate regs on DDR not on PICE address space.
-	 */
-	if (!pipe->client_info->test && pipe->client_info->client_type != IPA_ETH_CLIENT_IEMAC)
-			bar_addr = IPA_ETH_PCIE_SET(pipe->info.client_info.ntn.bar_addr);
-	else
-		bar_addr = pipe->info.client_info.ntn.bar_addr;
+	/* don't assert bit 40 in test mode as we emulate regs on DDR not
+	 * on PICE address space */
+	bar_addr = pipe->client_info->test ?
+		pipe->info.client_info.ntn.bar_addr :
+		IPA_ETH_PCIE_SET(pipe->info.client_info.ntn.bar_addr);
 
 	/* setup event ring */
 	memset(&gsi_evt_ring_props, 0, sizeof(gsi_evt_ring_props));
@@ -1078,29 +760,6 @@ static int ipa_eth_setup_ntn_gsi_channel(
 	gsi_evt_ring_props.msi_addr =
 		bar_addr +
 		pipe->info.client_info.ntn.tail_ptr_offs;
-
-#if IPA_ETH_API_VER >= 3
-	traffic_type = pipe->traffic_type;
-#endif
-
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-		cb_type = ipa_eth_get_cb_type(ep->client);
-		if (cb_type >= IPA_SMMU_CB_MAX) {
-			IPAERR("invalid CB type %d\n", cb_type);
-			return -EFAULT;
-		}
-	}
-
-	if (pipe->client_info->client_type == IPA_ETH_CLIENT_IEMAC) {
-		result = ipa_iemac_smmu_cb_add_mapping_pa(cb_type,
-			gsi_evt_ring_props.msi_addr, 8, true, &iova, pipe->client_info->inst_id, pipe->dir, pipe_idx);
-		if (result) {
-			IPAERR("Failed to map IEMAC regs %d\n", result);
-			return result;
-		}
-		gsi_evt_ring_props.msi_addr = iova;
-	}
-
 	gsi_evt_ring_props.ring_len = len;
 	gsi_evt_ring_props.ring_base_addr =
 		(u64)pipe->info.transfer_ring_base;
@@ -1120,14 +779,10 @@ static int ipa_eth_setup_ntn_gsi_channel(
 	/* setup channel ring */
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
 	gsi_channel_props.prot = GSI_CHAN_PROT_NTN;
-	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		gsi_channel_props.dir = GSI_CHAN_DIR_FROM_GSI;
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-			gsi_channel_props.gsi_stats_en = 1;
-		}
-	} else {
-		gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
-	}
+	if (pipe->dir == IPA_ETH_PIPE_DIR_TX)
+		gsi_channel_props.dir = CHAN_DIR_FROM_GSI;
+	else
+		gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 	gsi_ep_info = ipa_get_gsi_ep_info(ep->client);
 	if (!gsi_ep_info) {
 		IPAERR("Failed getting GSI EP info for client=%d\n",
@@ -1136,20 +791,9 @@ static int ipa_eth_setup_ntn_gsi_channel(
 		goto fail_get_gsi_ep_info;
 	} else
 		gsi_channel_props.ch_id = gsi_ep_info->ipa_gsi_chan_num;
-	/* Enable low-latency GSI arbitration on QoS TC pipes so they get
-	 * preferential scheduling over best-effort traffic. BE pipes
-	 * (tc_bmap == 0) are left at the default (disabled). The existing
-	 * tsn/LOW_LAT_CONS path is preserved as a fallback for that client. */
-	if (pipe->tc_bmap != 0)
-		gsi_channel_props.low_latency_en = 1;
-	else if ((ipa3_ctx->tsn_iface == true) &&
-		 (ep->client == IPA_CLIENT_ETHERNET_LOW_LAT_CONS))
-		gsi_channel_props.low_latency_en = 1;
 	gsi_channel_props.evt_ring_hdl = ep->gsi_evt_ring_hdl;
 	gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_16B;
-	gsi_channel_props.use_db_eng =
-		((ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) && (pipe->dir == IPA_ETH_PIPE_DIR_RX)) ?
-		GSI_CHAN_DIRECT_MODE : GSI_CHAN_DB_MODE;
+	gsi_channel_props.use_db_eng = GSI_CHAN_DB_MODE;
 	gsi_channel_props.db_in_bytes = 1;
 	gsi_channel_props.max_prefetch = GSI_ONE_PREFETCH_SEG;
 	gsi_channel_props.prefetch_mode =
@@ -1190,22 +834,19 @@ static int ipa_eth_setup_ntn_gsi_channel(
 			(u32)((u64)(pipe->info.data_buff_list[0].iova) >> 32);
 	}
 
-	if (pipe->info.client_info.ntn.ioc_mod_threshold &&
-		pipe->info.client_info.ntn.ioc_mod_threshold < len / GSI_EVT_RING_RE_SIZE_16B) {
-		ch_scratch.ntn.ioc_mod_threshold =
-			pipe->info.client_info.ntn.ioc_mod_threshold;
-	} else {
-		ch_scratch.ntn.ioc_mod_threshold = IPA_ETH_NTN_MODT;
+	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
+		if (pipe->info.client_info.ntn.ioc_mod_threshold &&
+		    pipe->info.client_info.ntn.ioc_mod_threshold < len / GSI_EVT_RING_RE_SIZE_16B) {
+			ch_scratch.ntn.ioc_mod_threshold =
+				pipe->info.client_info.ntn.ioc_mod_threshold;
+		} else {
+			ch_scratch.ntn.ioc_mod_threshold = IPA_ETH_NTN_MODT;
+		}
 	}
-
-#if IPA_ETH_API_VER >= 7
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 && pipe->dir == IPA_ETH_PIPE_DIR_RX)
-		ch_scratch.ntn.fcs_strip_en = pipe->info.fcs_strip_en;
-#endif
 
 	result = gsi_write_channel_scratch(ep->gsi_chan_hdl, ch_scratch);
 	if (result != GSI_STATUS_SUCCESS) {
-		IPAERR("failed to write channel scratch\n");
+		IPAERR("failed to write evt ring scratch\n");
 		goto fail_write_scratch;
 	}
 	return 0;
@@ -1215,9 +856,6 @@ fail_write_scratch:
 fail_get_gsi_ep_info:
 	gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
 	ep->gsi_evt_ring_hdl = ~0;
-	if (pipe->client_info->client_type == IPA_ETH_CLIENT_IEMAC)
-		ipa_iemac_smmu_cb_reset_mapping(cb_type, pipe->client_info->inst_id,
-			pipe->dir, pipe_idx);
 	return result;
 }
 
@@ -1232,8 +870,6 @@ static int ipa3_eth_get_prot(struct ipa_eth_client_pipe_info *pipe,
 		*prot = IPA_HW_PROTOCOL_AQC;
 		break;
 	case IPA_ETH_CLIENT_RTK8111K:
-		*prot = IPA_HW_PROTOCOL_RTK3;
-		break;
 	case IPA_ETH_CLIENT_RTK8125B:
 		*prot = IPA_HW_PROTOCOL_RTK;
 		break;
@@ -1246,9 +882,6 @@ static int ipa3_eth_get_prot(struct ipa_eth_client_pipe_info *pipe,
 	case IPA_ETH_CLIENT_EMAC:
 		*prot = IPA_HW_PROTOCOL_ETH;
 		break;
-	case IPA_ETH_CLIENT_IEMAC:
-		*prot = IPA_HW_PROTOCOL_IEMAC;
-		break;
 	default:
 		IPAERR("invalid client type%d\n",
 			pipe->client_info->client_type);
@@ -1259,69 +892,28 @@ static int ipa3_eth_get_prot(struct ipa_eth_client_pipe_info *pipe,
 	return ret;
 }
 
-static bool hw_support_protocol(enum ipa4_hw_protocol protocol)
-{
-	if (protocol == IPA_HW_PROTOCOL_IEMAC)
-		return ipa3_ctx->iemac_exist;
-
-	return true;
-}
-
-int ipa3_eth_update_dma_config(
-	int inst_id,
-	bool dma_enable,
-	enum ipa_client_type client_type)
-{
-	int ep_idx = -1;
-
-	ep_idx = ipa_get_ep_mapping(client_type);
-	if ((ep_idx == IPA_EP_NOT_ALLOCATED) || (ep_idx >= IPA_MAX_NUM_PIPES)) {
-		IPAERR("undefined client_type or ep_idx[%d] out of range\n", ep_idx);
-		return -EFAULT;
-	}
-
-	if (inst_id >= IPA_ETH_INST_ID_MAX) {
-		IPAERR("Invalid EMAC instance: %d", inst_id);
-		return -EFAULT;
-	}
-
-	ipa3_ctx->ipa3_eth_dma_cfg[inst_id].enable = dma_enable;
-	ipa3_ctx->ipa3_eth_dma_cfg[inst_id].dst = client_type;
-
-	IPADBG("DMA Mode config: EMAC instance: %d, enable: %d,"
-		"client_type: %d, dest_pipe: ep_idx",
-		inst_id, dma_enable, client_type, ep_idx);
-	return 0;
-}
-
 int ipa3_eth_connect(
 	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	int inst_id,
-	u8 priority,
-	u8 pipe_idx)
+	enum ipa_client_type client_type)
 {
-	struct ipa3_ep_context *ep = NULL;
-	int ep_idx = -1;
-	bool vlan_mode = 0;
+	struct ipa3_ep_context *ep;
+	int ep_idx;
+	bool vlan_mode;
 	int result = 0;
 	u32 gsi_db_addr_low, gsi_db_addr_high;
 	void __iomem *db_addr;
 	u32 evt_ring_db_addr_low, evt_ring_db_addr_high, db_val = 0;
-	enum ipa4_hw_protocol prot;
-#if IPA_ETH_API_VER < 5
 	int id;
 	int ch;
 	u64 bar_addr;
-	struct ipa_ep_cfg_holb holb_cfg;
-#endif
+	enum ipa4_hw_protocol prot;
 #if IPA_ETH_API_VER >= 2
-	struct net_device *net_dev = NULL;
+	struct net_device *net_dev;
 #endif
 
 	ep_idx = ipa_get_ep_mapping(client_type);
-	if ((ep_idx == IPA_EP_NOT_ALLOCATED) || (ep_idx >= IPA_MAX_NUM_PIPES)) {
-		IPAERR("undefined client_type or ep_idx[%d] out of range\n", ep_idx);
+	if (ep_idx == -1 || ep_idx >= IPA3_MAX_NUM_PIPES) {
+		IPAERR("undefined client_type\n");
 		return -EFAULT;
 	}
 
@@ -1370,26 +962,10 @@ int ipa3_eth_connect(
 	}
 #endif
 
-#if IPA_ETH_API_VER >= 3
-	if (pipe->traffic_type == IPA_ETH_PIPE_BEST_EFFORT_VLAN && inst_id == 0) {
-		result = ipa3_is_spcl_iface(IPA_VLAN_IF_ETH0, &vlan_mode);
-			if (result) {
-				IPAERR("Could not determine IPA ezmesh mode\n");
-				return result;
-		}
-	}
-#endif
-	IPADBG("Vlan mode %d\n", vlan_mode);
-
 	result = ipa3_eth_get_prot(pipe, &prot);
 	if (result) {
 		IPAERR("Could not determine protocol\n");
 		return result;
-	}
-	if (!hw_support_protocol(prot)) {
-		IPAERR("Invalid ipa-hw-type, protocol combination: %d, %d\n", ipa3_ctx->ipa_hw_type,
-		       prot);
-		return -EINVAL;
 	}
 
 	result = ipa3_smmu_map_eth_pipes(pipe, client_type, true);
@@ -1420,111 +996,34 @@ int ipa3_eth_connect(
 		ep->cfg.aggr.aggr_byte_limit = IPA_ETH_AGGR_BYTE_LIMIT;
 		ep->cfg.aggr.aggr_pkt_limit = IPA_ETH_AGGR_PKT_LIMIT;
 		ep->cfg.aggr.aggr_hard_byte_limit_en = IPA_ENABLE_AGGR;
-		/*
-		 * TX consumer (IPA->ETH) notify: ipa_eth_offload_tx_dp() submits
-		 * via ipa_tx_dp() with a NULL callback, so the TX-complete
-		 * IPA_WRITE_DONE is delivered through this endpoint's
-		 * client_notify (see ipa3_tx_comp_usr_notify_release). Without
-		 * it the skb is silently freed and the ETH driver never gets a
-		 * TX completion (cannot restart a stopped TX queue).
-		 */
-		ep->client_notify = pipe->info.notify;
-		ep->priv = pipe->info.priv;
-		/*
-		 * Mark the TX consumer as a ULSO pipe so ipa3_send() selects
-		 * the pkt_init_ex command for GSO skbs and ipa3_cfg_ep()
-		 * programs pkt_init_ex_imm[dst] (via the CONS-ULSO block in
-		 * ipa3_cfg_ep). Matches the proven UlsoTest TEST_CONS config
-		 * which sets only is_ulso_pipe on the consumer; ULSO
-		 * segmentation registers (ipid range, etc.) are an ingress
-		 * concern and stay on LAN_PROD.
-		 */
-		if (ipa3_ctx->ulso_supported)
-			ep->cfg.ulso.is_ulso_pipe = true;
 	} else {
 		ep->client_notify = pipe->info.notify;
 		ep->priv = pipe->info.priv;
-	}
-
-	/* ETH PDU configuration */
-	if (ipa3_ctx->eth_pdu_ctx.eth_pdu_mode_enabled) {
-
-		switch (ipa3_ctx->eth_pdu_ctx.eth_pdu_vlan_mode) {
-			case IPA_QMI_ETH_HW_VLAN_IP_V01:
-				ep->cfg.hdr.hdr_len = VLAN_ETH_HLEN;
-				break;
-			case IPA_QMI_ETH_HW_NON_VLAN_IP_V01:
-				ep->cfg.hdr.hdr_len = ETH_HLEN;
-				break;
-			case IPA_QMI_ETH_IPA_HW_PPPOE_VLAN_IP_V01:
-				ep->cfg.hdr.hdr_len = PPPOE_VLAN_ETH_HLEN;
-				break;
-			case IPA_QMI_ETH_IPA_HW_VLAN_VLAN_IP_V01:
-				ep->cfg.hdr.hdr_len = VLAN_VLAN_ETH_HLEN;
-				break;
-			default:
-			IPAERR("invalid vlan mode: %d\n",
-				ipa3_ctx->eth_pdu_ctx.eth_pdu_vlan_mode);
-			}
-
-		ep->skip_ep_cfg = true;
-
-		/* only need to route exception for IPA client producer */
-		if (IPA_CLIENT_IS_PROD(client_type)) {
-			/*
-			 * enable source notification status for exception packets
-			 * (i.e. QMAP commands) to be routed to modem.
-			 */
-			ep->status.status_en = true;
-			ep->status.status_ep = ipa_get_ep_mapping(IPA_CLIENT_Q6_WAN_CONS);
-			/* Enable status supression to disable sending status for
-			 * every packet.
-			 */
-			ep->status.status_pkt_suppress = true;
-
-			if (ipa3_cfg_ep_status(ep_idx, &ep->status)) {
-				IPAERR("fail to configure status of EP.\n");
-				goto cfg_ep_fail;
-			}
+		/* xlat config in vlan mode */
+		if (vlan_mode) {
+			ep->cfg.hdr.hdr_ofst_metadata_valid = 1;
+			ep->cfg.hdr.hdr_ofst_metadata = ETH_HLEN;
+			ep->cfg.hdr.hdr_metadata_reg_valid = false;
 		}
 	}
-
-	/* Override DMA Config. */
-	if (IPA_CLIENT_IS_PROD(client_type) &&
-		ipa3_ctx->ipa3_eth_dma_cfg[inst_id].enable) {
-		ep->cfg.mode.mode = IPA_DMA;
-		ep->cfg.mode.dst = ipa3_ctx->ipa3_eth_dma_cfg[inst_id].dst;
-		ep->cfg.seq.set_dynamic = true;
-		ep->cfg.seq.seq_type = 0;
-	}
-
 	if (ipa3_cfg_ep(ep_idx, &ep->cfg)) {
 		IPAERR("fail to setup rx pipe cfg\n");
 		goto cfg_ep_fail;
 	}
-
 	if (IPA_CLIENT_IS_PROD(client_type))
-	{
 		ipa3_install_dflt_flt_rules(ep_idx);
-#ifdef CONFIG_ECM_CONVERGENCE
-		ipa3_init_flt_rule(ep_idx, IPA_IP_v4, false);
-		ipa3_init_flt_rule(ep_idx, IPA_IP_v6, false);
-#endif
-	}
 	IPADBG("client %d (ep: %d) connected\n", client_type,
 		ep_idx);
 
 	switch (prot) {
 	case IPA_HW_PROTOCOL_RTK:
-	case IPA_HW_PROTOCOL_RTK3:
-		result = ipa_eth_setup_rtk_gsi_channel(pipe, ep, pipe_idx);
+		result = ipa_eth_setup_rtk_gsi_channel(pipe, ep);
 		break;
 	case IPA_HW_PROTOCOL_AQC:
 		result = ipa_eth_setup_aqc_gsi_channel(pipe, ep);
 		break;
 	case IPA_HW_PROTOCOL_NTN3:
-	case IPA_HW_PROTOCOL_IEMAC:
-		result = ipa_eth_setup_ntn_gsi_channel(pipe, ep, pipe_idx);
+		result = ipa_eth_setup_ntn_gsi_channel(pipe, ep);
 		break;
 	default:
 		IPAERR("unknown protocol %d\n", prot);
@@ -1570,7 +1069,6 @@ int ipa3_eth_connect(
 			}
 			break;
 		case IPA_HW_PROTOCOL_RTK:
-		case IPA_HW_PROTOCOL_RTK3:
 			if (gsi_query_msi_addr(ep->gsi_chan_hdl,
 					&pipe->info.db_pa)) {
 				result = -EFAULT;
@@ -1591,15 +1089,13 @@ int ipa3_eth_connect(
 			}
 			break;
 		case IPA_HW_PROTOCOL_NTN3:
-		case IPA_HW_PROTOCOL_IEMAC:
 			if (gsi_query_msi_addr(ep->gsi_chan_hdl, &pipe->info.db_pa)) {
 				result = -EFAULT;
 				goto query_msi_fail;
 			}
 			pipe->info.db_val = 0;
 
-			if (IPA_CLIENT_IS_CONS(client_type) && ((ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) &&
-				(ipa3_ctx->ipa_hw_type < IPA_HW_v7_0))) {
+			if (IPA_CLIENT_IS_CONS(client_type)) {
 				db_addr = ioremap((phys_addr_t)(pipe->info.db_pa), 4);
 				if (!db_addr) {
 					IPAERR("ioremap failed\n");
@@ -1609,27 +1105,7 @@ int ipa3_eth_connect(
 				/* Any value is good to write here, so writing as is */
 				iowrite32(db_val, db_addr);
 				iounmap(db_addr);
-
-			} else if (IPA_CLIENT_IS_CONS(client_type)){
-				pipe->info.db_pa = gsi_db_addr_low;
-				pipe->info.db_val = 0;
-				/* only 32 bit lsb is used */
-				db_addr = ioremap((phys_addr_t)(gsi_db_addr_low), 4);
-				if (!db_addr) {
-					IPAERR("ioremap failed\n");
-					result = -EFAULT;
-					goto ioremap_fail;
-				}
-				/* TX: Initialize to end of ring */
-				db_val = (u32)ep->gsi_mem_info.chan_ring_base_addr;
-				db_val += (u32)ep->gsi_mem_info.chan_ring_len - 1;
-				iowrite32(db_val, db_addr);
-				iounmap(db_addr);
-			} else if (IPA_CLIENT_IS_PROD(client_type) && (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)){
-				pipe->info.db_pa = gsi_db_addr_low;
-				pipe->info.db_val = 0;
 			}
-
 			break;
 		default:
 			/* we can't really get here as we checked prot before */
@@ -1638,8 +1114,7 @@ int ipa3_eth_connect(
 	} else {
 		if (IPA_CLIENT_IS_PROD(client_type)) {
 			/* RX mailbox */
-			if (prot == IPA_HW_PROTOCOL_RTK || prot ==
-					IPA_HW_PROTOCOL_RTK3) {
+			if (prot == IPA_HW_PROTOCOL_RTK) {
 				pipe->info.db_pa = ipa3_ctx->ipa_wrapper_base +
 					ipahal_get_reg_base() +
 					ipahal_get_reg_mn_ofst(IPA_UC_MAILBOX_m_n,
@@ -1667,8 +1142,7 @@ int ipa3_eth_connect(
 			iounmap(db_addr);
 		} else {
 			/* TX mailbox */
-			if (prot == IPA_HW_PROTOCOL_RTK || prot ==
-					IPA_HW_PROTOCOL_RTK3) {
+			if (prot == IPA_HW_PROTOCOL_RTK) {
 				pipe->info.db_pa = ipa3_ctx->ipa_wrapper_base +
 					ipahal_get_reg_base() +
 					ipahal_get_reg_mn_ofst(IPA_UC_MAILBOX_m_n,
@@ -1724,41 +1198,12 @@ int ipa3_eth_connect(
 	iowrite32(db_val, db_addr);
 	iounmap(db_addr);
 
-#if IPA_ETH_API_VER < 5
 	/* enable data path */
 	result = ipa3_enable_data_path(ep_idx);
 	if (result) {
 		IPAERR("enable data path failed res=%d clnt=%d\n", result,
 			ep_idx);
 		goto enable_data_path_fail;
-	}
-
-	/* Enable default HOLB Timeout of 31ms. */
-	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		memset(&holb_cfg, 0, sizeof(holb_cfg));
-		holb_cfg.en = IPA_HOLB_TMR_EN;
-		holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
-		ipa3_cfg_ep_holb(ep_idx, &holb_cfg);
-	}
-
-	/* Enable HOLB Timeout when QOS is enabled. */
-	if (ipa3_ctx->eth_qos && pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		/* One-time config, never reprogrammed on a QoS pipe. On CPE
-		 * tc_bmap is still 0 here (QoSMgr binds TCs later), so the
-		 * pipe keeps the loose 31ms default; only BE is retimed
-		 * later, by ipa3_qos_retime_be_pipes().
-		 */
-		if (!pipe->tc_bmap)
-		{
-			IPADBG("no TC on this tx pipe, no need to set holb\n");
-		}
-		else
-		{
-			memset(&holb_cfg, 0, sizeof(holb_cfg));
-			holb_cfg.en = IPA_HOLB_TMR_EN;
-			holb_cfg.tmr_val = ipa3_eth_qos_holb_tmr_uS(priority);
-			ipa3_cfg_ep_holb_uS(ep_idx, &holb_cfg);
-		}
 	}
 
 	/* start gsi channel */
@@ -1771,9 +1216,7 @@ int ipa3_eth_connect(
 	id = (pipe->dir == IPA_ETH_PIPE_DIR_TX) ? 1 : 0;
 
 	/* start uC gsi dbg stats monitor */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)) {
+	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) {
 		ipa3_ctx->gsi_info[prot].ch_id_info[id].ch_id
 			= ep->gsi_chan_hdl;
 		ipa3_ctx->gsi_info[prot].ch_id_info[id].dir
@@ -1806,30 +1249,26 @@ int ipa3_eth_connect(
 	}
 
 	ipa3_eth_save_client_mapping(pipe, client_type,
-		ep_idx, ep->gsi_chan_hdl);
-	/*In IPA_HW_v6_0 db forwarding is not supported for RTK channels*/
-	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) || 
-	     ((prot == IPA_HW_PROTOCOL_IEMAC) && ((ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) &&
-	     (ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)))) {
-		result = ipa3_eth_config_uc(true, prot,
-			(pipe->dir == IPA_ETH_PIPE_DIR_TX) ? IPA_ETH_TX : IPA_ETH_RX,
-			ep->gsi_chan_hdl, ch, inst_id, priority);
+		id, ep_idx, ep->gsi_chan_hdl);
+	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) ||
+		(prot == IPA_HW_PROTOCOL_RTK)) {
+		result = ipa3_eth_config_uc(true,
+			prot,
+			(pipe->dir == IPA_ETH_PIPE_DIR_TX)
+			? IPA_ETH_TX : IPA_ETH_RX,
+			ep->gsi_chan_hdl, ch);
 		if (result) {
 			IPAERR("failed to config uc\n");
-			ipa_assert();
 			goto config_uc_fail;
 		}
 	}
-#endif
 
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 	return 0;
-#if IPA_ETH_API_VER < 5
+
 config_uc_fail:
 	/* stop uC gsi dbg stats monitor */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)) {
+	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) {
 		ipa3_ctx->gsi_info[prot].ch_id_info[id].ch_id
 			= 0xff;
 		ipa3_ctx->gsi_info[prot].ch_id_info[id].dir
@@ -1842,7 +1281,6 @@ uc_init_peripheral_fail:
 start_channel_fail:
 	ipa3_disable_data_path(ep_idx);
 enable_data_path_fail:
-#endif
 ioremap_fail:
 query_msi_fail:
 query_ch_db_fail:
@@ -1857,20 +1295,13 @@ EXPORT_SYMBOL(ipa3_eth_connect);
 
 int ipa3_eth_disconnect(
 	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	u8 pipe_idx)
+	enum ipa_client_type client_type)
 {
 	int result = 0;
 	struct ipa3_ep_context *ep;
 	int ep_idx;
 	int id;
 	enum ipa4_hw_protocol prot;
-	enum ipa_eth_pipe_traffic_type traffic_type = 0;
-	enum ipa_smmu_cb_type cb_type = IPA_SMMU_CB_AP;
-
-#if IPA_ETH_API_VER >= 3
-	traffic_type = pipe->traffic_type;
-#endif
 
 	result = ipa3_eth_get_prot(pipe, &prot);
 	if (result) {
@@ -1880,14 +1311,12 @@ int ipa3_eth_disconnect(
 
 	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
 	ep_idx = ipa_get_ep_mapping(client_type);
-	if (ep_idx == IPA_EP_NOT_ALLOCATED) {
+	if (ep_idx == -1 || ep_idx >= IPA3_MAX_NUM_PIPES) {
 		IPAERR("undefined client_type\n");
 		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 		return -EFAULT;
 	}
 	ep = &ipa3_ctx->ep[ep_idx];
-	id = (pipe->dir == IPA_ETH_PIPE_DIR_TX) ? 1 : 0;
-#if IPA_ETH_API_VER < 5
 	/* disable data path */
 	result = ipa3_disable_data_path(ep_idx);
 	if (result) {
@@ -1897,10 +1326,9 @@ int ipa3_eth_disconnect(
 		return -EFAULT;
 	}
 
+	id = (pipe->dir == IPA_ETH_PIPE_DIR_TX) ? 1 : 0;
 	/* stop uC gsi dbg stats monitor */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)) {
+	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) {
 		ipa3_ctx->gsi_info[prot].ch_id_info[id].ch_id
 			= 0xff;
 		ipa3_ctx->gsi_info[prot].ch_id_info[id].dir
@@ -1909,7 +1337,6 @@ int ipa3_eth_disconnect(
 			ipa3_ctx->gsi_info[prot]);
 	}
 	/* stop gsi channel */
-	atomic_set(&ep->disconnect_in_progress, 1);
 	result = ipa_stop_gsi_channel(ep_idx);
 	if (result) {
 		IPAERR("failed to stop gsi channel %d\n", ep_idx);
@@ -1918,17 +1345,17 @@ int ipa3_eth_disconnect(
 		goto fail;
 	}
 
-	/*In IPA_HW_v6_0 db forwarding is not supported for RTK channels*/
-	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) || 
-	     ((prot == IPA_HW_PROTOCOL_IEMAC) && ((ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) &&
-	     (ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)))) {
-		result = ipa3_eth_config_uc(false, prot,
-			(pipe->dir == IPA_ETH_PIPE_DIR_TX) ? IPA_ETH_TX : IPA_ETH_RX,
-			ep->gsi_chan_hdl, 0, 0, 0);
+	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) ||
+		(prot == IPA_HW_PROTOCOL_RTK)) {
+		result = ipa3_eth_config_uc(false,
+			prot,
+			(pipe->dir == IPA_ETH_PIPE_DIR_TX)
+			? IPA_ETH_TX : IPA_ETH_RX,
+			ep->gsi_chan_hdl, 0);
 		if (result)
 			IPAERR("failed to config uc\n");
 	}
-#endif
+
 	/* tear down pipe */
 	result = ipa3_reset_gsi_channel(ep_idx);
 	if (result != GSI_STATUS_SUCCESS) {
@@ -1948,29 +1375,18 @@ int ipa3_eth_disconnect(
 		ipa_assert();
 		goto fail;
 	}
-	spin_lock_bh(&ipa3_ctx->disconnect_lock);
 	memset(ep, 0, sizeof(struct ipa3_ep_context));
-	spin_unlock_bh(&ipa3_ctx->disconnect_lock);
 	IPADBG("client (ep: %d) disconnected\n", ep_idx);
 
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0))
+	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2)
 		ipa3_uc_debug_stats_dealloc(prot);
 	if (IPA_CLIENT_IS_PROD(client_type))
-	{
 		ipa3_delete_dflt_flt_rules(ep_idx);
-#ifdef CONFIG_ECM_CONVERGENCE
-		ipa3_delete_init_flt_rule(ep_idx, IPA_IP_v4);
-		ipa3_delete_init_flt_rule(ep_idx, IPA_IP_v6);
-#endif
-	}
-
 	/* unmap th pipe */
 	result = ipa3_smmu_map_eth_pipes(pipe, client_type, false);
 	if (result)
 		IPAERR("failed to unmap SMMU %d\n", result);
-	ipa3_eth_release_client_mapping(pipe);
+	ipa3_eth_release_client_mapping(pipe, id);
 
 	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) &&
 		(prot == IPA_HW_PROTOCOL_AQC)) {
@@ -1990,286 +1406,8 @@ int ipa3_eth_disconnect(
 			}
 		}
 	}
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0) {
-		cb_type = ipa_eth_get_cb_type(client_type);
-		if (cb_type >= IPA_SMMU_CB_MAX) {
-			IPAERR("invalid CB type %d\n", cb_type);
-			return -EFAULT;
-		}
-	}
-	ipa_iemac_smmu_cb_reset_mapping(cb_type, pipe->client_info->inst_id, pipe->dir, pipe_idx);
 fail:
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 	return result;
 }
 EXPORT_SYMBOL(ipa3_eth_disconnect);
-
-int ipa3_eth_tx_ring_db(void)
-{
-	int ch_id, ipa_ep_idx, result = 0, i = 0;
-	phys_addr_t db_pa;
-	void __iomem *db_addr;
-
-	ipa_ep_idx = ipa_get_ep_mapping(IPA_CLIENT_ETHERNET2_CONS);
-	if (ipa_ep_idx == IPA_EP_NOT_ALLOCATED) {
-		IPADBG("IPA_CLIENT_ETHERNET2_CONS not mapped\n");
-		return 0;
-	}
-	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-	if (ipa3_ctx->ep[ipa_ep_idx].valid) {
-		ch_id = ipa3_ctx->ep[ipa_ep_idx].gsi_chan_hdl;
-		gsi_query_msi_addr(ch_id, &db_pa);
-
-		db_addr = ioremap((phys_addr_t)(db_pa), 4);
-		if (!db_addr) {
-			IPAERR("ioremap failed\n");
-			result = -EFAULT;
-			goto fail;
-		}
-		/* Any value is good to write here, so writing as is */
-		for (i = 0; i < 5; i++) {
-			iowrite32(100, db_addr);
-			usleep_range(1000, 2000);
-		}
-		iounmap(db_addr);
-	}
-fail:
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-	return result;
-}
-EXPORT_SYMBOL(ipa3_eth_tx_ring_db);
-
-#if IPA_ETH_API_VER > 4
-int ipa3_eth_enable(
-	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	int inst_id,
-	u8 priority,
-	u8 pipe_idx)
-{
-	struct ipa3_ep_context *ep = NULL;
-	int ep_idx = -1;
-	int result = 0;
-	int id;
-	int ch;
-	u64 bar_addr;
-	enum ipa4_hw_protocol prot;
-	struct ipa_ep_cfg_holb holb_cfg;
-
-	ep_idx = ipa_get_ep_mapping(client_type);
-	if ((ep_idx == IPA_EP_NOT_ALLOCATED) || (ep_idx >= IPA_MAX_NUM_PIPES)) {
-		IPAERR("undefined client_type %d or ep_idx[%d] out of range\n",
-			client_type, ep_idx);
-		return -EFAULT;
-	}
-
-	ep = &ipa3_ctx->ep[ep_idx];
-
-	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-	/* enable data path */
-	result = ipa3_enable_data_path(ep_idx);
-	if (result) {
-		IPAERR("enable data path failed res=%d clnt=%d\n", result,
-			ep_idx);
-		goto enable_data_path_fail;
-	}
-
-	/* Enable default HOLB Timeout of 31ms. */
-	if (pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		memset(&holb_cfg, 0, sizeof(holb_cfg));
-		holb_cfg.en = IPA_HOLB_TMR_EN;
-		holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
-		ipa3_cfg_ep_holb(ep_idx, &holb_cfg);
-	}
-
-	/* Enable HOLB Timeout when QOS is enabled. */
-	if (ipa3_ctx->eth_qos && pipe->dir == IPA_ETH_PIPE_DIR_TX) {
-		/* One-time config, never reprogrammed on a QoS pipe. On CPE
-		 * tc_bmap is still 0 here (QoSMgr binds TCs later), so the
-		 * pipe keeps the loose 31ms default; only BE is retimed
-		 * later, by ipa3_qos_retime_be_pipes().
-		 */
-		if (!pipe->tc_bmap)
-		{
-			IPADBG("no TC on this tx pipe, no need to set holb\n");
-		}
-		else
-		{
-			memset(&holb_cfg, 0, sizeof(holb_cfg));
-			holb_cfg.en = IPA_HOLB_TMR_EN;
-			holb_cfg.tmr_val = ipa3_eth_qos_holb_tmr_uS(priority);
-			ipa3_cfg_ep_holb_uS(ep_idx, &holb_cfg);
-		}
-	}
-
-	/* start gsi channel */
-	result = gsi_start_channel(ep->gsi_chan_hdl);
-	if (result) {
-		IPAERR("failed to start gsi tx channel\n");
-		goto start_channel_fail;
-	}
-
-	id = (pipe->dir == IPA_ETH_PIPE_DIR_TX) ? 1 : 0;
-
-	result = ipa3_eth_get_prot(pipe, &prot);
-	if (result) {
-		IPAERR("Could not determine protocol\n");
-		return result;
-	}
-	if (!hw_support_protocol(prot)) {
-		IPAERR("Invalid ipa-hw-type, protocol combination: %d, %d\n", ipa3_ctx->ipa_hw_type,
-		       prot);
-		return -EINVAL;
-	}
-
-	/* start uC gsi dbg stats monitor */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)) {
-		ipa3_ctx->gsi_info[prot].ch_id_info[id].ch_id
-			= ep->gsi_chan_hdl;
-		ipa3_ctx->gsi_info[prot].ch_id_info[id].dir
-			= pipe->dir;
-		ipa3_uc_debug_stats_alloc(
-			ipa3_ctx->gsi_info[prot]);
-	}
-
-	ch = 0;
-	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) &&
-			(prot == IPA_HW_PROTOCOL_AQC)) {
-		enum ipa_eth_client_type type;
-		u8 inst_id;
-		struct ipa3_eth_info *eth_info;
-
-		type = pipe->client_info->client_type;
-		inst_id = pipe->client_info->inst_id;
-		eth_info = &ipa3_ctx->eth_info[type][inst_id];
-		if (!eth_info->num_ch) {
-			bar_addr =
-				IPA_ETH_PCIE_SET(pipe->info.client_info.aqc.bar_addr);
-			result = ipa3_eth_uc_init_peripheral(true,
-				IPA_HW_PROTOCOL_AQC, bar_addr);
-			if (result) {
-				IPAERR("failed to init peripheral from uc\n");
-				goto uc_init_peripheral_fail;
-			}
-		}
-		ch = pipe->info.client_info.aqc.aqc_ch;
-	}
-
-	ipa3_eth_save_client_mapping(pipe, client_type,
-		ep_idx, ep->gsi_chan_hdl);
-	/*In IPA_HW_v6_0 db forwarding is not supported for RTK channels*/
-	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) ||
-		((prot == IPA_HW_PROTOCOL_IEMAC) && ((ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) &&
-		(ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)))) {
-		result = ipa3_eth_config_uc(true, prot,
-			(pipe->dir == IPA_ETH_PIPE_DIR_TX) ? IPA_ETH_TX : IPA_ETH_RX,
-			ep->gsi_chan_hdl, ch, inst_id, priority);
-		if (result) {
-			IPAERR("failed to config uc\n");
-			ipa_assert();
-			goto config_uc_fail;
-		}
-	}
-
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-	return 0;
-
-config_uc_fail:
-	/* stop uC gsi dbg stats monitor */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)) {
-		ipa3_ctx->gsi_info[prot].ch_id_info[id].ch_id
-			= 0xff;
-		ipa3_ctx->gsi_info[prot].ch_id_info[id].dir
-			= pipe->dir;
-		ipa3_uc_debug_stats_alloc(
-			ipa3_ctx->gsi_info[prot]);
-	}
-uc_init_peripheral_fail:
-	ipa_stop_gsi_channel(ep->gsi_chan_hdl);
-start_channel_fail:
-	ipa3_disable_data_path(ep_idx);
-enable_data_path_fail:
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-	return result;
-}
-EXPORT_SYMBOL(ipa3_eth_enable);
-
-int ipa3_eth_disable(
-	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	u8 pipe_idx)
-{
-	struct ipa3_ep_context *ep = NULL;
-	int ep_idx = -1;
-	int result = 0;
-	int id;
-	enum ipa4_hw_protocol prot;
-
-	ep_idx = ipa_get_ep_mapping(client_type);
-	if ((ep_idx == IPA_EP_NOT_ALLOCATED) || (ep_idx >= IPA_MAX_NUM_PIPES)) {
-		IPAERR("undefined client_type %d or ep_idx[%d] out of range\n",
-			client_type, ep_idx);
-		return -EFAULT;
-	}
-
-	ep = &ipa3_ctx->ep[ep_idx];
-
-	IPA_ACTIVE_CLIENTS_INC_SIMPLE();
-	/* disable data path */
-	result = ipa3_disable_data_path(ep_idx);
-	if (result) {
-		IPAERR("enable data path failed res=%d clnt=%d.\n", result,
-			ep_idx);
-		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-		return -EFAULT;
-	}
-
-	id = (pipe->dir == IPA_ETH_PIPE_DIR_TX) ? 1 : 0;
-	result = ipa3_eth_get_prot(pipe, &prot);
-
-	/* stop uC gsi dbg stats monitor */
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5 && ipa3_ctx->ipa_hw_type != IPA_HW_v5_2
-		&& (prot != IPA_HW_PROTOCOL_IEMAC ||
-		    ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)) {
-		ipa3_ctx->gsi_info[prot].ch_id_info[id].ch_id
-			= 0xff;
-		ipa3_ctx->gsi_info[prot].ch_id_info[id].dir
-			= pipe->dir;
-		ipa3_uc_debug_stats_alloc(
-			ipa3_ctx->gsi_info[prot]);
-	}
-	/* stop gsi channel */
-	result = ipa_stop_gsi_channel(ep_idx);
-	if (result) {
-		IPAERR("failed to stop gsi channel %d\n", ep_idx);
-		result = -EFAULT;
-		ipa_assert();
-		goto fail;
-	}
-
-
-	/*In IPA_HW_v6_0 db forwarding is not supported for RTK channels*/
-	if ((ipa3_ctx->ipa_hw_type == IPA_HW_v4_5) ||
-	     ((prot == IPA_HW_PROTOCOL_IEMAC) && (ipa3_ctx->ipa_hw_type != IPA_HW_v5_2) &&
-	      (ipa3_ctx->ipa_hw_type < IPA_HW_v7_0))) {
-		result = ipa3_eth_config_uc(false, prot,
-			(pipe->dir == IPA_ETH_PIPE_DIR_TX) ? IPA_ETH_TX : IPA_ETH_RX,
-			ep->gsi_chan_hdl, 0, 0, 0);
-		if (result)
-			IPAERR("failed to config uc\n");
-	}
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-	return 0;
-
-fail:
-	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
-	return result;
-
-}
-EXPORT_SYMBOL(ipa3_eth_disable);
-
-#endif

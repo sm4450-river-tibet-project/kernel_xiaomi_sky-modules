@@ -26,11 +26,39 @@
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
+ * Changes from Qualcomm Innovation Center are provided under the following license:
  *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted (subject to the limitations in the
+ * disclaimer below) provided that the following conditions are met:
+ *
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *
+ *     * Redistributions in binary form must reproduce the above
+ *       copyright notice, this list of conditions and the following
+ *       disclaimer in the documentation and/or other materials provided
+ *       with the distribution.
+ *
+ *     * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *       contributors may be used to endorse or promote products derived
+ *       from this software without specific prior written permission.
+ *
+ * NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ * GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ * HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ * GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE
  */
 
 #include <stdio.h>
@@ -240,44 +268,23 @@ static uint8_t IPv6_TCP_No_Payload_Packet[] = {
 
 static const uint8_t Eth2IPv4Packet802_1Q_tag[] =
 {
-	// ETH2 + 8021Q - 14 + 4 bytes
-	0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x11, // ETH2 DST
-	0x22, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, // ETH2 SRC
-	0x81, 0x00, 0x20, 0x03,             // 802.1Q header with PCP = 1 VLAN ID = 3
-	0x08, 0x00,                         // ETH2 TYPE IPv4 - ETH_P_IP 0x0800
-	// IPv4 payload starts here
-	0x45, 0x00, 0x00, 0x29,
-	0x00, 0x00, 0x40, 0x00,
-	0xff, 0x06, 0xf5, 0xfd,   // Protocol = 06 (TCP)
-	0xc0, 0xa8, 0x02, 0x13,   // IPv4 SRC Addr 192.168.2.19
-	0xc0, 0xa8, 0x02, 0x68,   // IPv4 DST Addr 192.168.2.104
-	0x04, 0x57, 0x08, 0xae,
-	0x00, 0x00, 0x30, 0x34,
-	0x00, 0x00, 0x00, 0x50,
-	0x50, 0xc1, 0x40, 0x00,
-	0xab, 0xc9, 0x00, 0x00,
-	0x00
-};
-
-static const uint8_t Eth2IPv6Packet802_1Q_tag[] =
-{
-	// ETH2 + 8021Q - 14 + 4 bytes
-	0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x11, // ETH2 DST
-	0x22, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, // ETH2 SRC
-	0x81, 0x00, 0x20, 0x03,             // 802.1Q header with PCP = 1 VLAN ID = 3
-	0x86, 0xdd,                         // ETH2 TYPE IPv6 - ETH_P_IP 0x08DD
-
-	// IPv6 payload starts here...
-	0x60, 0x0a, 0x41, 0xd5,
-	0x00, 0x00, 0x06, 0x40,
-	0xfd, 0x53, 0x7c, 0xb8, //SRC Addr: fd53:7cb8:383:4::124
-	0x03, 0x83, 0x00, 0x04,
-	0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x01, 0x24,
-	0xfd, 0x53, 0x7c, 0xb8, //DST Addr: fd53:7cb8:383:4::123
-	0x03, 0x83, 0x00, 0x04,
-	0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x01, 0x23,
+		// ETH2 + 8021Q - 14 + 4 bytes
+		0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x11,	// ETH2 DST
+		0x22, 0xee, 0xdd, 0xcc, 0xbb, 0xaa,	// ETH2 SRC
+		0x81, 0x00, 0x20, 0x03,			// 802.1Q header with VLAN ID = 3
+		0x08, 0x00,				// ETH2 TYPE IPv4 - ETH_P_IP 0x0800
+							// IPv4
+		0x45, 0x00, 0x00, 0x29,
+		0x00, 0x00, 0x40, 0x00,
+		0xff, 0x06, 0xf5, 0xfd,			// Protocol = 06 (TCP)
+		0xc0, 0xa8, 0x02, 0x13,			// IPv4 SRC Addr 192.168.2.19
+		0xc0, 0xa8, 0x02, 0x68,			// IPv4 DST Addr 192.168.2.104
+		0x04, 0x57, 0x08, 0xae,
+		0x00, 0x00, 0x30, 0x34,
+		0x00, 0x00, 0x00, 0x50,
+		0x50, 0xc1, 0x40, 0x00,
+		0xab, 0xc9, 0x00, 0x00,
+		0x00
 };
 
 static struct ipa_test_config_header *current_configuration = NULL;
@@ -463,23 +470,23 @@ bool LoadDefault802_1Q(
 	uint8_t *pBuffer,
 	size_t &nMaxSize)
 {
-	const uint8_t* frame_ptr =
-		(eIP == IPA_IP_v4) ? Eth2IPv4Packet802_1Q_tag : Eth2IPv6Packet802_1Q_tag;
-
-	size_t frame_len =
-		(eIP == IPA_IP_v4) ? sizeof(Eth2IPv4Packet802_1Q_tag) : sizeof(Eth2IPv6Packet802_1Q_tag);
-
-	if (nMaxSize < frame_len) {
-		LOG_MSG_ERROR(
-			"Buffer is smaller than %d, "
-			"no data was copied.",
-			frame_len);
+	if (IPA_IP_v4 == eIP) {
+		if (nMaxSize < sizeof(Eth2IPv4Packet802_1Q_tag)) {
+			LOG_MSG_ERROR(
+				"Buffer is smaller than %d, "
+				"no data was copied.",
+				sizeof(Eth2IPv4Packet802_1Q_tag));
+			return false;
+		}
+		memcpy(pBuffer, Eth2IPv4Packet802_1Q_tag,
+			sizeof(Eth2IPv4Packet802_1Q_tag));
+		nMaxSize = sizeof(Eth2IPv4Packet802_1Q_tag);
+	} else {
+		LOG_MSG_ERROR("%s isn't implemented"
+			" for IPv6 - do it yourself :-)",
+			__FUNCTION__);
 		return false;
 	}
-
-	memcpy(pBuffer, frame_ptr, frame_len);
-
-	nMaxSize = frame_len;
 
 	return true;
 }
@@ -555,7 +562,7 @@ bool SendReceiveAndCompare(InterfaceAbstraction *pSink, uint8_t* pSendBuffer, si
 	}
 
 bail:
-	delete [] pRxBuff;
+	delete (pRxBuff);
 	LOG_MSG_STACK("Leaving Function (Returning %s)",bRetVal?"True":"False");
 	return bRetVal;
 }
@@ -1251,10 +1258,6 @@ bool CompareResultVsGolden(Byte *goldenBuffer,   unsigned int goldenSize,
 size_t GetPacketStatusSize(void)
 {
 		switch (TestManager::GetInstance()->GetIPAHwType()) {
-				case IPA_HW_v7_0:
-						return sizeof(struct ipa3_hw_pkt_status_hw_v7_0);
-				case IPA_HW_v6_0:
-						return sizeof(struct ipa3_hw_pkt_status_hw_v6_0);
 				case IPA_HW_v5_5:
 						return sizeof(struct ipa3_hw_pkt_status_hw_v5_5);
 				case IPA_HW_v5_0:
@@ -1271,12 +1274,6 @@ bool CompareResultVsGolden_w_Status(Byte *goldenBuffer,   unsigned int goldenSiz
 	size_t stts_size = sizeof(struct ipa3_hw_pkt_status);
 
 	switch (TestManager::GetInstance()->GetIPAHwType()) {
-		case IPA_HW_v7_0:
-			stts_size = sizeof(struct ipa3_hw_pkt_status_hw_v7_0);
-			break;
-		case IPA_HW_v6_0:
-				stts_size = sizeof(struct ipa3_hw_pkt_status_hw_v6_0);
-				break;
 		case IPA_HW_v5_5:
 				stts_size = sizeof(struct ipa3_hw_pkt_status_hw_v5_5);
 				break;
@@ -1338,7 +1335,7 @@ Byte *LoadFileToMemory(const string &name, unsigned int *sizeLoaded)
 void print_buff(void *data, size_t size)
 {
 	uint8_t bytes_in_line = 16;
-	unsigned int i, j, num_lines;
+	uint i, j, num_lines;
 	char str[1024], tmp[4];
 
 	num_lines = size / bytes_in_line;

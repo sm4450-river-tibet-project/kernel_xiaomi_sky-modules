@@ -25,18 +25,12 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- * 
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 #include "ipa_nat_drv.h"
 #include "ipa_nat_drvi.h"
 
-#ifndef CONFIG_ECM_CONVERGENCE
 #include <errno.h>
-#endif
 
 /**
  * ipa_nat_add_ipv4_tbl() - create ipv4 nat table
@@ -56,13 +50,6 @@ int ipa_nat_add_ipv4_tbl(
 	uint32_t *tbl_hdl)
 {
 	int ret;
-
-	IPAERR(
-			"parameters tbl_hdl=%pK mem_type_ptr=%s number_of_entries=%d ip =0x%x\n",
-			tbl_hdl,
-			mem_type_ptr,
-			number_of_entries,
-			public_ip_addr);
 
 	if (tbl_hdl == NULL || mem_type_ptr == NULL || number_of_entries == 0) {
 		IPAERR(
@@ -107,43 +94,6 @@ int ipa_nat_del_ipv4_tbl(
 	IPADBG("Passed Table Handle: 0x%08X\n", tbl_hdl);
 
 	return ipa_nati_del_ipv4_table(tbl_hdl);
-}
-
-/**
- * ipa_nat_add_ipv4_rule_v2() - to insert new ipv4 rule
- * @table_handle: [in] handle of ipv4 nat table
- * @rule: [in]  Pointer to new rule
- * @rule_handle: [out] Return the handle to rule
- *
- * To insert new ipv4 nat rule into ipv4 nat table
- *
- * Returns:	0  On Success, negative on failure
- */
-int ipa_nat_add_ipv4_rule_v2(
-	uint32_t tbl_hdl,
-	const ipa_nat_ipv4_rule_v2 *clnt_rule,
-	uint32_t *rule_hdl)
-{
-	int result = -EINVAL;
-
-	if ( ! VALID_TBL_HDL(tbl_hdl) ||
-		 rule_hdl == NULL ||
-		 clnt_rule == NULL ) {
-		IPAERR(
-			"Invalid parameters tbl_hdl=%d clnt_rule=%pK rule_hdl=%pK\n",
-			tbl_hdl, clnt_rule, rule_hdl);
-		return result;
-	}
-
-	IPADBG("Passed Table handle: 0x%x\n", tbl_hdl);
-
-	if (ipa_nati_add_ipv4_rule_v2(tbl_hdl, clnt_rule, rule_hdl)) {
-		return result;
-	}
-
-	IPADBG("Returning rule handle %u\n", *rule_hdl);
-
-	return 0;
 }
 
 /**
@@ -222,65 +172,31 @@ int ipa_nat_del_ipv4_rule(
 /**
  * ipa_nat_query_timestamp() - to query timestamp
  * @table_handle: [in] handle of ipv4 nat table
- * @rule_hdl: [in] ipv4 nat rule handle
+ * @rule_handle: [in] ipv4 nat rule handle
  * @time_stamp: [out] time stamp of rule
  *
  * To retrieve the timestamp that lastly the
  * nat rule was accessed
  *
- * Returns:     0  On Success, negative on failure
+ * Returns:	0  On Success, negative on failure
  */
 int ipa_nat_query_timestamp(
 	uint32_t tbl_hdl,
 	uint32_t rule_hdl,
 	uint32_t *time_stamp)
 {
-	int redirect = 0;
-
-	if ( ! VALID_TBL_HDL(tbl_hdl) ||
-		! VALID_RULE_HDL(rule_hdl) ||
-		time_stamp == NULL)
-	{
-		IPAERR("Invalid parameters passed tbl_hdl=0x%x rule_hdl=%u time_stamp=%pK\n",
-				tbl_hdl, rule_hdl, time_stamp);
-		return -EINVAL;
-	}
-
-	IPADBG("Passed Table 0x%x and rule handle %u\n", tbl_hdl, rule_hdl);
-
-	return ipa_nati_query_timestamp_redirect(tbl_hdl, rule_hdl, time_stamp, &redirect);
-}
-
-/**
- * ipa_nat_query_timestamp_redirect() - to query timestamp and redirect flag
- * @table_handle: [in] handle of ipv4 nat table
- * @rule_handle: [in] ipv4 nat rule handle
- * @time_stamp: [out] time stamp of rule
- * @redirect: [out] redirect flag of rule
- *
- * To retrieve the timestamp that lastly the
- * nat rule was accessed and nat entry redirect flag
- *
- * Returns:	0  On Success, negative on failure
- */
-int ipa_nat_query_timestamp_redirect(
-	uint32_t tbl_hdl,
-	uint32_t rule_hdl,
-	uint32_t *time_stamp,
-	uint32_t *redirect)
-{
 	if ( ! VALID_TBL_HDL(tbl_hdl) ||
 		 ! VALID_RULE_HDL(rule_hdl) ||
-		 time_stamp == NULL || redirect == NULL)
+		 time_stamp == NULL )
 	{
-		IPAERR("Invalid parameters passed tbl_hdl=0x%x rule_hdl=%u time_stamp=%pK redirect=%pK\n",
-			   tbl_hdl, rule_hdl, time_stamp, redirect);
+		IPAERR("Invalid parameters passed tbl_hdl=0x%x rule_hdl=%u time_stamp=%pK\n",
+			   tbl_hdl, rule_hdl, time_stamp);
 		return -EINVAL;
 	}
 
 	IPADBG("Passed Table 0x%x and rule handle %u\n", tbl_hdl, rule_hdl);
 
-	return ipa_nati_query_timestamp_redirect(tbl_hdl, rule_hdl, time_stamp, redirect);
+	return ipa_nati_query_timestamp(tbl_hdl, rule_hdl, time_stamp);
 }
 
 /**
@@ -308,7 +224,7 @@ int ipa_nat_modify_pdn(
 		return -EINVAL;
 	}
 
-	if (pdn_index >= IPA_MAX_PDN_NUM) {
+	if (pdn_index > IPA_MAX_PDN_NUM) {
 		IPAERR(
 			"PDN index %d is out of range maximum %d",
 			pdn_index, IPA_MAX_PDN_NUM);
@@ -406,7 +322,7 @@ int ipa_nat_get_pdn_count(
 int ipa_nat_dealloc_pdn(
 	uint8_t pdn_index)
 {
-	if(pdn_index >= IPA_MAX_PDN_NUM) {
+	if(pdn_index > IPA_MAX_PDN_NUM) {
 		IPAERR("PDN index is out of range %d", pdn_index);
 		return -EINVAL;
 	}
@@ -430,87 +346,3 @@ int ipa_nat_vote_clock(
 
 	return ipa_nati_vote_clock(vote_type);
 }
-
-/**
- * ipa_nat_timestamp_flush() - HW timestamp flash update
- * @tbl_hdl: [in] handle of ipv4 nat table
- *
- * To flush timestamp from cache to DDR for all active NAT entries in cache
- *
- * Returns:	0  On Success, negative on failure
- */
-int ipa_nat_timestamp_flush(uint32_t tbl_hdl)
-{
-	if ( ! VALID_TBL_HDL(tbl_hdl) )
-	{
-		IPAERR("Invalid parameters passed tbl_hdl=0x%x\n", tbl_hdl);
-		return -EINVAL;
-	}
-
-	return ipa_nati_timestamp_flush(tbl_hdl);
-}
-
-#ifdef CONFIG_ECM_CONVERGENCE
-/**
- * ipa_nat_alloc_counter_v4() - Allocate a counter index for IPv4 NAT rule
- * @table_handle: [in] NAT table handle
- * @private_ip: [in] Client's private IP address (for per-client mode)
- * @is_all_pkts: [in] true for all_pkts counter, false for non_frag counter
- * @counter_id: [out] Allocated counter index (1-based, 0 = no counter)
- *
- * Allocates a single counter index based on the configured allocation mode:
- * - PER_FLOW mode: Allocates a unique counter for each call
- * - PER_CLIENT mode: Shares counters among rules from the same client
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa_nat_alloc_counter_v4(
-	uint32_t table_handle,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t *counter_id)
-{
-	if (!VALID_TBL_HDL(table_handle) || !counter_id) {
-		IPAERR("Invalid parameters: table_handle=0x%x, counter_id=%p\n",
-			table_handle, counter_id);
-		return -EINVAL;
-	}
-
-	IPADBG("Passed table_handle=0x%x, private_ip=0x%08X, is_all_pkts=%d\n",
-		table_handle, private_ip, is_all_pkts);
-
-	return ipa_nati_alloc_counter_v4(table_handle, private_ip, is_all_pkts, counter_id);
-}
-EXPORT_SYMBOL(ipa_nat_alloc_counter_v4);
-
-/**
- * ipa_nat_free_counter_v4() - Free a counter index for IPv4 NAT rule
- * @table_handle: [in] NAT table handle
- * @private_ip: [in] Client's private IP address (for per-client mode)
- * @is_all_pkts: [in] true for all_pkts counter, false for non_frag counter
- * @counter_id: [in] Counter ID to free (0 = skip, returns success)
- *
- * Frees a counter index. For per-client mode, decrements reference count
- * and only frees when count reaches zero.
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa_nat_free_counter_v4(
-	uint32_t table_handle,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t counter_id)
-{
-	/* Allow counter_id == 0 (no-op, returns success) */
-	if (!VALID_TBL_HDL(table_handle)) {
-		IPAERR("Invalid table_handle=0x%x\n", table_handle);
-		return -EINVAL;
-	}
-
-	IPADBG("Passed table_handle=0x%x, private_ip=0x%08X, is_all_pkts=%d, counter_id=%u\n",
-		table_handle, private_ip, is_all_pkts, counter_id);
-
-	return ipa_nati_free_counter_v4(table_handle, private_ip, is_all_pkts, counter_id);
-}
-EXPORT_SYMBOL(ipa_nat_free_counter_v4);
-#endif /* CONFIG_ECM_CONVERGENCE */

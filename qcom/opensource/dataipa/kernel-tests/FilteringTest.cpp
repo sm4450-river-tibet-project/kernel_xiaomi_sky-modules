@@ -26,11 +26,39 @@
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
+ * Changes from Qualcomm Innovation Center are provided under the following license:
  *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted (subject to the limitations in the
+ * disclaimer below) provided that the following conditions are met:
+ *
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *
+ *     * Redistributions in binary form must reproduce the above
+ *       copyright notice, this list of conditions and the following
+ *       disclaimer in the documentation and/or other materials provided
+ *       with the distribution.
+ *
+ *     * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *       contributors may be used to endorse or promote products derived
+ *       from this software without specific prior written permission.
+ *
+ * NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ * GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ * HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ * GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE
  */
 
 #include <stdio.h>
@@ -113,38 +141,38 @@ public:
 		/* From ipa configurations - 3 pipes */
 		memset(&from_ipa_cfg[0], 0, sizeof(from_ipa_cfg[0]));
 		prepare_channel_struct(&from_ipa_channels[0],
-				       header.from_ipa_channels_num++,
-				       IPA_CLIENT_TEST2_CONS,
-				       (void *)&from_ipa_cfg[0],
-				       sizeof(from_ipa_cfg[0]),
-				       en_status);
+				header.from_ipa_channels_num++,
+				IPA_CLIENT_TEST2_CONS,
+				(void *)&from_ipa_cfg[0],
+				sizeof(from_ipa_cfg[0]),
+				en_status);
 		from_ipa_array[0] = &from_ipa_channels[0];
 
 		memset(&from_ipa_cfg[1], 0, sizeof(from_ipa_cfg[1]));
 		prepare_channel_struct(&from_ipa_channels[1],
-				       header.from_ipa_channels_num++,
-				       IPA_CLIENT_TEST3_CONS,
-				       (void *)&from_ipa_cfg[1],
-				       sizeof(from_ipa_cfg[1]),
-				       en_status);
+				header.from_ipa_channels_num++,
+				IPA_CLIENT_TEST3_CONS,
+				(void *)&from_ipa_cfg[1],
+				sizeof(from_ipa_cfg[1]),
+				en_status);
 		from_ipa_array[1] = &from_ipa_channels[1];
 
 		memset(&from_ipa_cfg[2], 0, sizeof(from_ipa_cfg[2]));
 		prepare_channel_struct(&from_ipa_channels[2],
-				       header.from_ipa_channels_num++,
-				       IPA_CLIENT_TEST4_CONS,
-				       (void *)&from_ipa_cfg[2],
-				       sizeof(from_ipa_cfg[2]),
-				       en_status);
+				header.from_ipa_channels_num++,
+				IPA_CLIENT_TEST4_CONS,
+				(void *)&from_ipa_cfg[2],
+				sizeof(from_ipa_cfg[2]),
+				en_status);
 		from_ipa_array[2] = &from_ipa_channels[2];
 
 		/* To ipa configurations - 1 pipes */
 		memset(&to_ipa_cfg[0], 0, sizeof(to_ipa_cfg[0]));
 		prepare_channel_struct(&to_ipa_channels[0],
-				       header.to_ipa_channels_num++,
-				       IPA_CLIENT_TEST_PROD,
-				       (void *)&to_ipa_cfg[0],
-				       sizeof(to_ipa_cfg[0]));
+				header.to_ipa_channels_num++,
+				IPA_CLIENT_TEST_PROD,
+				(void *)&to_ipa_cfg[0],
+				sizeof(to_ipa_cfg[0]));
 		to_ipa_array[0] = &to_ipa_channels[0];
 
 		/* header removal for Ethernet header + 8021Q header */
@@ -154,10 +182,10 @@ public:
 		to_ipa_cfg[1].hdr.hdr_ofst_metadata =
 			ETH8021Q_METADATA_OFFSET;
 		prepare_channel_struct(&to_ipa_channels[1],
-				       header.to_ipa_channels_num++,
-				       IPA_CLIENT_TEST2_PROD,
-				       (void *)&to_ipa_cfg[1],
-				       sizeof(to_ipa_cfg[1]));
+			header.to_ipa_channels_num++,
+			IPA_CLIENT_TEST2_PROD,
+			(void *)&to_ipa_cfg[1],
+			sizeof(to_ipa_cfg[1]));
 		to_ipa_array[1] = &to_ipa_channels[1];
 
 		prepare_header_struct(&header, from_ipa_array, to_ipa_array);
@@ -279,16 +307,7 @@ public:
 		}
 
 		if ((RecvSize <= SendSize) ||
-		    ((RecvSize - SendSize) != stts_size)){
-			printf("received buffer size does not match! sent:receive [%zu]:[%zu]\n",SendSize,RecvSize);
-			return false;
-		}
-
-		return true;
-	}
-
-	inline bool VerifyStatusReceivedV7_0(size_t SendSize, size_t RecvSize) {
-		if ((RecvSize <= SendSize) || ((RecvSize - SendSize) != sizeof(struct ipa3_hw_pkt_status_hw_v7_0))){
+			((RecvSize - SendSize) != stts_size)){
 			printf("received buffer size does not match! sent:receive [%zu]:[%zu]\n",SendSize,RecvSize);
 			return false;
 		}
@@ -298,6 +317,12 @@ public:
 
 	inline bool VerifyStatusReceived_wo_status(size_t SendSize, size_t RecvSize)
 	{
+		size_t stts_size = sizeof(struct ipa3_hw_pkt_status);
+
+		if (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) {
+			stts_size = sizeof(struct ipa3_hw_pkt_status_hw_v5_0);
+		}
+
 		if ((RecvSize != SendSize)){
 			printf("received buffer size does not match! sent:receive [%zu]:[%zu]\n",SendSize,RecvSize);
 			return false;
@@ -340,120 +365,105 @@ public:
 		return false;
 	}
 
-	inline bool isCacheHitV7_0(size_t SendSize, size_t RecvSize, void *Buff) {
-		auto *pStatus = (struct ipa3_hw_pkt_status_hw_v7_0 *)Buff;
-		if (!VerifyStatusReceivedV7_0(SendSize, RecvSize)) {
+	inline bool IsTTLUpdated_v5_5(size_t SendSize, size_t RecvSize, void *Buff)
+	{
+		struct ipa3_hw_pkt_status_hw_v5_5 *pStatus = (struct ipa3_hw_pkt_status_hw_v5_5 *)Buff;
+
+		if (VerifyStatusReceived(SendSize,RecvSize) == false){
 			return false;
 		}
-		return static_cast<bool>(pStatus->flt_cache_hit);
-	}
 
-	inline bool isCacheHit(size_t SendSize, size_t RecvSize, void *Buff) {
-		bool res;
-		switch (TestManager::GetInstance()->GetIPAHwType()) {
-			case IPA_HW_v7_0:
-				res = isCacheHitV7_0(SendSize, RecvSize, Buff);
-				break;
-			case IPA_HW_v6_0:
-			case IPA_HW_v5_5:
-			case IPA_HW_v5_0:
-			case IPA_HW_v5_1:
-				res = IsCacheHit_v5_0(SendSize, RecvSize, Buff);
-				break;
-			default:
-				res = IsCacheHit(SendSize, RecvSize, Buff);
-				break;
-		}
-		if (res)
-			printf ("%s::cache hit!! \n",__FUNCTION__);
-		else
-			printf ("%s::cache miss!! \n",__FUNCTION__);
-
-		return res;
-	}
-
-	inline bool isTtlUpdatedV7_0(size_t SendSize, size_t ReceiveSize, void *Buff, bool withStatus = true) {
-		auto *pStatus = (struct ipa3_hw_pkt_status_hw_v7_0 *)Buff;
-
-		if (withStatus) {
-			if (!VerifyStatusReceivedV7_0(SendSize,ReceiveSize))
-				return false;
-		} else {
-			if (!VerifyStatusReceived_wo_status(SendSize,ReceiveSize))
-				return false;
-		}
-		if(!withStatus || (bool)pStatus->ttl_dec){
-			printf ("%s::TTL Updated!! \n",__FUNCTION__);
-			return true;
-		}
-		printf ("%s::TTL not updated!! \n",__FUNCTION__);
-
-		return false;
-	}
-
-	inline bool isTtlUpdatedV5_5(size_t SendSize, size_t ReceiveSize, void *Buff, bool withStatus = true) {
-		auto *pStatus = (struct ipa3_hw_pkt_status_hw_v5_5 *)Buff;
-
-		if (withStatus) {
-			if (!VerifyStatusReceived(SendSize,ReceiveSize))
-				return false;
-		} else {
-			if (!VerifyStatusReceived_wo_status(SendSize,ReceiveSize))
-				return false;
-		}
 		if((bool)pStatus->ttl_dec){
 			printf ("%s::TTL Updated!! \n",__FUNCTION__);
 			return true;
 		}
-		printf ("%s::TTL not updated!! \n",__FUNCTION__);
 
+		printf ("%s::TTL not updated!! \n",__FUNCTION__);
 		return false;
 	}
 
-	inline bool isTtlUpdated(size_t SendSize, size_t ReceiveSize, void *Buff, bool withStatus = true) {
-		bool res;
+	inline bool IsTTLUpdated_v5_5_wo_status(size_t SendSize, size_t RecvSize, void *Buff)
+	{
+		struct ipa3_hw_pkt_status_hw_v5_5 *pStatus = (struct ipa3_hw_pkt_status_hw_v5_5 *)Buff;
 
-		switch (TestManager::GetInstance()->GetIPAHwType()) {
-			case IPA_HW_v7_0:
-				res = isTtlUpdatedV7_0(SendSize, ReceiveSize, Buff, withStatus);
-				break;
-			case IPA_HW_v6_0:
-			case IPA_HW_v5_5:
-				res = isTtlUpdatedV5_5(SendSize, ReceiveSize, Buff, withStatus);
-				break;
-			default:
-				return true;
+		if (VerifyStatusReceived_wo_status(SendSize,RecvSize) == false){
+			return false;
 		}
-		if (res)
-			printf("%s::TTL Updated!! \n",__FUNCTION__);
-		else
-			printf("%s::TTL not updated!! \n",__FUNCTION__);
 
-		return res;
+		if((bool)pStatus->ttl_dec){
+			printf ("%s::TTL Updated!! \n",__FUNCTION__);
+			return true;
+		}
+
+		printf ("%s::TTL not updated!! \n",__FUNCTION__);
+		return false;
 	}
 
-	inline bool isCacheMiss(size_t SendSize, size_t RecvSize, void *Buff) {
-		return !isCacheHit(SendSize, RecvSize, Buff);
+	inline bool IsCacheMiss(size_t SendSize, size_t RecvSize, void *Buff)
+	{
+		struct ipa3_hw_pkt_status *pStatus = (struct ipa3_hw_pkt_status *)Buff;
+
+		if (VerifyStatusReceived(SendSize,RecvSize) == false){
+			return false;
+		}
+
+		if(!((bool)pStatus->filt_hash)){
+			printf ("%s::cache miss!! \n",__FUNCTION__);
+			return true;
+		}
+
+		printf ("%s::cache hit!! \n",__FUNCTION__);
+		return false;
 	}
 
-	bool ReceivePacketAndCompareFrom(InterfaceAbstraction& cons, Byte* send, size_t send_sz, bool shouldBeHit) {
+	inline bool IsCacheMiss_v5_0(size_t SendSize, size_t RecvSize, void *Buff)
+	{
+		struct ipa3_hw_pkt_status_hw_v5_0 *pStatus = (struct ipa3_hw_pkt_status_hw_v5_0 *)Buff;
+
+		if (VerifyStatusReceived(SendSize,RecvSize) == false){
+			return false;
+		}
+
+		if(!((bool)pStatus->filt_hash)){
+			printf ("%s::cache miss!! \n",__FUNCTION__);
+			return true;
+		}
+
+		printf ("%s::cache hit!! \n",__FUNCTION__);
+		return false;
+	}
+
+
+	bool ReceivePacketAndCompareFrom(InterfaceAbstraction& cons, Byte* send,
+									 size_t send_sz, bool shouldBeHit)
+	{
 		size_t receivedSize = 0;
 		bool isSuccess = true;
+
 		// Receive results
 		Byte *rxBuff1 = new Byte[0x400];
 
-		if (NULL == rxBuff1) {
+		if (NULL == rxBuff1)
+		{
 			printf("Memory allocation error.\n");
 			return false;
 		}
+
 		receivedSize = cons.ReceiveData(rxBuff1, 0x400);
 		printf("Received %zu bytes on %s.\n", receivedSize, cons.m_fromChannelName.c_str());
+
 		// Compare results
 		isSuccess &= CompareResultVsGolden_w_Status(send, send_sz, rxBuff1, receivedSize);
-		if (shouldBeHit)
-			isSuccess &= isCacheHit(send_sz, receivedSize, rxBuff1);
+
+		if (shouldBeHit) {
+			isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+				IsCacheHit_v5_0(send_sz, receivedSize, rxBuff1) : IsCacheHit(send_sz, receivedSize, rxBuff1);
+		}
 		else
-			isSuccess &= isCacheMiss(send_sz, receivedSize, rxBuff1);
+		{
+			isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+				IsCacheMiss_v5_0(send_sz, receivedSize, rxBuff1) : IsCacheMiss(send_sz, receivedSize, rxBuff1);
+		}
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -536,8 +546,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -546,8 +556,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -556,8 +566,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -578,18 +588,18 @@ public:
 
 		rt_rule0 = (struct ipa_ioc_add_rt_rule *)
 			calloc(1,
-			       sizeof(struct ipa_ioc_add_rt_rule) +
-			       1*sizeof(struct ipa_rt_rule_add)
-			);
+					sizeof(struct ipa_ioc_add_rt_rule) +
+						1*sizeof(struct ipa_rt_rule_add)
+				);
 		if(!rt_rule0) {
 			printf("calloc failed to allocate rt_rule0 in %s\n",__FUNCTION__);
 			return false;
 		}
 		rt_rule1 = (struct ipa_ioc_add_rt_rule *)
 			calloc(1,
-			       sizeof(struct ipa_ioc_add_rt_rule) +
-			       1*sizeof(struct ipa_rt_rule_add)
-			);
+					sizeof(struct ipa_ioc_add_rt_rule) +
+						1*sizeof(struct ipa_rt_rule_add)
+				);
 		if(!rt_rule1) {
 			printf("calloc failed to allocate rt_rule1 in %s\n",__FUNCTION__);
 			Free(rt_rule0);
@@ -597,9 +607,9 @@ public:
 		}
 		rt_rule2 = (struct ipa_ioc_add_rt_rule *)
 			calloc(1,
-			       sizeof(struct ipa_ioc_add_rt_rule) +
-			       1*sizeof(struct ipa_rt_rule_add)
-			);
+					sizeof(struct ipa_ioc_add_rt_rule) +
+						1*sizeof(struct ipa_rt_rule_add)
+				);
 		if(!rt_rule2) {
 			printf("calloc failed to allocate rt_rule2 in %s\n",__FUNCTION__);
 			Free(rt_rule0);
@@ -687,18 +697,18 @@ public:
 
 		rt_rule0 = (struct ipa_ioc_add_rt_rule *)
 			calloc(1,
-			       sizeof(struct ipa_ioc_add_rt_rule) +
-			       1*sizeof(struct ipa_rt_rule_add)
-			);
+					sizeof(struct ipa_ioc_add_rt_rule) +
+						1*sizeof(struct ipa_rt_rule_add)
+				);
 		if(!rt_rule0) {
 			printf("calloc failed to allocate rt_rule0 in %s\n",__FUNCTION__);
 			return false;
 		}
 		rt_rule1 = (struct ipa_ioc_add_rt_rule *)
 			calloc(1,
-			       sizeof(struct ipa_ioc_add_rt_rule) +
-			       1*sizeof(struct ipa_rt_rule_add)
-			);
+					sizeof(struct ipa_ioc_add_rt_rule) +
+						1*sizeof(struct ipa_rt_rule_add)
+				);
 		if(!rt_rule1) {
 			printf("calloc failed to allocate rt_rule1 in %s\n",__FUNCTION__);
 			Free(rt_rule0);
@@ -706,9 +716,9 @@ public:
 		}
 		rt_rule2 = (struct ipa_ioc_add_rt_rule *)
 			calloc(1,
-			       sizeof(struct ipa_ioc_add_rt_rule) +
-			       1*sizeof(struct ipa_rt_rule_add)
-			);
+					sizeof(struct ipa_ioc_add_rt_rule) +
+						1*sizeof(struct ipa_rt_rule_add)
+				);
 		if(!rt_rule2) {
 			printf("calloc failed to allocate rt_rule2 in %s\n",__FUNCTION__);
 			Free(rt_rule0);
@@ -857,11 +867,11 @@ public:
 
 		for(j = 0; j < m_sendSize; j++) {
 			snprintf(&sentBuffer[3 * j], sentBufferSize - 3 * j,
-				 " %02X", m_sendBuffer[j]);
+				" %02X", m_sendBuffer[j]);
 		}
 		for(j = 0; j < receivedSize; j++) {
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize- 3 * j,
-				 " %02X", rxBuff[j]);
+				" %02X", rxBuff[j]);
 		}
 		printf("Expected Value (%zu)\n%s\n, Received Value(%zu)\n%s\n",m_sendSize,sentBuffer,receivedSize,recievedBuffer);
 	}
@@ -975,7 +985,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest001";
 		m_description =
-			"Filtering block test 001 - Destination IP address and subnet mask match against LAN subnet (Global Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 001 - Destination IP address and subnet mask match against LAN subnet (Global Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules: (DST & Mask Match). \
@@ -1042,9 +1052,9 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0xFF0000FF; // Mask
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0x7F000001; // Filter DST_IP == 127.0.0.1.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1058,8 +1068,8 @@ public:
 		// TODO: Fix this, doesn't match the Rule's Requirements
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101; // Filter DST_IP == 192.168.1.1.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1075,8 +1085,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1116,7 +1126,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest002";
 		m_description =
-			"Filtering block test 002 - Destination IP address exact match against broadcast IP address (Global Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 002 - Destination IP address exact match against broadcast IP address (Global Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules (MASK = 0xFF..FF). \
@@ -1183,9 +1193,9 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0x7F000001; // Filter DST_IP == 127.0.0.1.
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1198,8 +1208,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101; // Filter DST_IP == 192.168.1.1.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1214,8 +1224,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1322,9 +1332,9 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 546; // DHCP Client Port No 546
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1337,8 +1347,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.dst_port = 547; // DHCP Server Port No 547
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1353,8 +1363,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 500; // Non-DHCP Port
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1392,7 +1402,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest004";
 		m_description =
-			"Filtering block test 004 - Firewall filtering rules based on source and destination port ranges (Global Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 004 - Firewall filtering rules based on source and destination port ranges (Global Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -1462,9 +1472,9 @@ public:
 
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1481,8 +1491,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 250;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1500,8 +1510,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 350;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1545,7 +1555,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest005";
 		m_description =
-			"Filtering block test 005 - Filtering Based on Protocol type (TCP/UDP/ICMP) (Global Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 005 - Filtering Based on Protocol type (TCP/UDP/ICMP) (Global Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -1615,9 +1625,9 @@ public:
 		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_PROTOCOL;
 		flt_rule_entry.rule.attrib.u.v4.protocol = 17; // Filter only UDP Packets.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1630,8 +1640,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v4.protocol = 6; // Filter only TCP Packets.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1646,8 +1656,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.protocol = 1; // Filter only ICMP Packets.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1681,7 +1691,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest006";
 		m_description =
-			"Filtering block test 006 - Destination IP address and subnet mask match against LAN subnet (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 006 - Destination IP address and subnet mask match against LAN subnet (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules: (DST & Mask Match). \
@@ -1750,9 +1760,9 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0xFF0000FF; // Mask
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0x7F000001; // Filter DST_IP == 127.0.0.1.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1766,8 +1776,8 @@ public:
 		// TODO: Fix this, doesn't match the Rule's Requirements
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101; // Filter DST_IP == 192.168.1.1.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1783,8 +1793,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1824,7 +1834,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest007";
 		m_description =
-			"Filtering block test 007 - Destination IP address exact match against broadcast IP address (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 007 - Destination IP address exact match against broadcast IP address (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules (MASK = 0xFF..FF). \
@@ -1900,9 +1910,9 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0x7F000001; // Filter DST_IP == 127.0.0.1.
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -1915,8 +1925,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101; // Filter DST_IP == 192.168.1.1.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -1931,8 +1941,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -1973,7 +1983,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest008";
 		m_description =
-			"Filtering block test 008 - Destination UDP port exact match against DHCP port (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 008 - Destination UDP port exact match against DHCP port (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -2048,9 +2058,9 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 546; // DHCP Client Port No 546
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -2063,8 +2073,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.dst_port = 547; // DHCP Server Port No 547
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -2079,8 +2089,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 500; // Non-DHCP Port
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -2119,7 +2129,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest009";
 		m_description =
-			"Filtering block test 009 - Firewall filtering rules based on source and destination port ranges (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 009 - Firewall filtering rules based on source and destination port ranges (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -2197,9 +2207,9 @@ public:
 
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -2216,8 +2226,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 250;
 
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -2235,8 +2245,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 350;
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -2280,7 +2290,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest010";
 		m_description =
-			"Filtering block test 010 - Filtering Based on Protocol type (TCP/UDP/ICMP) (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 010 - Filtering Based on Protocol type (TCP/UDP/ICMP) (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -2352,9 +2362,9 @@ public:
 		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_PROTOCOL;
 		flt_rule_entry.rule.attrib.u.v4.protocol = 17; // Filter only UDP Packets.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -2367,8 +2377,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v4.protocol = 6; // Filter only TCP Packets.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -2383,8 +2393,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.protocol = 1; // Filter only ICMP Packets.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -2418,7 +2428,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest021";
 		m_description =
-			"Filtering block test 021 - Destination IP address and subnet mask match against LAN subnet (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 021 - Destination IP address and subnet mask match against LAN subnet (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules: (DST & Mask Match). \
@@ -2510,8 +2520,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -2553,7 +2563,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest022";
 		m_description =
-			"Filtering block test 022 - Destination IP address exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 022 - Destination IP address exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules (MASK = 0xFF..FF). \
@@ -2638,8 +2648,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -2681,7 +2691,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest023";
 		m_description =
-			"Filtering block test 023 - Destination UDP port exact match against DHCP port (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 023 - Destination UDP port exact match against DHCP port (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -2765,8 +2775,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 500; // Non-DHCP Port
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -2806,7 +2816,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest024";
 		m_description =
-			"Filtering block test 024 - Firewall filtering rules based on source and destination port ranges (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 024 - Firewall filtering rules based on source and destination port ranges (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -2901,8 +2911,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 350;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -2948,7 +2958,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest025";
 		m_description =
-			"Filtering block test 025 - Filtering Based on Protocol type (TCP/UDP/ICMP) (End-Point specific Filtering Table, Insert all rules in a single commit)\
+				"Filtering block test 025 - Filtering Based on Protocol type (TCP/UDP/ICMP) (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -3036,8 +3046,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.protocol = 1; // Filter only ICMP Packets.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -3073,7 +3083,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest026";
 		m_description =
-			"Filtering block test 026 - Destination IP address and subnet mask match against LAN subnet (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+				"Filtering block test 026 - Destination IP address and subnet mask match against LAN subnet (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules: (DST & Mask Match). \
@@ -3141,9 +3151,9 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0xFF0000FF; // Mask
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0x7F000001; // Filter DST_IP == 127.0.0.1.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -3157,8 +3167,8 @@ public:
 		// TODO: Fix this, doesn't match the Rule's Requirements
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101; // Filter DST_IP == 192.168.1.1.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -3174,8 +3184,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -3214,7 +3224,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest027";
 		m_description =
-			"Filtering block test 027 - Destination IP address exact match against broadcast IP address (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit) \
+		"Filtering block test 027 - Destination IP address exact match against broadcast IP address (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit) \
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules (MASK = 0xFF..FF). \
@@ -3289,9 +3299,9 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0x7F000001; // Filter DST_IP == 127.0.0.1.
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -3304,8 +3314,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101; // Filter DST_IP == 192.168.1.1.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -3320,8 +3330,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -3362,7 +3372,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest028";
 		m_description =
-			"Filtering block test 028 - Destination UDP port exact match against DHCP port (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 028 - Destination UDP port exact match against DHCP port (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -3436,9 +3446,9 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 546; // DHCP Client Port No 546
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -3451,8 +3461,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.dst_port = 547; // DHCP Server Port No 547
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -3467,8 +3477,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port = 500; // Non-DHCP Port
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -3507,7 +3517,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest029";
 		m_description =
-			"Filtering block test 029 - Firewall filtering rules based on source and destination port ranges (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 029 - Firewall filtering rules based on source and destination port ranges (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit Three filtering rules . \
@@ -3584,9 +3594,9 @@ public:
 
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -3603,8 +3613,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 250;
 
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -3622,8 +3632,8 @@ public:
 		flt_rule_entry.rule.attrib.dst_port_hi = 350;
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -3667,7 +3677,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest030";
 		m_description =
-			"Filtering block test 030 - Filtering Based on Protocol type (TCP/UDP/ICMP) (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 030 - Filtering Based on Protocol type (TCP/UDP/ICMP) (End-Point specific Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -3738,9 +3748,9 @@ public:
 		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_PROTOCOL;
 		flt_rule_entry.rule.attrib.u.v4.protocol = 17; // Filter only UDP Packets.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -3753,8 +3763,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v4.protocol = 6; // Filter only TCP Packets.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -3769,8 +3779,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.protocol = 1; // Filter only ICMP Packets.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -3802,7 +3812,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest031";
 		m_description =
-			"Filtering block test 031 - Filtering Based on fragment extension(End-Point specific Filtering Table, Insert all rules in a single commit)\
+				"Filtering block test 031 - Filtering Based on fragment extension(End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit 2 filtering rules: \
@@ -3877,8 +3887,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0x00000000;// All Packets will get a "Hit"
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -3975,7 +3985,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest050";
 		m_description =
-			"Filtering block test 050 - Destination IPv6 address and Mask exact match against broadcast IP address (Global Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 050 - Destination IPv6 address and Mask exact match against broadcast IP address (Global Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -4050,9 +4060,9 @@ public:
 
 		printf ("flt_rule_entry was set successfully, preparing for insertion....\n");
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -4065,8 +4075,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 1
 		flt_rule_entry.rule.attrib.u.v6.dst_addr[3]      = 0X556677BB;
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -4081,8 +4091,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v6.dst_addr[3]      = 0X556677CC;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -4117,7 +4127,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest051";
 		m_description =
-			"Filtering block test 051 - Destination IPv6 address and Mask exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 051 - Destination IPv6 address and Mask exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -4209,8 +4219,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v6.dst_addr[3]      = 0X556677CC;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -4246,7 +4256,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest052";
 		m_description =
-			"Filtering block test 052 - Filtering Based on Protocol type (TCP/UDP/ICMP) (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
+		"Filtering block test 052 - Filtering Based on Protocol type (TCP/UDP/ICMP) (Global Filtering Table, each rule is added in a Insert using a dedicated single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -4315,9 +4325,9 @@ public:
 		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_NEXT_HDR;
 		flt_rule_entry.rule.attrib.u.v6.next_hdr = 17; // Filter only UDP Packets.
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
-			)
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				)
 		{
 			printf ("%s::Error Adding RuleTable(0) to Filtering, aborting...\n",__FUNCTION__);
 			return false;
@@ -4330,8 +4340,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.attrib.u.v6.next_hdr = 6; // Filter only TCP Packets.
 		if (
-			((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
+				((uint8_t)-1 == FilterTable1.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable1.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(1) to Filtering, aborting...\n",__FUNCTION__);
@@ -4346,8 +4356,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v6.next_hdr = 1; // Filter only ICMP Packets.
 
 		if (
-			((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
+				((uint8_t)-1 == FilterTable2.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable2.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -4379,7 +4389,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest053";
 		m_description =
-			"Filtering block test 053 - Filtering Based on fragment extension(End-Point specific Filtering Table, Insert all rules in a single commit)\
+				"Filtering block test 053 - Filtering Based on fragment extension(End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit 2 filtering rules: \
@@ -4561,7 +4571,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest054";
 		m_description =
-			"Filtering block test 054 - IPV6 filtering rules based on source and destination port (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 054 - IPV6 filtering rules based on source and destination port (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules:\
@@ -4651,8 +4661,8 @@ public:
 		flt_rule_entry.rule.attrib.src_port_hi = 15;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -4692,7 +4702,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest060";
 		m_description =
-			"Filtering block test 060 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but non hashable has higher priority\
+		"Filtering block test 060 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but non hashable has higher priority\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -4786,8 +4796,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -4893,7 +4903,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest061";
 		m_description =
-			"Filtering block test 061 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but hashable has higher priority\
+		"Filtering block test 061 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but hashable has higher priority\
 		two identical packets are sent and should be catched by the hashable rule, second one shuld be hit the cache\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -4994,8 +5004,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -5046,7 +5056,7 @@ public:
 		}
 
 		receivedSize = m_consumer.ReceiveData(rxBuff1, 0x400);
-		printf("Received %zu byt es on %s.\n", receivedSize, m_consumer.m_fromChannelName.c_str());
+		printf("Received %zu bytes on %s.\n", receivedSize, m_consumer.m_fromChannelName.c_str());
 
 		receivedSize2 = m_consumer.ReceiveData(rxBuff2, 0x400);
 		printf("Received %zu bytes on %s.\n", receivedSize2, m_consumer.m_fromChannelName.c_str());
@@ -5061,7 +5071,8 @@ public:
 			isSuccess = false;
 		}
 
-		isSuccess &= isCacheMiss(m_sendSize, receivedSize, rxBuff1);
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize, receivedSize, rxBuff1) : IsCacheMiss(m_sendSize,receivedSize,rxBuff1);
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -5077,9 +5088,14 @@ public:
 
 
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
-		isSuccess &= isCacheHit(m_sendSize2, receivedSize2, rxBuff2);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ? 
+			IsCacheHit_v5_0(m_sendSize2, receivedSize2, rxBuff2) : IsCacheHit(m_sendSize2,receivedSize2,rxBuff2);
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
-		isSuccess &= isCacheMiss(m_sendSize3, receivedSize3, rxBuff3);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize3, receivedSize3, rxBuff3) : IsCacheMiss(m_sendSize3,receivedSize3,rxBuff3);
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -5103,7 +5119,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest062";
 		m_description =
-			"Filtering block test 062 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 062 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two packets with different tuple are sent and should match the hashable rule, no cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -5207,8 +5223,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -5282,7 +5298,9 @@ public:
 			printf("Comparison of Buffer0 Failed!\n");
 			isSuccess = false;
 		}
-		isSuccess &= isCacheMiss(m_sendSize, receivedSize, rxBuff1);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize, receivedSize, rxBuff1) : IsCacheMiss(m_sendSize,receivedSize,rxBuff1);
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -5297,10 +5315,14 @@ public:
 		print_packets(receivedSize3, m_sendSize3, recievedBufferSize, sentBufferSize, rxBuff3, m_sendBuffer3, recievedBuffer, sentBuffer);
 
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
-		isSuccess &= isCacheMiss(m_sendSize2, receivedSize2, rxBuff2);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize2, receivedSize2, rxBuff2) : IsCacheMiss(m_sendSize2,receivedSize2,rxBuff2);
 
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
-		isSuccess &= isCacheMiss(m_sendSize3, receivedSize3, rxBuff3);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize3, receivedSize3, rxBuff3) : IsCacheMiss(m_sendSize3,receivedSize3,rxBuff3);
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -5324,7 +5346,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest063";
 		m_description =
-			"Filtering block test 063 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 063 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two packets with different tuple are sent and should match the hashable rule, no cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -5428,8 +5450,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -5502,7 +5524,9 @@ public:
 			printf("Comparison of Buffer0 Failed!\n");
 			isSuccess = false;
 		}
-		isSuccess &= isCacheMiss(m_sendSize, receivedSize, rxBuff1);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize, receivedSize, rxBuff1) : IsCacheMiss(m_sendSize,receivedSize,rxBuff1);
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -5516,10 +5540,16 @@ public:
 		print_packets(receivedSize2, m_sendSize2, recievedBufferSize, sentBufferSize, rxBuff2, m_sendBuffer2, recievedBuffer, sentBuffer);
 		print_packets(receivedSize3, m_sendSize3, recievedBufferSize, sentBufferSize, rxBuff3, m_sendBuffer3, recievedBuffer, sentBuffer);
 
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
-		isSuccess &= isCacheMiss(m_sendSize2, receivedSize2, rxBuff2);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize2, receivedSize2, rxBuff2) : IsCacheMiss(m_sendSize2,receivedSize2,rxBuff2);
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
-		isSuccess &= isCacheMiss(m_sendSize3, receivedSize3, rxBuff3);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize3, receivedSize3, rxBuff3) : IsCacheMiss(m_sendSize3,receivedSize3,rxBuff3);
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -5544,7 +5574,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest064";
 		m_description =
-			"Filtering block test 064 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 064 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two identical packets are sent and should match the hashable rule, cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -5648,8 +5678,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -5717,7 +5747,9 @@ public:
 			printf("Comparison of Buffer0 Failed!\n");
 			isSuccess = false;
 		}
-		isSuccess &= isCacheMiss(m_sendSize, receivedSize, rxBuff1);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize, receivedSize, rxBuff1) : IsCacheMiss(m_sendSize,receivedSize,rxBuff1);
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -5730,10 +5762,16 @@ public:
 		print_packets(receivedSize, m_sendSize, recievedBufferSize, sentBufferSize, rxBuff1, m_sendBuffer, recievedBuffer, sentBuffer);
 		print_packets(receivedSize2, m_sendSize2, recievedBufferSize, sentBufferSize, rxBuff2, m_sendBuffer2, recievedBuffer, sentBuffer);
 		print_packets(receivedSize3, m_sendSize3, recievedBufferSize, sentBufferSize, rxBuff3, m_sendBuffer3, recievedBuffer, sentBuffer);
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
-		isSuccess &= isCacheHit(m_sendSize2, receivedSize2, rxBuff2);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ? 
+			IsCacheHit_v5_0(m_sendSize2, receivedSize2, rxBuff2) : IsCacheHit(m_sendSize2,receivedSize2,rxBuff2);
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
-		isSuccess &= isCacheMiss(m_sendSize3, receivedSize3, rxBuff3);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize3, receivedSize3, rxBuff3) : IsCacheMiss(m_sendSize3,receivedSize3,rxBuff3);
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -5758,7 +5796,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest065";
 		m_description =
-			"Filtering block test 065 - Rules prioritization hashable vs non-hashable rule, both rules match the packets\
+		"Filtering block test 065 - Rules prioritization hashable vs non-hashable rule, both rules match the packets\
 		two identical packets are sent, non hashed with max priority should catch both\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -5857,8 +5895,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -5967,7 +6005,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest066";
 		m_description =
-			"Filtering block test 066 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 066 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two identical packets are sent and should match the hashable rule, cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -6073,8 +6111,8 @@ public:
 			flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 
 			if (
-				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+					((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+					!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 				)
 			{
 				printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -6169,7 +6207,9 @@ public:
 			printf("Comparison of Buffer0 Failed!\n");
 			isSuccess = false;
 		}
-		isSuccess &= isCacheMiss(m_sendSize, receivedSize, rxBuff1);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize, receivedSize, rxBuff1) : IsCacheMiss(m_sendSize,receivedSize,rxBuff1);
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -6178,13 +6218,20 @@ public:
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
+
 		print_packets(receivedSize, m_sendSize, recievedBufferSize, sentBufferSize, rxBuff1, m_sendBuffer, recievedBuffer, sentBuffer);
 		print_packets(receivedSize2, m_sendSize2, recievedBufferSize, sentBufferSize, rxBuff2, m_sendBuffer2, recievedBuffer, sentBuffer);
 		print_packets(receivedSize3, m_sendSize3, recievedBufferSize, sentBufferSize, rxBuff3, m_sendBuffer3, recievedBuffer, sentBuffer);
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
-		isSuccess &= isCacheHit(m_sendSize2, receivedSize2, rxBuff2);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ? 
+			IsCacheHit_v5_0(m_sendSize2, receivedSize2, rxBuff2) : IsCacheHit(m_sendSize2,receivedSize2,rxBuff2);
+
 		isSuccess &= CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
-		isSuccess &= isCacheMiss(m_sendSize3, receivedSize3, rxBuff3);
+
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize3, receivedSize3, rxBuff3) : IsCacheMiss(m_sendSize3,receivedSize3,rxBuff3);
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -6196,25 +6243,33 @@ public:
 		return isSuccess;
 	}
 
-	bool ReceiveAndCompareSpecial() {
+	bool ReceiveAndCompareSpecial()
+	{
 		size_t receivedSize = 0;
+
 		bool isSuccess = true;
+
 		// Receive results
 		Byte *rxBuff1 = new Byte[0x400];
 
-		if (nullptr == rxBuff1) {
+		if (NULL == rxBuff1)
+		{
 			printf("Memory allocation error.\n");
 			return false;
 		}
+
 		receivedSize = m_consumer.ReceiveData(rxBuff1, 0x400);
 		printf("Received %zu bytes on %s.\n", receivedSize, m_consumer.m_fromChannelName.c_str());
+
 		// Compare results
-		if (!CompareResultVsGolden_w_Status(m_sendBuffer, m_sendSize, rxBuff1, receivedSize)) {
+		if (!CompareResultVsGolden_w_Status(m_sendBuffer, m_sendSize, rxBuff1, receivedSize))
+		{
 			printf("Comparison of Buffer0 Failed!\n");
 			isSuccess = false;
 		}
 
-		isSuccess &= isCacheMiss(m_sendSize, receivedSize, rxBuff1);
+		isSuccess &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_0) ?
+			IsCacheMiss_v5_0(m_sendSize, receivedSize, rxBuff1) : IsCacheMiss(m_sendSize,receivedSize,rxBuff1);
 
 		size_t recievedBufferSize = receivedSize * 3;
 		size_t sentBufferSize = m_sendSize * 3;
@@ -6227,13 +6282,13 @@ public:
 		else
 			for(j = 0; j < m_sendSize; j++)
 				snprintf(&sentBuffer[3 * j], sentBufferSize - 3 * j,
-					 " %02X", m_sendBuffer[j]);
+					" %02X", m_sendBuffer[j]);
 		if ((3 * receivedSize) > recievedBufferSize)
 			printf("Failed to stringify recieved packet. Buffer too small\n");
 		else
 			for(j = 0; j < receivedSize; j++)
 				snprintf(&recievedBuffer[3 * j], recievedBufferSize - 3 * j,
-					 " %02X", rxBuff1[j]);
+					" %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n",m_sendSize,sentBuffer,receivedSize,recievedBuffer);
 
 		delete[] recievedBuffer;
@@ -6257,7 +6312,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest067";
 		m_description =
-			"Filtering block test 067 - this test first perfroms test 066 and then commits another rule\
+		"Filtering block test 067 - this test first perfroms test 066 and then commits another rule\
 		another identical packet is sent: DST_IP == 127.0.0.1 and expected to get cache miss";
 		m_minIPAHwType = IPA_HW_v3_0;
 	}
@@ -6268,58 +6323,73 @@ public:
 		bool isSuccess = false;
 
 		printf("Entering %s, %s()\n",__FUNCTION__, __FILE__);
+
 		// Add the relevant filtering rules
 		res = AddRules();
-		if (!res) {
+		if (false == res) {
 			printf("Failed adding filtering rules.\n");
 			return false;
 		}
+
 		// Load input data (IP packet) from file
 		res = LoadFiles(m_IpaIPType);
-		if (!res) {
+		if (false == res) {
 			printf("Failed loading files.\n");
 			return false;
 		}
+
 		res = ModifyPackets();
-		if (!res) {
+		if (false == res) {
 			printf("Failed to modify packets.\n");
 			return false;
 		}
+
 		// Send first packet
 		isSuccess = m_producer.SendData(m_sendBuffer, m_sendSize);
-		if (!isSuccess) {
+		if (false == isSuccess)
+		{
 			printf("SendData failure.\n");
 			return false;
 		}
+
 		// Send second packet
 		isSuccess = m_producer.SendData(m_sendBuffer2, m_sendSize2);
-		if (!isSuccess) {
+		if (false == isSuccess)
+		{
 			printf("SendData failure.\n");
 			return false;
 		}
+
 		// Send third packet
 		isSuccess = m_producer.SendData(m_sendBuffer3, m_sendSize3);
-		if (!isSuccess) {
+		if (false == isSuccess)
+		{
 			printf("SendData failure.\n");
 			return false;
 		}
+
 		// Receive packets from the channels and compare results
 		isSuccess = ReceivePacketsAndCompare();
-		// until here test 066 was run, now let's test the invalidation
+
+		// untill here test 066 was run, now let's test the invalidation
+
 		// commit the same rules again, this should clear the cache
 		res = AddRules();
-		if (!res) {
+		if (false == res) {
 			printf("Failed adding filtering rules.\n");
 			return false;
 		}
+
 		// send packet again
 		isSuccess = m_producer.SendData(m_sendBuffer, m_sendSize);
-		if (!isSuccess)	{
+		if (false == isSuccess)	{
 			printf("SendData failure.\n");
 			return false;
 		}
+
 		// receive and verify that cache was missed
 		isSuccess = ReceiveAndCompareSpecial();
+
 		printf("Leaving %s, %s(), Returning %d\n",__FUNCTION__, __FILE__,isSuccess);
 
 		return isSuccess;
@@ -6337,7 +6407,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest068";
 		m_description =
-			"Filtering block test 068 - this test first perfroms test 066 and then removes last rule\
+		"Filtering block test 068 - this test first perfroms test 066 and then removes last rule\
 		another identical packet is sent: DST_IP == 127.0.0.1 and expected to get cache miss";
 		m_minIPAHwType = IPA_HW_v3_0;
 	}
@@ -6433,7 +6503,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest070";
 		m_description =
-			"Filtering block test 070 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but non hashable has higher priority\
+		"Filtering block test 070 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but non hashable has higher priority\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -6503,8 +6573,8 @@ public:
 		flt_rule_entry.rule.hashable = 0; // non hashable
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -6540,7 +6610,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest071";
 		m_description =
-			"Filtering block test 071 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but hashable has higher priority\
+		"Filtering block test 071 - Rules prioritization hashable vs non-hashable rule, both rules match the same packet but hashable has higher priority\
 		two identical packets are sent and should be catched by the hashable rule, second one should be hit the cache\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -6611,8 +6681,8 @@ public:
 		flt_rule_entry.rule.hashable = 0; // non hashable
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -6648,7 +6718,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest072";
 		m_description =
-			"Filtering block test 072 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 072 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two packets with different tuple are sent and should match the hashable rule, no cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -6724,8 +6794,8 @@ public:
 		flt_rule_entry.rule.hashable = 0; // non hashable
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -6768,7 +6838,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest073";
 		m_description =
-			"Filtering block test 073 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 073 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two packets with different tuple are sent and should match the hashable rule, no cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -6844,8 +6914,8 @@ public:
 		flt_rule_entry.rule.hashable = 0; // non hashable
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -6887,7 +6957,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest074";
 		m_description =
-			"Filtering block test 074 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 074 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two identical packets are sent and should match the hashable rule, cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -6962,8 +7032,8 @@ public:
 		flt_rule_entry.rule.hashable = 0; // non hashable
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -6998,7 +7068,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest075";
 		m_description =
-			"Filtering block test 075 - Rules prioritization hashable vs non-hashable rule, both rules match the packets\
+		"Filtering block test 075 - Rules prioritization hashable vs non-hashable rule, both rules match the packets\
 		two identical packets are sent, non hashed with max priority should catch both\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -7074,8 +7144,8 @@ public:
 		flt_rule_entry.rule.hashable = 0; // non hashable
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding RuleTable(2) to Filtering, aborting...\n",__FUNCTION__);
@@ -7112,7 +7182,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest076";
 		m_description =
-			"Filtering block test 076 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
+		"Filtering block test 076 - Rules prioritization hashable vs non-hashable rule, only hashable matches the packets\
 		two identical packets are sent and should match the hashable rule, cache hit expected\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
@@ -7249,7 +7319,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest077";
 		m_description =
-			"Filtering block test 077 - this test first perfroms test 076 and then commits another rule\
+		"Filtering block test 077 - this test first perfroms test 076 and then commits another rule\
 		another identical packet is sent: DST_IP == 127.0.0.1 and expected to get cache miss";
 		m_minIPAHwType = IPA_HW_v3_0;
 		m_IpaIPType = IPA_IP_v6;
@@ -7345,7 +7415,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest078";
 		m_description =
-			"Filtering block test 078 - this test first perfroms test 076 and then removes last rule\
+		"Filtering block test 078 - this test first perfroms test 076 and then removes last rule\
 		another identical packet is sent: DST_IP == 127.0.0.1 and expected to get cache miss";
 		m_minIPAHwType = IPA_HW_v3_0;
 		m_IpaIPType = IPA_IP_v6;
@@ -7536,8 +7606,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.tos = 0x25;
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -7673,8 +7743,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table2.hdl;
 		flt_rule_entry.rule.attrib.attrib_mask = 0;
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -7941,12 +8011,10 @@ public:
 /*---------------------------------------------------------------------------*/
 /* Test100: Cache LRU behavior test  */
 /*---------------------------------------------------------------------------*/
+#define CHACHE_ENTRIES 64
+#define CHACHE_PLUS_ONE (CHACHE_ENTRIES +1)
 class IpaFilteringBlockTest100 : public IpaFilteringBlockTestFixture
 {
-
-private:
-
-	static constexpr size_t numCacheEntries = 255;
 public:
 	IpaFilteringBlockTest100()
 	{
@@ -7956,7 +8024,7 @@ public:
 		1. Preload the cache by sending 64 packets for different connections \
 		2. Send another packet for 65th connection \
 		3. Send packets for first 64 connections \
-		4. Verify that 1st connectionÂ’s entry was reclaimed";
+		4. Verify that 1st connections entry was reclaimed";
 		m_IpaIPType = IPA_IP_v4;
 		m_minIPAHwType = IPA_HW_v4_0;
 		Register(*this);
@@ -7972,16 +8040,16 @@ public:
 	{
 		printf("Entering %s, %s()\n", __FUNCTION__, __FILE__);
 
-		size_t i;
+		int i;
 		struct ipa_ioc_get_rt_tbl routing_table0;
 		const char bypass0[20] = "Bypass0";
 
 		if (!CreateBypassRoutingTable(&m_routing,
-					      m_IpaIPType,
-					      bypass0,
-					      IPA_CLIENT_TEST2_CONS,
-					      0,
-					      &routing_table0.hdl)) {
+									  m_IpaIPType,
+									  bypass0,
+									  IPA_CLIENT_TEST2_CONS,
+									  0,
+									  &routing_table0.hdl)) {
 			LOG_MSG_ERROR("CreateBypassRoutingTable Failed\n");
 			return false;
 		}
@@ -7996,40 +8064,39 @@ public:
 
 		printf("Creating Bypass Routing Table completed successfully\n");
 
+		IPAFilteringTable FilterTable0;
+		struct ipa_flt_rule_add flt_rule_entry;
+		FilterTable0.Init(IPA_IP_v4, IPA_CLIENT_TEST_PROD, false, CHACHE_PLUS_ONE);
+		printf("FilterTable*.Init Completed Successfully..\n");
 
-		size_t installedRules = 0;
-		while (installedRules < numCacheEntries + 1) {
-			IPAFilteringTable FilterTable0;
-			struct ipa_flt_rule_add flt_rule_entry{};
-			auto numRulesPerIoctlCall = std::numeric_limits<uint8_t>::max();
-			FilterTable0.Init(IPA_IP_v4, IPA_CLIENT_TEST_PROD, false, numRulesPerIoctlCall);
-			printf("FilterTable*.Init Completed Successfully..\n");
+		FilterTable0.GeneratePresetRule(1, flt_rule_entry);
+		flt_rule_entry.at_rear = true;
+		flt_rule_entry.flt_rule_hdl=-1; // return Value
+		flt_rule_entry.status = -1; // return value
+		flt_rule_entry.rule.action = IPA_PASS_TO_ROUTING;
+		flt_rule_entry.rule.rt_tbl_hdl = routing_table0.hdl;
+		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR;
+		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0xFF0000FF; // Mask
+		flt_rule_entry.rule.hashable = 1;
 
-			FilterTable0.GeneratePresetRule(1, flt_rule_entry);
-			flt_rule_entry.at_rear = true;
-			flt_rule_entry.flt_rule_hdl=-1; // return Value
-			flt_rule_entry.status = -1; // return value
-			flt_rule_entry.rule.action = IPA_PASS_TO_ROUTING;
-			flt_rule_entry.rule.rt_tbl_hdl = routing_table0.hdl;
-			flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR;
-			flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0xFF0001FF; // Mask
-			flt_rule_entry.rule.hashable = 1;
-			for (i = 0; i < numRulesPerIoctlCall && installedRules < numCacheEntries + 1; i++, installedRules++) {
-				flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101 + installedRules; // Filter DST_IP == 192.168.1.(1+installedRules).
-				if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) {
-					printf("%s::Error Adding Rule to Filter Table, aborting...\n", __FUNCTION__);
-					return false;
-				}
-			}
-			if (!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())) {
-				printf ("%s::Error Adding RuleTable(%zu) to Filtering, aborting...\n", __FUNCTION__, i);
+		for (i = 0; i < CHACHE_PLUS_ONE; i++) {
+			// Configuring Filtering Rule No.i
+			flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80101 + i; // Filter DST_IP == 192.168.1.(1+i).
+			if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) {
+				printf("%s::Error Adding Rule to Filter Table, aborting...\n", __FUNCTION__);
 				return false;
-			} else {
-				for (size_t j = 0; j < i; j++) {
-					printf("flt rule hdl=0x%x, status=0x%x\n",
-					       FilterTable0.ReadRuleFromTable(j)->flt_rule_hdl,
-					       FilterTable0.ReadRuleFromTable(j)->status);
-				}
+			}
+		}
+
+		if (!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable()))
+		{
+			printf ("%s::Error Adding RuleTable(%d) to Filtering, aborting...\n", __FUNCTION__, i);
+			return false;
+		} else {
+			for (i = 0; i < CHACHE_PLUS_ONE; i++) {
+				printf("flt rule hdl=0x%x, status=0x%x\n",
+					   FilterTable0.ReadRuleFromTable(i)->flt_rule_hdl,
+					   FilterTable0.ReadRuleFromTable(i)->status);
 			}
 		}
 
@@ -8062,10 +8129,10 @@ public:
 			return false;
 		}
 
-		// Send the first numCacheEntries packets
+		// Send the first CHACHE_ENTRIES packets
 		// Receive packets and compare results
 		// All rules should be cache miss
-		for (size_t i = 0; i < numCacheEntries; i++) {
+		for (int i = 0; i < CHACHE_ENTRIES; i++) {
 			res = __ModifyPackets(i);
 			if (false == res) {
 				printf("Failed to modify packets.\n");
@@ -8086,10 +8153,10 @@ public:
 			}
 		}
 
-		// Send again the first numCacheEntries packets
+		// Send again the first CHACHE_ENTRIES packets
 		// Receive packets and compare results
 		// All rules should be cache hit
-		for (size_t i = 0; i < numCacheEntries; i++) {
+		for (int i = 0; i < CHACHE_ENTRIES; i++) {
 			res = __ModifyPackets(i);
 			if (false == res) {
 				printf("Failed to modify packets.\n");
@@ -8111,7 +8178,7 @@ public:
 		}
 
 		// Send a packet to a new filter entry, this should trigger the LRU clear
-		res = __ModifyPackets(numCacheEntries);
+		res = __ModifyPackets(CHACHE_ENTRIES);
 		if (false == res) {
 			printf("Failed to modify packets.\n");
 			return false;
@@ -8151,7 +8218,7 @@ public:
 		printf("Leaving %s, %s(), Returning %d\n",__FUNCTION__, __FILE__, isSuccess);
 
 		return isSuccess;
-	} // Run()()
+	} // Run()
 
 private:
 	bool __ModifyPackets(int i)
@@ -8442,7 +8509,7 @@ public:
 		printf("%s(), fd is %d\n", __FUNCTION__, fd);
 
 		while (FilterTable0.size() < MAX_RULES_NUM &&
-		       ioctl(fd, IPA_TEST_IOC_IS_TEST_PROD_FLT_IN_SRAM, m_IpaIPType)) {
+			ioctl(fd, IPA_TEST_IOC_IS_TEST_PROD_FLT_IN_SRAM, m_IpaIPType)) {
 			if (!AddRuleToEnd())
 				return false;
 			printf("%s, %s() Added rule #%d sucessfully \n", __FUNCTION__, __FILE__, FilterTable0.size() - 1);
@@ -8485,7 +8552,7 @@ public:
 
 		printf("%s(), fd is %d\n", __FUNCTION__, fd);
 		while (FilterTable0.size() > MIN_RULES_NUM &&
-		       !ioctl(fd, IPA_TEST_IOC_IS_TEST_PROD_FLT_IN_SRAM, m_IpaIPType))
+			!ioctl(fd, IPA_TEST_IOC_IS_TEST_PROD_FLT_IN_SRAM, m_IpaIPType))
 			if (!RemoveLastRule())
 				return false;
 		close(fd);
@@ -8754,7 +8821,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest110";
 		m_description =
-			"Filtering block test 110 - Destination IP address and subnet mask match against LAN subnet \
+		"Filtering block test 110 - Destination IP address and subnet mask match against LAN subnet \
 		(End-Point specific Filtering Table, Insert all rules in a single commit) \
 		and check if TTL is updated. \
 		1. Generate and commit three routing tables. \
@@ -8848,8 +8915,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 		flt_rule_entry.rule.ttl_update = 0; // doesn't require ttl update
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -8950,8 +9017,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -8960,8 +9027,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -8970,8 +9037,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -9001,7 +9068,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest111";
 		m_description =
-			"Filtering block test 111 - TTL update based on Destination IPv6 address and Mask exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 111 - TTL update based on Destination IPv6 address and Mask exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly with TTL update)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -9099,8 +9166,8 @@ public:
 		/* Enable ttl update in HW */
 		flt_rule_entry.rule.ttl_update = 1;
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -9188,8 +9255,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9198,8 +9265,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9208,8 +9275,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -9233,7 +9300,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest112";
 		m_description =
-			"Filtering block test 112 - Destination IP address and subnet mask match against LAN subnet \
+		"Filtering block test 112 - Destination IP address and subnet mask match against LAN subnet \
 		(End-Point specific Filtering Table, Insert all rules in a single commit) \
 		and check if TTL is updated in status and packet. \
 		1. Generate and commit three routing tables. \
@@ -9332,8 +9399,8 @@ public:
 		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0xC0A80102; // Filter DST_IP == 192.168.1.2.
 		flt_rule_entry.rule.ttl_update = 0; // doesn't require ttl update
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -9413,9 +9480,13 @@ public:
 		pkt1_cmp_succ = CompareResultVsGolden_w_Status(m_sendBuffer, m_sendSize, rxBuff1, receivedSize);
 		pkt2_cmp_succ = CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
 		pkt3_cmp_succ = CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
-		pkt1_cmp_succ &= isTtlUpdated(m_sendSize, receivedSize, rxBuff1, true);
-		pkt2_cmp_succ &= isTtlUpdated(m_sendSize2, receivedSize2, rxBuff2, true);
-		pkt3_cmp_succ &= !isTtlUpdated(m_sendSize3, receivedSize3, rxBuff3, true);
+
+		pkt1_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5(m_sendSize, receivedSize, rxBuff1) : true;
+		pkt2_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5(m_sendSize2, receivedSize2, rxBuff2) : true;
+		pkt3_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			!IsTTLUpdated_v5_5(m_sendSize3, receivedSize3, rxBuff3) : true;
 
 		size_t recievedBufferSize =
 			MAX3(receivedSize, receivedSize2, receivedSize3) * 3;
@@ -9437,8 +9508,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9447,8 +9518,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9457,8 +9528,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -9486,7 +9557,7 @@ public:
 	{
 		m_name = "IpaFilteringBlockTest113";
 		m_description =
-			"Filtering block test 113 - TTL update based on Destination IPv6 address and Mask exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
+		"Filtering block test 113 - TTL update based on Destination IPv6 address and Mask exact match against broadcast IP address (End-Point specific Filtering Table, Insert all rules in a single commit)\
 		1. Generate and commit three routing tables. \
 			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly with TTL update)) \
 		2. Generate and commit three filtering rules: (DST & Mask Match). \
@@ -9590,8 +9661,8 @@ public:
 		/* Enable ttl update in HW */
 		flt_rule_entry.rule.ttl_update = 1;
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -9659,9 +9730,12 @@ public:
 		pkt2_cmp_succ = CompareResultVsGolden_w_Status(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
 		pkt3_cmp_succ = CompareResultVsGolden_w_Status(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
 
-		pkt1_cmp_succ &= isTtlUpdated(m_sendSize, receivedSize, rxBuff1, true);
-		pkt2_cmp_succ &= !isTtlUpdated(m_sendSize2, receivedSize2, rxBuff2, true);
-		pkt3_cmp_succ &= isTtlUpdated(m_sendSize3, receivedSize3, rxBuff3, true);
+		pkt1_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5(m_sendSize, receivedSize, rxBuff1) : true;
+		pkt2_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5(m_sendSize2, receivedSize2, rxBuff2) : true;
+		pkt3_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			!IsTTLUpdated_v5_5(m_sendSize3, receivedSize3, rxBuff3) : true;
 
 		size_t recievedBufferSize =
 			MAX3(receivedSize, receivedSize2, receivedSize3) * 3;
@@ -9683,8 +9757,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9693,8 +9767,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9703,8 +9777,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -9801,9 +9875,6 @@ public:
 		flt_rule_entry.rule.action=IPA_PASS_TO_ROUTING;
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table0.hdl; //put here the handle corresponding to Routing Rule 1
 		flt_rule_entry.rule.ttl_update = 1; // require ttl update
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR; // add catch all rule
-		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0;
-		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0;
 		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -9823,8 +9894,8 @@ public:
 		flt_rule_entry.rule.ttl_update = 1;
 		flt_rule_entry.rule.ttl_update = 0; // doesn't require ttl update
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -9842,6 +9913,8 @@ public:
 
 	virtual bool ModifyPackets()
 	{
+		int address;
+
 		m_sendBuffer[IPV4_TTL_OFFSET] = 1;
 		m_sendBuffer2[IPV4_TTL_OFFSET] = 1;
 		m_sendBuffer3[IPV4_TTL_OFFSET] = 1;
@@ -9889,12 +9962,12 @@ public:
 		pkt2_cmp_succ = CompareResultVsGolden(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
 		pkt3_cmp_succ = CompareResultVsGolden(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
 
-		pkt1_cmp_succ &= isTtlUpdated(m_sendSize, receivedSize, rxBuff1, false);
-		pkt2_cmp_succ &= isTtlUpdated(m_sendSize2, receivedSize2, rxBuff2, false);
-		pkt3_cmp_succ &= isTtlUpdated(m_sendSize3, receivedSize3, rxBuff3, false);
-
-		//should check if TTL decrement exception is icnremented instead of checking TTL update
-		printf("Check cat /sys/kernel/debug/ipa/stats to see if IPAHAL_PKT_STATUS_EXCEPTION_TTL increased!\n");
+		pkt1_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize, receivedSize, rxBuff1) : true;
+		pkt2_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize2, receivedSize2, rxBuff2) : true;
+		pkt3_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize3, receivedSize3, rxBuff3) : true;
 
 		size_t recievedBufferSize =
 			MAX3(receivedSize, receivedSize2, receivedSize3) * 3;
@@ -9916,8 +9989,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9926,8 +9999,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -9936,8 +10009,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -9972,7 +10045,6 @@ public:
 		4. Verify that the packet was not modified \
 		5. Verify packet status for the TTL exception";
 		m_minIPAHwType = IPA_HW_v5_5;
-		m_IpaIPType = IPA_IP_v6;
 		Register(*this);
 	}
 
@@ -10038,10 +10110,8 @@ public:
 		flt_rule_entry.status = -1; // return value
 		flt_rule_entry.rule.action=IPA_PASS_TO_ROUTING;
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table0.hdl; //put here the handle corresponding to Routing Rule 1
+		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR;
 		flt_rule_entry.rule.ttl_update = 1; // require ttl update
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR; // add catch all rule
-		memset(flt_rule_entry.rule.attrib.u.v6.dst_addr_mask, 0, sizeof(flt_rule_entry.rule.attrib.u.v6.dst_addr_mask));
-		memset(flt_rule_entry.rule.attrib.u.v6.dst_addr, 0, sizeof(flt_rule_entry.rule.attrib.u.v6.dst_addr));
 		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -10062,8 +10132,8 @@ public:
 		flt_rule_entry.rule.ttl_update = 0; // doesn't require ttl update
 
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -10081,6 +10151,8 @@ public:
 
 	virtual bool ModifyPackets()
 	{
+		int address;
+
 		m_sendBuffer[HOP_LIMIT_OFFSET_IPV6] = 1;
 		m_sendBuffer2[HOP_LIMIT_OFFSET_IPV6] = 1;
 		m_sendBuffer3[HOP_LIMIT_OFFSET_IPV6] = 1;
@@ -10128,12 +10200,12 @@ public:
 		pkt2_cmp_succ = CompareResultVsGolden(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
 		pkt3_cmp_succ = CompareResultVsGolden(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
 
-		pkt1_cmp_succ &= isTtlUpdated(m_sendSize, receivedSize, rxBuff1, false);
-		pkt2_cmp_succ &= isTtlUpdated(m_sendSize2, receivedSize2, rxBuff2, false);
-		pkt3_cmp_succ &= isTtlUpdated(m_sendSize3, receivedSize3, rxBuff3, false);
-
-		//should check if TTL decrement exception is icnremented instead of checking TTL update
-		printf("Check cat /sys/kernel/debug/ipa/stats to see if IPAHAL_PKT_STATUS_EXCEPTION_TTL increased!\n");
+		pkt1_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize, receivedSize, rxBuff1) : true;
+		pkt2_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize2, receivedSize2, rxBuff2) : true;
+		pkt3_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize3, receivedSize3, rxBuff3) : true;
 
 		size_t recievedBufferSize =
 			MAX3(receivedSize, receivedSize2, receivedSize3) * 3;
@@ -10155,8 +10227,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -10165,8 +10237,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -10175,8 +10247,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -10277,9 +10349,6 @@ public:
 		flt_rule_entry.rule.action=IPA_PASS_TO_ROUTING;
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table0.hdl; //put here the handle corresponding to Routing Rule 1
 		flt_rule_entry.rule.ttl_update = 1; // require ttl update
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR; // add catch all rule
-		flt_rule_entry.rule.attrib.u.v4.dst_addr_mask = 0;
-		flt_rule_entry.rule.attrib.u.v4.dst_addr = 0;
 		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -10298,8 +10367,8 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table2.hdl; //put here the handle corresponding to Routing Rule 2
 		flt_rule_entry.rule.ttl_update = 0; // doesn't require ttl update
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -10317,6 +10386,8 @@ public:
 
 	virtual bool ModifyPackets()
 	{
+		int address;
+
 		m_sendBuffer[IPV4_TTL_OFFSET] = 0;
 		m_sendBuffer2[IPV4_TTL_OFFSET] = 0;
 		m_sendBuffer3[IPV4_TTL_OFFSET] = 0;
@@ -10364,12 +10435,12 @@ public:
 		pkt2_cmp_succ = CompareResultVsGolden(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
 		pkt3_cmp_succ = CompareResultVsGolden(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
 
-		pkt1_cmp_succ &= isTtlUpdated(m_sendSize, receivedSize, rxBuff1, false);
-		pkt2_cmp_succ &= isTtlUpdated(m_sendSize2, receivedSize2, rxBuff2, false);
-		pkt3_cmp_succ &= isTtlUpdated(m_sendSize3, receivedSize3, rxBuff3, false);
-
-		//should check if TTL decrement exception is icnremented instead of checking TTL update
-		printf("Check cat /sys/kernel/debug/ipa/stats to see if IPAHAL_PKT_STATUS_EXCEPTION_TTL increased!\n");
+		pkt1_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize, receivedSize, rxBuff1) : true;
+		pkt2_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize2, receivedSize2, rxBuff2) : true;
+		pkt3_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize3, receivedSize3, rxBuff3) : true;
 
 		size_t recievedBufferSize =
 			MAX3(receivedSize, receivedSize2, receivedSize3) * 3;
@@ -10391,8 +10462,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -10401,8 +10472,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -10411,8 +10482,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -10447,7 +10518,6 @@ public:
 		4. Verify that the packet was not modified \
 		5. Verify packet status for the TTL exception";
 		m_minIPAHwType = IPA_HW_v5_5;
-		m_IpaIPType = IPA_IP_v6;
 		Register(*this);
 	}
 
@@ -10515,9 +10585,6 @@ public:
 		flt_rule_entry.rule.rt_tbl_hdl=routing_table0.hdl; //put here the handle corresponding to Routing Rule 1
 		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR;
 		flt_rule_entry.rule.ttl_update = 1; // require ttl update
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_DST_ADDR; // add catch all rule
-		memset(flt_rule_entry.rule.attrib.u.v6.dst_addr_mask, 0, sizeof(flt_rule_entry.rule.attrib.u.v6.dst_addr_mask));
-		memset(flt_rule_entry.rule.attrib.u.v6.dst_addr, 0, sizeof(flt_rule_entry.rule.attrib.u.v6.dst_addr));
 		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -10534,8 +10601,8 @@ public:
 
 		flt_rule_entry.rule.ttl_update = 0; // doesn't require ttl update
 		if (
-			((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
-			!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
+				((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry)) ||
+				!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable())
 			)
 		{
 			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
@@ -10553,6 +10620,7 @@ public:
 
 	virtual bool ModifyPackets()
 	{
+		int address;
 		m_sendBuffer[HOP_LIMIT_OFFSET_IPV6] = 0;
 		m_sendBuffer2[HOP_LIMIT_OFFSET_IPV6] = 0;
 		m_sendBuffer3[HOP_LIMIT_OFFSET_IPV6] = 0;
@@ -10599,12 +10667,12 @@ public:
 		pkt2_cmp_succ = CompareResultVsGolden(m_sendBuffer2, m_sendSize2, rxBuff2, receivedSize2);
 		pkt3_cmp_succ = CompareResultVsGolden(m_sendBuffer3, m_sendSize3, rxBuff3, receivedSize3);
 
-		pkt1_cmp_succ &= isTtlUpdated(m_sendSize, receivedSize, rxBuff1, false);
-		pkt2_cmp_succ &= isTtlUpdated(m_sendSize2, receivedSize2, rxBuff2, false);
-		pkt3_cmp_succ &= isTtlUpdated(m_sendSize3, receivedSize3, rxBuff3, false);
-
-		//should check if TTL decrement exception is icnremented instead of checking TTL update
-		printf("Check cat /sys/kernel/debug/ipa/stats to see if IPAHAL_PKT_STATUS_EXCEPTION_TTL increased!\n");
+		pkt1_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize, receivedSize, rxBuff1) : true;
+		pkt2_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize2, receivedSize2, rxBuff2) : true;
+		pkt3_cmp_succ &= (TestManager::GetInstance()->GetIPAHwType() >= IPA_HW_v5_5) ?
+			IsTTLUpdated_v5_5_wo_status(m_sendSize3, receivedSize3, rxBuff3) : true;
 
 		size_t recievedBufferSize =
 			MAX3(receivedSize, receivedSize2, receivedSize3) * 3;
@@ -10626,8 +10694,8 @@ public:
 		for(j = 0; j < receivedSize; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff1[j]);
 		printf("Expected Value1 (%zu)\n%s\n, Received Value1(%zu)\n%s\n-->Value1 %s\n",
-		       m_sendSize,sentBuffer,receivedSize,recievedBuffer,
-		       pkt1_cmp_succ?"Match":"no Match");
+			m_sendSize,sentBuffer,receivedSize,recievedBuffer,
+			pkt1_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -10636,8 +10704,8 @@ public:
 		for(j = 0; j < receivedSize2; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff2[j]);
 		printf("Expected Value2 (%zu)\n%s\n, Received Value2(%zu)\n%s\n-->Value2 %s\n",
-		       m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
-		       pkt2_cmp_succ?"Match":"no Match");
+			m_sendSize2,sentBuffer,receivedSize2,recievedBuffer,
+			pkt2_cmp_succ?"Match":"no Match");
 
 		memset(recievedBuffer, 0, recievedBufferSize);
 		memset(sentBuffer, 0, sentBufferSize);
@@ -10646,8 +10714,8 @@ public:
 		for(j = 0; j < receivedSize3; j++)
 			snprintf(&recievedBuffer[3 * j], recievedBufferSize - (3 * j + 1), " %02X", rxBuff3[j]);
 		printf("Expected Value3 (%zu)\n%s\n, Received Value3(%zu)\n%s\n-->Value3 %s\n",
-		       m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
-		       pkt3_cmp_succ?"Match":"no Match");
+			m_sendSize3,sentBuffer,receivedSize3,recievedBuffer,
+			pkt3_cmp_succ?"Match":"no Match");
 
 		delete[] recievedBuffer;
 		delete[] sentBuffer;
@@ -10663,496 +10731,6 @@ public:
 	{
 		return true;
 	} // Teardown()
-};
-
-/*-------------------------------------------------------------------------------------*/
-/* Test118: Filtering Based on IPv4 IS-FRAG equation enhancement  */
-/*-------------------------------------------------------------------------------------*/
-class IpaFilteringBlockTest118 : public IpaFilteringBlockTestFixture
-{
-public:
-	IpaFilteringBlockTest118()
-	{
-		m_name = "IpaFilteringBlockTest118";
-		m_description =
-			"Filtering block test 118 - Filtering Based on fragment extension(IPv4 IS-FRAG equation enhancement)\
-		1. Generate and commit three routing tables. \
-			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
-		2. Generate and commit 3 filtering rules: \
-			Primary fragmented packets (Contains L4 header) goes to routing table 0: \
-			Packets with MF flag set to 1 and fragment offset field is zero \
-			Secondary fragmented packets goes to routing table 1.\
-			All other packets(not fragmented) goes to routing table 2.";
-		m_minIPAHwType = IPA_HW_v6_0;
-		Register(*this);
-	}
-
-	virtual bool AddRules()
-	{
-		printf("Entering %s, %s()\n", __FUNCTION__, __FILE__);
-		const char bypass0[20] = "Bypass0";
-		const char bypass1[20] = "Bypass1";
-		const char bypass2[20] = "Bypass2";
-		struct ipa_ioc_get_rt_tbl routing_table0,routing_table1,routing_table2;
-
-		if (!CreateThreeIPv4BypassRoutingTables(bypass0, bypass1, bypass2))
-		{
-			printf("CreateThreeBypassRoutingTables Failed\n");
-			return false;
-		}
-
-		printf("CreateThreeBypassRoutingTables completed successfully\n");
-		routing_table0.ip = IPA_IP_v4;
-		strlcpy(routing_table0.name, bypass0, sizeof(routing_table0.name));
-		if (!m_routing.GetRoutingTable(&routing_table0))
-		{
-			printf("m_routing.GetRoutingTable(&routing_table0=0x%p) Failed.\n", &routing_table0);
-			return false;
-		}
-		routing_table1.ip = IPA_IP_v4;
-		strlcpy(routing_table1.name, bypass1, sizeof(routing_table1.name));
-		if (!m_routing.GetRoutingTable(&routing_table1))
-		{
-			printf("m_routing.GetRoutingTable(&routing_table1=0x%p) Failed.\n", &routing_table1);
-			return false;
-		}
-
-		routing_table2.ip = IPA_IP_v4;
-		strlcpy(routing_table2.name, bypass2, sizeof(routing_table2.name));
-		if (!m_routing.GetRoutingTable(&routing_table2))
-		{
-			printf("m_routing.GetRoutingTable(&routing_table2=0x%p) Failed.\n", &routing_table2);
-			return false;
-		}
-
-		IPAFilteringTable FilterTable0;
-		struct ipa_flt_rule_add flt_rule_entry = {0};
-		FilterTable0.Init(IPA_IP_v4, IPA_CLIENT_TEST_PROD, false, 3);
-
-		// Configuring Filtering Rule No.0
-		flt_rule_entry.at_rear = true;
-		flt_rule_entry.flt_rule_hdl=-1; // return Value
-		flt_rule_entry.status = -1; // return value
-		flt_rule_entry.rule.action = IPA_PASS_TO_ROUTING;
-		flt_rule_entry.rule.rt_tbl_hdl = routing_table0.hdl;
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_FRAGMENT;
-		flt_rule_entry.rule.attrib.is_frag_encoding = 0x1; // Primary fragmented packets
-		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
-		{
-			printf ("%s::Error Adding Rule to Filter Table, aborting...\n", __FUNCTION__);
-			return false;
-		}
-
-		// Configuring Filtering Rule No.1
-		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl;
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_FRAGMENT;
-		flt_rule_entry.rule.attrib.is_frag_encoding = 0x2; // Secondary fragmented packets
-		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
-		{
-			printf ("%s::Error Adding Rule to Filter Table, aborting...\n", __FUNCTION__);
-			return false;
-		}
-
-		// Configuring Filtering Rule No.2
-		flt_rule_entry.rule.rt_tbl_hdl=routing_table2.hdl;
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_FRAGMENT;
-		flt_rule_entry.rule.attrib.is_frag_encoding = 0x3; // Not fragmented packets
-		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
-		{
-			printf ("%s::Error Adding Rule to Filter Table, aborting...\n", __FUNCTION__);
-			return false;
-		}
-
-		if (!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable()))
-		{
-			printf ("%s::Error Adding Filter Rule Table, aborting...\n", __FUNCTION__);
-			return false;
-		}
-
-		printf("flt rule hdl0=0x%x, status=0x%x\n", FilterTable0.ReadRuleFromTable(0)->flt_rule_hdl,FilterTable0.ReadRuleFromTable(0)->status);
-		printf("flt rule hdl1=0x%x, status=0x%x\n", FilterTable0.ReadRuleFromTable(1)->flt_rule_hdl,FilterTable0.ReadRuleFromTable(1)->status);
-
-		printf("Leaving %s, %s()\n",__FUNCTION__, __FILE__);
-		return true;
-	}// AddRules()
-
-	bool ReceiveAndCompare(InterfaceAbstraction& cons, Byte* sendBuff, size_t sendSize)
-	{
-		size_t receivedSize = 0;
-		bool isSuccess = false;
-		Byte *rxBuff1 = new Byte[0x400];
-
-		if (NULL == rxBuff1)
-		{
-			printf("Memory allocation error.\n");
-			return false;
-		}
-
-		receivedSize = cons.ReceiveData(rxBuff1, 0x400);
-		printf("Received %zu bytes on %s.\n", receivedSize, cons.m_fromChannelName.c_str());
-
-		size_t recievedBufferSize = receivedSize * 3;
-		size_t sentBufferSize = sendSize * 3;
-		char *recievedBuffer = new char[recievedBufferSize];
-		char *sentBuffer = new char[sentBufferSize];
-		memset(recievedBuffer, 0, recievedBufferSize);
-		memset(sentBuffer, 0, sentBufferSize);
-
-		print_packets(receivedSize, sendSize, recievedBufferSize - 1, sentBufferSize - 1, rxBuff1, sendBuff, recievedBuffer, sentBuffer);
-
-		isSuccess = CompareResultVsGolden(m_sendBuffer, m_sendSize, rxBuff1, receivedSize);
-
-		delete[] rxBuff1;
-		delete[] recievedBuffer;
-		delete[] sentBuffer;
-
-		return isSuccess;
-	}// ReceiveAndCompare ()
-
-	virtual bool ModifyPackets()
-	{
-		return true;
-	}// ModifyPacktes ()
-
-	bool Run()
-	{
-		bool res = false;
-
-		printf("Entering %s, %s()\n", __FUNCTION__, __FILE__);
-
-		// Add the relevant filtering rules
-		res = AddRules();
-		if (false == res) {
-			printf("Failed adding filtering rules.\n");
-			return false;
-		}
-
-		// Load input data (IP packet) from file
-		res = LoadFiles(m_IpaIPType);
-		if (false == res) {
-			printf("Failed loading files.\n");
-			return false;
-		}
-
-		//Modify first packet - "Primary" fragmented packet
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET] = 0x20;// MF=1
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET + 1] = 0x0;// frag_offset = 0
-
-		// Send first packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure.\n");
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_consumer, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the first packet. [Func:%s, Line:%d].\n", __FUNCTION__, __LINE__);
-			return false;
-		}
-
-		//Modify second packet - "Secondary" fragmented packet
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET] = 0x20;// MF=1
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET + 1] = 0x3e;// frag_offset = 60
-
-		// Send second packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure. [Func:%s, Line:%d]\n", __FUNCTION__, __LINE__);
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_consumer2, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the second packet. [Func:%s, Line:%d].\n",__FUNCTION__, __LINE__);
-			return false;
-		}
-
-		//Modify third packet - "Secondary" fragmented packet
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET] = 0x20;// MF=0
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET + 1] = 0x78;// frag_offset = 120
-
-		// Send third packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure.\n");
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_consumer2, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the third packet. [Func:%s, Line:%d].\n",__FUNCTION__, __LINE__);
-			return false;
-		}
-
-		//Modify fourth packet - non fragmented packet
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET] = 0x0;// MF=0
-		m_sendBuffer[IPV4_FRAGMENT_FLAGS_OFFSET + 1] = 0x0;// frag_offset = 0
-
-		// Send fourth packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure.\n");
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_defaultConsumer, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the fourth packet. [Func:%s, Line:%d].\n",__FUNCTION__, __LINE__);
-			return false;
-		}
-
-
-		printf("Leaving %s, %s(), Returning true\n", __FUNCTION__, __FILE__);
-
-		return true;
-	} // Run()
-};
-
-/*-------------------------------------------------------------------------------------*/
-/* Test119: Filtering Based on IPv6 IS-FRAG equation enhancement  */
-/*-------------------------------------------------------------------------------------*/
-class IpaFilteringBlockTest119 : public IpaFilteringBlockTestFixture
-{
-public:
-	IpaFilteringBlockTest119()
-	{
-		m_name = "IpaFilteringBlockTest119";
-		m_description =
-			"Filtering block test 119 - Filtering Based on fragment extension(IPv6 IS-FRAG equation enhancement)\
-		1. Generate and commit three routing tables. \
-			Each table contains a single \"bypass\" rule (all data goes to output pipe 0, 1  and 2 (accordingly)) \
-		2. Generate and commit 3 filtering rules: \
-			Primary fragmented packets (Contains L4 header) goes to routing table 0: \
-			Packets with MF flag set to 1 and fragment offset field is zero \
-			Secondary fragmented packets goes to routing table 1.\
-			All other packets(not fragmented) goes to routing table 2.";
-		m_IpaIPType = IPA_IP_v6;
-		m_extHdrType = FRAGMENT;
-		m_minIPAHwType = IPA_HW_v6_0;
-		Register(*this);
-	}
-
-	virtual bool AddRules()
-	{
-		printf("Entering %s, %s()\n",__FUNCTION__, __FILE__);
-		const char bypass0[20] = "Bypass0";
-		const char bypass1[20] = "Bypass1";
-		const char bypass2[20] = "Bypass2";
-		struct ipa_ioc_get_rt_tbl routing_table0,routing_table1,routing_table2;
-
-		if (!CreateThreeIPv6BypassRoutingTables(bypass0, bypass1, bypass2))
-		{
-			printf("CreateThreeBypassRoutingTables Failed\n");
-			return false;
-		}
-
-		printf("CreateThreeBypassRoutingTables completed successfully\n");
-		routing_table0.ip = IPA_IP_v6;
-		strlcpy(routing_table0.name, bypass0, sizeof(routing_table0.name));
-		if (!m_routing.GetRoutingTable(&routing_table0))
-		{
-			printf("m_routing.GetRoutingTable(&routing_table0=0x%p) Failed.\n", &routing_table0);
-			return false;
-		}
-		routing_table1.ip = IPA_IP_v6;
-		strlcpy(routing_table1.name, bypass1, sizeof(routing_table1.name));
-		if (!m_routing.GetRoutingTable(&routing_table1))
-		{
-			printf("m_routing.GetRoutingTable(&routing_table1=0x%p) Failed.\n", &routing_table1);
-			return false;
-		}
-
-		routing_table2.ip = IPA_IP_v6;
-		strlcpy(routing_table2.name, bypass2, sizeof(routing_table2.name));
-		if (!m_routing.GetRoutingTable(&routing_table2))
-		{
-			printf("m_routing.GetRoutingTable(&routing_table2=0x%p) Failed.\n", &routing_table2);
-			return false;
-		}
-
-		IPAFilteringTable FilterTable0;
-		struct ipa_flt_rule_add flt_rule_entry = {0};
-		FilterTable0.Init(IPA_IP_v6, IPA_CLIENT_TEST_PROD, false, 3);
-
-		// Configuring Filtering Rule No.0
-		flt_rule_entry.at_rear = true;
-		flt_rule_entry.flt_rule_hdl=-1; // return Value
-		flt_rule_entry.status = -1; // return value
-		flt_rule_entry.rule.action = IPA_PASS_TO_ROUTING;
-		flt_rule_entry.rule.rt_tbl_hdl = routing_table0.hdl;
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_FRAGMENT;
-		flt_rule_entry.rule.attrib.is_frag_encoding = 0x1; // Primary fragmented packets
-		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
-		{
-			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
-			return false;
-		}
-
-		// Configuring Filtering Rule No.1
-		flt_rule_entry.rule.rt_tbl_hdl=routing_table1.hdl;
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_FRAGMENT;
-		flt_rule_entry.rule.attrib.is_frag_encoding = 0x2; // Secondary fragmented packets
-		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
-		{
-			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
-			return false;
-		}
-
-		// Configuring Filtering Rule No.2
-		flt_rule_entry.rule.rt_tbl_hdl=routing_table2.hdl;
-		flt_rule_entry.rule.attrib.attrib_mask = IPA_FLT_FRAGMENT;
-		flt_rule_entry.rule.attrib.is_frag_encoding = 0x3; // Not fragmented packets
-		if ((uint8_t)-1 == FilterTable0.AddRuleToTable(flt_rule_entry))
-		{
-			printf ("%s::Error Adding Rule to Filter Table, aborting...\n",__FUNCTION__);
-			return false;
-		}
-
-		if (!m_filtering.AddFilteringRule(FilterTable0.GetFilteringTable()))
-		{
-			printf ("%s::Error Adding Filter Rule Table, aborting...\n",__FUNCTION__);
-			return false;
-		}
-
-		printf("flt rule hdl0=0x%x, status=0x%x\n", FilterTable0.ReadRuleFromTable(0)->flt_rule_hdl,FilterTable0.ReadRuleFromTable(0)->status);
-		printf("flt rule hdl1=0x%x, status=0x%x\n", FilterTable0.ReadRuleFromTable(1)->flt_rule_hdl,FilterTable0.ReadRuleFromTable(1)->status);
-
-		printf("Leaving %s, %s()\n",__FUNCTION__, __FILE__);
-		return true;
-	}// AddRules()
-
-	bool ReceiveAndCompare(InterfaceAbstraction& cons, Byte* sendBuff, size_t sendSize)
-	{
-		size_t receivedSize = 0;
-		bool isSuccess = false;
-		Byte *rxBuff1 = new Byte[0x400];
-
-		if (NULL == rxBuff1)
-		{
-			printf("Memory allocation error.\n");
-			return false;
-		}
-
-		receivedSize = cons.ReceiveData(rxBuff1, 0x400);
-		printf("Received %zu bytes on %s.\n", receivedSize, cons.m_fromChannelName.c_str());
-
-		size_t recievedBufferSize = receivedSize * 3;
-		size_t sentBufferSize = sendSize * 3;
-		char *recievedBuffer = new char[recievedBufferSize];
-		char *sentBuffer = new char[sentBufferSize];
-		memset(recievedBuffer, 0, recievedBufferSize);
-		memset(sentBuffer, 0, sentBufferSize);
-
-		print_packets(receivedSize, sendSize, recievedBufferSize - 1, sentBufferSize - 1, rxBuff1, sendBuff, recievedBuffer, sentBuffer);
-
-		isSuccess = CompareResultVsGolden(m_sendBuffer, m_sendSize, rxBuff1, receivedSize);
-
-		delete[] rxBuff1;
-		delete[] recievedBuffer;
-		delete[] sentBuffer;
-
-		return isSuccess;
-	}// ReceiveAndCompare ()
-
-	virtual bool ModifyPackets()
-	{
-		return true;
-	}// ModifyPacktes ()
-
-	bool Run()
-	{
-		bool res = false;
-
-		printf("Entering %s, %s()\n", __FUNCTION__, __FILE__);
-
-		// Add the relevant filtering rules
-		res = AddRules();
-		if (false == res) {
-			printf("Failed adding filtering rules.\n");
-			return false;
-		}
-
-		// Load input data (IP packet) from file
-		res = LoadFiles(m_IpaIPType);
-		if (false == res) {
-			printf("Failed loading files.\n");
-			return false;
-		}
-
-		//Modify first packet - "Primary" fragmented packet
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET] = 0x00;// frag_offset = 0
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET + 1] = 0x1;// MF=1
-
-		// Send first packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure.\n");
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_consumer, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the first packet. [Func:%s, Line:%d].\n", __FUNCTION__, __LINE__);
-			return false;
-		}
-
-		//Modify second packet - "Secondary" fragmented packet
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET] = 0x1;// frag_offset = 60
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET + 1] = 0xE1;// MF=1
-
-		// Send second packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure. [Func:%s, Line:%d]\n", __FUNCTION__, __LINE__);
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_consumer2, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the second packet. [Func:%s, Line:%d].\n",__FUNCTION__, __LINE__);
-			return false;
-		}
-
-		//Modify third packet - "Secondary" fragmented packet
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET] = 0x3;// frag_offset = 120
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET + 1] = 0xC0;// MF=0
-
-		// Send third packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure.\n");
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_consumer2, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the third packet. [Func:%s, Line:%d].\n",__FUNCTION__, __LINE__);
-			return false;
-		}
-
-		//Modify fourth packet - non fragmented packet
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET] = 0x0;// MF=0
-		m_sendBuffer[IPV6_FRAGMENT_FLAGS_OFFSET + 1] = 0x0;// frag_offset = 0
-
-		// Send fourth packet
-		if (!m_producer.SendData(m_sendBuffer, m_sendSize))
-		{
-			printf("SendData failure.\n");
-			return false;
-		}
-
-		if(!ReceiveAndCompare(m_defaultConsumer, m_sendBuffer, m_sendSize))
-		{
-			printf("Fail in ReceiveAndCompare for the fourth packet. [Func:%s, Line:%d].\n",__FUNCTION__, __LINE__);
-			return false;
-		}
-
-
-		printf("Leaving %s, %s(), Returning true\n", __FUNCTION__, __FILE__);
-
-		return true;
-	} // Run()
 };
 
 
@@ -11223,5 +10801,3 @@ static class IpaFilteringBlockTest114 ipaFilteringBlockTest114; // IPv4 TTL exce
 static class IpaFilteringBlockTest115 ipaFilteringBlockTest115; // IPv6 TTL exception test, TTL=1
 static class IpaFilteringBlockTest116 ipaFilteringBlockTest116; // IPv4 TTL exception test, TTL=0
 static class IpaFilteringBlockTest117 ipaFilteringBlockTest117; // IPv6 TTL exception test, TTL=0
-static class IpaFilteringBlockTest118 ipaFilteringBlockTest118; // IPv4 IS-FRAG equation enhancement
-static class IpaFilteringBlockTest119 ipaFilteringBlockTest119; // IPv6 IS-FRAG equation enhancement

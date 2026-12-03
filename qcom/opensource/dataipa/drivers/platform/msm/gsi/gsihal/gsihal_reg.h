@@ -1,13 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
-* Copyright (c) 2020, The Linux Foundation. All rights reserved.
-* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+* Copyright (c) 2030, The Linux Foundation. All rights reserved.
 */
 
 #ifndef _GSIHAL_REG_H_
 #define _GSIHAL_REG_H_
-
-#include <linux/bits.h>
 
 /*
  * Registers names
@@ -46,7 +43,6 @@ enum gsihal_reg_name {
 	GSI_EE_n_GSI_HW_PARAM,
 	GSI_EE_n_GSI_HW_PARAM_0,
 	GSI_EE_n_GSI_HW_PARAM_2,
-	GSI_EE_n_GSI_MCS_CODE_VER,
 	GSI_EE_n_GSI_HW_PARAM_4,
 	GSI_EE_n_GSI_SW_VERSION,
 	GSI_EE_n_CNTXT_INTSET,
@@ -105,32 +101,32 @@ enum gsihal_reg_name {
 	GSI_GSI_IRAM_PTR_NEW_RE,
 	GSI_GSI_IRAM_PTR_READ_ENG_COMP,
 	GSI_GSI_IRAM_PTR_TIMER_EXPIRED,
-	GSI_GSI_IRAM_PTR_EV_DB, // not used.
-	GSI_GSI_IRAM_PTR_UC_GP_INT, // not found in ipa7
+	GSI_GSI_IRAM_PTR_EV_DB,
+	GSI_GSI_IRAM_PTR_UC_GP_INT,
 	GSI_GSI_IRAM_PTR_WRITE_ENG_COMP,
 	GSI_GSI_IRAM_PTR_TLV_CH_NOT_FULL,
-	GSI_IC_DISABLE_CHNL_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_DISABLE_CHNL_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_GEN_EVNT_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_GEN_EVNT_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_GEN_INT_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_GEN_INT_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_STOP_INT_MOD_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_STOP_INT_MOD_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_PROCESS_DESC_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_PROCESS_DESC_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_TLV_STOP_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_TLV_STOP_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_TLV_RESET_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_TLV_RESET_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_RGSTR_TIMER_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_RGSTR_TIMER_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_READ_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_READ_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_WRITE_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_WRITE_BCK_PRS_MSB, // removed in ipa7.0
-	GSI_IC_UCONTROLLER_GPR_BCK_PRS_LSB, // removed in ipa7.0
-	GSI_IC_UCONTROLLER_GPR_BCK_PRS_MSB, // removed in ipa7.0
+	GSI_IC_DISABLE_CHNL_BCK_PRS_LSB,
+	GSI_IC_DISABLE_CHNL_BCK_PRS_MSB,
+	GSI_IC_GEN_EVNT_BCK_PRS_LSB,
+	GSI_IC_GEN_EVNT_BCK_PRS_MSB,
+	GSI_IC_GEN_INT_BCK_PRS_LSB,
+	GSI_IC_GEN_INT_BCK_PRS_MSB,
+	GSI_IC_STOP_INT_MOD_BCK_PRS_LSB,
+	GSI_IC_STOP_INT_MOD_BCK_PRS_MSB,
+	GSI_IC_PROCESS_DESC_BCK_PRS_LSB,
+	GSI_IC_PROCESS_DESC_BCK_PRS_MSB,
+	GSI_IC_TLV_STOP_BCK_PRS_LSB,
+	GSI_IC_TLV_STOP_BCK_PRS_MSB,
+	GSI_IC_TLV_RESET_BCK_PRS_LSB,
+	GSI_IC_TLV_RESET_BCK_PRS_MSB,
+	GSI_IC_RGSTR_TIMER_BCK_PRS_LSB,
+	GSI_IC_RGSTR_TIMER_BCK_PRS_MSB,
+	GSI_IC_READ_BCK_PRS_LSB,
+	GSI_IC_READ_BCK_PRS_MSB,
+	GSI_IC_WRITE_BCK_PRS_LSB,
+	GSI_IC_WRITE_BCK_PRS_MSB,
+	GSI_IC_UCONTROLLER_GPR_BCK_PRS_LSB,
+	GSI_IC_UCONTROLLER_GPR_BCK_PRS_MSB,
 	GSI_GSI_PERIPH_BASE_ADDR_MSB,
 	GSI_GSI_PERIPH_BASE_ADDR_LSB,
 	GSI_GSI_MCS_CFG,
@@ -140,7 +136,6 @@ enum gsihal_reg_name {
 	GSI_EE_n_GSI_CH_k_RE_FETCH_READ_PTR,
 	GSI_EE_n_GSI_CH_k_RE_FETCH_WRITE_PTR,
 	GSI_GSI_INST_RAM_n,
-	GSI_GSI_INST_RAM_0,
 	GSI_GSI_IRAM_PTR_MSI_DB,
 	GSI_GSI_IRAM_PTR_INT_NOTIFY_MCS,
 	GSI_EE_n_CNTXT_SRC_GSI_CH_IRQ_k,
@@ -157,7 +152,6 @@ enum gsihal_reg_name {
 	GSI_INTER_EE_n_SRC_EV_CH_IRQ_k,
 	GSI_INTER_EE_n_SRC_EV_CH_IRQ_CLR_k,
 	GSI_GSI_SHRAM_n,
-	GSI_GSI_SHRAM_0,
 	GSI_GSI_MCS_PROFILING_BP_CNT_LSB,
 	GSI_GSI_MCS_PROFILING_BP_CNT_MSB,
 	GSI_GSI_MCS_PROFILING_BP_AND_PENDING_CNT_LSB,
@@ -166,17 +160,9 @@ enum gsihal_reg_name {
 	GSI_GSI_MCS_PROFILING_MCS_BUSY_CNT_MSB,
 	GSI_GSI_MCS_PROFILING_MCS_IDLE_CNT_LSB,
 	GSI_GSI_MCS_PROFILING_MCS_IDLE_CNT_MSB,
-	GSI_SHRAM_PTR_MCS_STATS_BASE_ADDR,
-	GSI_MCS_STATS_CH_EN_n,
 	GSI_EE_n_CH_k_CH_ALMST_EMPTY_THRSHOLD,
 	GSI_EE_n_GSI_DEBUG_PC_FOR_DEBUG,
 	GSI_EE_n_GSI_DEBUG_BUSY_REG,
-	GSI_DEBUG_EE_n_CH_k_VP_TABLE,
-	GSI_IRQ_2_MCS_MAPPING_ACCn_TABLE0,
-	GSI_IRQ_2_MCS_MAPPING_ACCn_TABLE1,
-	GSI_MAX_TRE_TLV_n,
-	GSI_DEBUG_MUTEX_REGION_TYPE_01,
-	GSI_DEBUG_MUTEX_REGION_TYPE_23,
 	GSI_REG_MAX
 };
 
@@ -350,23 +336,6 @@ struct gsihal_reg_gsi_ee_n_cntxt_gsi_irq {
 	uint8_t gsi_break_point;
 };
 
-struct gsihal_reg_gsi_irq_2_mcs_mapping_acc_n_table {
-	uint8_t valid_mcs_for_irq_0;
-	uint8_t valid_mcs_for_irq_1;
-	uint8_t valid_mcs_for_irq_2;
-	uint8_t valid_mcs_for_irq_3;
-};
-
-struct gsihal_reg_gsi_debug_mutex_region_type_01 {
-	uint16_t reserved;
-	uint16_t region_type_1;
-};
-
-struct gsihal_reg_gsi_debug_mutex_region_type_23 {
-	uint16_t region_type_2;
-	uint16_t region_type_3;
-};
-
 /*
  * gsihal_reg_init() - intialize gsihal regsiters module
  */
@@ -538,27 +507,5 @@ unsigned long gsihal_get_inst_ram_size(void);
  * Get mask for GP_int1
  */
 u32 gsihal_get_glob_irq_en_gp_int1_mask(void);
-
-/* GSI_SHRAM_PTR_MCS_STATS_BASE_ADDR field masks */
-#define GSI_SHRAM_PTR_MCS_STATS_SHRAM_PTR_BMSK		0x0000ffff
-#define GSI_SHRAM_PTR_MCS_STATS_SHRAM_PTR_SHFT		0
-
-/* GSI_MCS_STATS_CH_EN_n field constants */
-#define GSI_MCS_STATS_CH_EN_MAX_N			2
-#define GSI_MCS_STATS_CH_EN_BITS_PER_REG		32
-
-/* Per-channel HW stats layout in GSI SHRAM (IPAv7.0 / GSI_VER_7_0+).
- * Address = SHRAM_BASE + (base_ptr + GSI_HW_STATS_WORDS_PER_CH * ch_id) * 8.
- * Each word is 8 bytes, read as two consecutive 32-bit SHRAM dwords.
- */
-#define GSI_HW_STATS_WORDS_PER_CH			5
-#define GSI_HW_STATS_SHRAM_DWORDS_PER_WORD		2
-
-/* SCRATCH_9 bit that enables HW stats collection for a channel */
-#define GSI_CH_SCRATCH9_STATS_EN_BMSK			BIT(31)
-
-/* GSI_DEBUG_EE_n_CH_k_VP_TABLE field masks */
-#define GSI_DEBUG_EE_n_CH_k_VP_TABLE_VALID_BMSK	0x100
-#define GSI_DEBUG_EE_n_CH_k_VP_TABLE_PHY_CH_BMSK	0x0ff
 
 #endif /* _GSIHAL_REG_H_ */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_i.h"
@@ -53,17 +53,6 @@ struct ipa_wdi_res {
 	struct ipa_wdi_buffer_info *res;
 	unsigned int nents;
 	bool valid;
-	unsigned int map_cnt;
-	unsigned int unmap_cnt;
-};
-struct ipa_wdi_callback_info {
-		void *user_data;
-		ipa_uc_ready_cb notify;
-		uint8_t inst_id;
-};
-struct ipa_wdi_ready_cb_wrapper {
-		struct list_head link;
-		struct ipa_wdi_callback_info info;
 };
 
 static struct ipa_wdi_res wdi_res[IPA_WDI_MAX_RES];
@@ -570,38 +559,27 @@ int ipa3_wdi_init(void)
 		ipa3_uc_wdi_loaded_handler;
 
 	ipa3_uc_register_handlers(IPA_HW_FEATURE_WDI, &uc_wdi_cbs);
-	INIT_LIST_HEAD(&ipa3_ctx->uc_wdi_ctx.ready_cb_list);
-	mutex_init(&ipa3_ctx->uc_wdi_ctx.lock);
+
 	return 0;
 }
 
 static int ipa_create_ap_smmu_mapping_pa(phys_addr_t pa, size_t len,
-		bool device, unsigned long *iova, enum ipa_smmu_cb_type cb_type)
+		bool device, unsigned long *iova)
 {
-	struct ipa_smmu_cb_ctx *cb = NULL;
+	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
 	unsigned long va = roundup(cb->next_addr, PAGE_SIZE);
 	int prot = IOMMU_READ | IOMMU_WRITE;
 	size_t true_len = roundup(len + pa - rounddown(pa, PAGE_SIZE),
 			PAGE_SIZE);
 	int ret;
 
-	if (ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
-	else
-		cb = ipa3_get_smmu_ctx(cb_type);
-
 	if (!cb->valid) {
 		IPAERR("No SMMU CB setup\n");
 		return -EINVAL;
 	}
 
-	va = roundup(cb->next_addr, PAGE_SIZE);
-
 	if (len > PAGE_SIZE)
 		va = roundup(cb->next_addr, len);
-
-	if (cb->next_addr + len  >= cb->geometry_end)
-		cb->next_addr = cb->va_end;
 
 	ret = ipa3_iommu_map(cb->iommu_domain, va, rounddown(pa, PAGE_SIZE),
 			true_len,
@@ -649,9 +627,9 @@ static int ipa_create_uc_smmu_mapping_pa(phys_addr_t pa, size_t len,
 }
 
 static int ipa_create_ap_smmu_mapping_sgt(struct sg_table *sgt,
-		unsigned long *iova, enum ipa_smmu_cb_type cb_type)
+		unsigned long *iova)
 {
-	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(cb_type);
+	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
 	unsigned long va = roundup(cb->next_addr, PAGE_SIZE);
 	int prot = IOMMU_READ | IOMMU_WRITE;
 	int ret, i;
@@ -674,9 +652,6 @@ static int ipa_create_ap_smmu_mapping_sgt(struct sg_table *sgt,
 		/* directly get sg_tbl PA from wlan-driver */
 		len += PAGE_ALIGN(sg->offset + sg->length);
 	}
-
-	if (cb->next_addr + len  >= cb->geometry_end)
-		cb->next_addr = cb->va_end;
 
 	if (len > PAGE_SIZE) {
 		va = roundup(cb->next_addr,
@@ -797,7 +772,6 @@ static void ipa_release_ap_smmu_mappings(enum ipa_client_type client)
 			kfree(wdi_res[i].res);
 			wdi_res[i].res = NULL;
 			wdi_res[i].valid = false;
-			wdi_res[i].unmap_cnt++;
 		}
 	}
 
@@ -854,19 +828,12 @@ static void ipa_save_uc_smmu_mapping_pa(int res_idx, phys_addr_t pa,
 		WARN_ON(1);
 		return;
 	}
-
-	if(wdi_res[res_idx].valid == true)
-	{
-		IPAERR("res_idx = %d was already mapped\n", res_idx);
-		ipa_assert();
-	}
 	wdi_res[res_idx].nents = 1;
 	wdi_res[res_idx].valid = true;
 	wdi_res[res_idx].res->pa = rounddown(pa, PAGE_SIZE);
 	wdi_res[res_idx].res->iova = rounddown(iova, PAGE_SIZE);
 	wdi_res[res_idx].res->size = roundup(len + pa - rounddown(pa,
 				PAGE_SIZE), PAGE_SIZE);
-	wdi_res[res_idx].map_cnt++;
 	IPADBG("res_idx=%d pa=0x%pa iova=0x%lx sz=0x%zx\n", res_idx,
 			&wdi_res[res_idx].res->pa, wdi_res[res_idx].res->iova,
 			wdi_res[res_idx].res->size);
@@ -891,15 +858,8 @@ static void ipa_save_uc_smmu_mapping_sgt(int res_idx, struct sg_table *sgt,
 		WARN_ON(1);
 		return;
 	}
-	if(wdi_res[res_idx].valid == true)
-	{
-		IPAERR("res_idx = %d was already mapped\n", res_idx);
-		ipa_assert();
-	}
-
 	wdi_res[res_idx].nents = sgt->nents;
 	wdi_res[res_idx].valid = true;
-	wdi_res[res_idx].map_cnt++;
 	for_each_sg(sgt->sgl, sg, sgt->nents, i) {
 		/* directly get sg_tbl PA from wlan */
 		wdi_res[res_idx].res[i].pa = sg->dma_address;
@@ -932,12 +892,8 @@ int ipa_create_uc_smmu_mapping(int res_idx, bool wlan_smmu_en,
 
 	/* no SMMU on WLAN but SMMU on IPA */
 	if (!wlan_smmu_en && !ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_UC]) {
-		bool is_device = false;
-
-		if (res_idx == IPA_WDI_CE_DB_RES)
-			is_device = !pfn_valid(__phys_to_pfn(pa));
-
-		if (ipa_create_uc_smmu_mapping_pa(pa, len, is_device, iova)) {
+		if (ipa_create_uc_smmu_mapping_pa(pa, len,
+			(res_idx == IPA_WDI_CE_DB_RES) ? true : false, iova)) {
 			IPAERR("Fail to create mapping res %d\n", res_idx);
 			return -EFAULT;
 		}
@@ -952,20 +908,15 @@ int ipa_create_uc_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		case IPA_WDI_RX_COMP_RING_WP_RES:
 		case IPA_WDI_CE_DB_RES:
 		case IPA_WDI_TX_DB_RES:
-		{
-			bool is_device = false;
-
-			if (res_idx == IPA_WDI_CE_DB_RES)
-				is_device = !pfn_valid(__phys_to_pfn(pa));
-
-			if (ipa_create_uc_smmu_mapping_pa(pa, len, is_device, iova)) {
+			if (ipa_create_uc_smmu_mapping_pa(pa, len,
+				(res_idx == IPA_WDI_CE_DB_RES) ? true : false,
+				iova)) {
 				IPAERR("Fail to create mapping res %d\n",
 						res_idx);
 				return -EFAULT;
 			}
 			ipa_save_uc_smmu_mapping_pa(res_idx, pa, *iova, len);
 			break;
-		}
 		case IPA_WDI_RX_RING_RES:
 		case IPA_WDI_RX_COMP_RING_RES:
 		case IPA_WDI_TX_RING_RES:
@@ -986,15 +937,10 @@ int ipa_create_uc_smmu_mapping(int res_idx, bool wlan_smmu_en,
 	return 0;
 }
 
-void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir, enum ipa_smmu_cb_type cb_type)
+void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir)
 {
-	struct ipa_smmu_cb_ctx *cb;
+	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
 	int i, j, start, end;
-
-	if (ipa3_ctx->ipa_hw_type < IPA_HW_v7_0)
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
-	else
-		cb = ipa3_get_smmu_ctx(cb_type);
 
 	if ((dir == IPA_WDI3_TX_DIR) || (dir == IPA_WDI3_TX1_DIR)) {
 		start = (dir == IPA_WDI3_TX_DIR) ?
@@ -1005,42 +951,17 @@ void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir, enum ipa_smmu_cb_type cb_type)
 	} else if (dir == IPA_WDI3_TX2_DIR) {
 		start = IPA_WDI_TX2_RING_RES;
 		end = IPA_WDI_TX2_DB_RES;
-	} else if (dir == IPA_WDI3_TX3_DIR) {
-		start = IPA_WDI_TX3_RING_RES;
-		end = IPA_WDI_TX3_DB_RES;
-	}else if (dir == IPA_WDI3_RX_DIR) {
+	} else if (dir == IPA_WDI3_RX_DIR) {
 		start = IPA_WDI_RX_RING_RES;
                 end = IPA_WDI_RX_COMP_RING_WP_RES;
-	} else if (dir == IPA_WDI3_RX2_DIR) {
-		start = IPA_WDI_RX2_RING_RES;
-                end = IPA_WDI_RX2_COMP_RING_WP_RES;
-	} else if (dir == IPA_WDI3_RX3_DIR) {
-		start = IPA_WDI_RX3_RING_RES;
-                end = IPA_WDI_RX3_COMP_RING_WP_RES;
-	} else if (dir == IPA_WDI3_RX4_DIR) {
-		 start = IPA_WDI_RX4_RING_RES;
-                end = IPA_WDI_RX4_COMP_RING_WP_RES;
-	} else if (dir == IPA_WDI3_RX5_DIR) {
-		 start = IPA_WDI_RX5_RING_RES;
-                end = IPA_WDI_RX5_COMP_RING_WP_RES;
-	} else if (dir == IPA_WDI3_RX6_DIR) {
-		 start = IPA_WDI_RX6_RING_RES;
-                end = IPA_WDI_RX6_COMP_RING_WP_RES;
 	} else {
-		IPAERR("Invalid direction %d\n", dir);
-		return;
+		 start = IPA_WDI_RX2_RING_RES;
+                end = IPA_WDI_RX2_COMP_RING_WP_RES;
 	}
-
-	IPADBG("Releasing SMMU mappings for dir=%d start=%d end=%d cb_type=%d\n",
-		dir, start, end, cb_type);
 
 	for (i = start; i <= end; i++) {
 		if (wdi_res[i].valid) {
-			IPADBG("Unmapping res_idx=%d nents=%d\n", i, wdi_res[i].nents);
 			for (j = 0; j < wdi_res[i].nents; j++) {
-				IPADBG("  [%d] iova=0x%lx size=0x%zx\n", j,
-					wdi_res[i].res[j].iova,
-					wdi_res[i].res[j].size);
 				iommu_unmap(cb->iommu_domain,
 					wdi_res[i].res[j].iova,
 					wdi_res[i].res[j].size);
@@ -1049,9 +970,6 @@ void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir, enum ipa_smmu_cb_type cb_type)
 			kfree(wdi_res[i].res);
 			wdi_res[i].res = NULL;
 			wdi_res[i].valid = false;
-			wdi_res[i].unmap_cnt++;
-		} else {
-			IPADBG("Skipping res_idx=%d (not mapped)\n", i);
 		}
 	}
 
@@ -1061,25 +979,25 @@ void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir, enum ipa_smmu_cb_type cb_type)
 
 int ipa_create_gsi_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		phys_addr_t pa, struct sg_table *sgt, size_t len, bool device,
-		unsigned long *iova, enum ipa_smmu_cb_type cb_type)
+		unsigned long *iova)
 {
 	/* support for SMMU on WLAN but no SMMU on IPA */
-	if (wlan_smmu_en && ipa3_ctx->s1_bypass_arr[cb_type]) {
+	if (wlan_smmu_en && ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP]) {
 		IPAERR("Unsupported SMMU pairing\n");
 		return -EINVAL;
 	}
 
 	/* legacy: no SMMUs on either end */
-	if (!wlan_smmu_en && ipa3_ctx->s1_bypass_arr[cb_type]) {
+	if (!wlan_smmu_en && ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP]) {
 		*iova = pa;
 		return 0;
 	}
 
 	/* no SMMU on WLAN but SMMU on IPA */
-	if (!wlan_smmu_en && !ipa3_ctx->s1_bypass_arr[cb_type]) {
+	if (!wlan_smmu_en && !ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP]) {
 		if (ipa_create_ap_smmu_mapping_pa(pa, len,
 				(res_idx == IPA_WDI_CE_DB_RES) ? true : false,
-					iova, cb_type)) {
+					iova)) {
 			IPAERR("Fail to create mapping res %d\n",
 					res_idx);
 			return -EFAULT;
@@ -1088,7 +1006,7 @@ int ipa_create_gsi_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		return 0;
 	}
 	/* SMMU on WLAN and SMMU on IPA */
-	if (wlan_smmu_en && !ipa3_ctx->s1_bypass_arr[cb_type]) {
+	if (wlan_smmu_en && !ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP]) {
 		switch (res_idx) {
 		case IPA_WDI_RX_RING_RP_RES:
 		case IPA_WDI_RX_COMP_RING_WP_RES:
@@ -1100,32 +1018,17 @@ int ipa_create_gsi_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		case IPA_WDI_RX2_COMP_RING_WP_RES:
 		case IPA_WDI_CE2_DB_RES:
 		case IPA_WDI_TX2_DB_RES:
-		case IPA_WDI_RX3_RING_RP_RES:
-		case IPA_WDI_RX3_COMP_RING_WP_RES:
-		case IPA_WDI_RX4_RING_RP_RES:
-		case IPA_WDI_RX4_COMP_RING_WP_RES:
-		case IPA_WDI_CE3_DB_RES:
-		case IPA_WDI_RX5_COMP_RING_WP_RES:
-		case IPA_WDI_TX3_DB_RES:
-		case IPA_WDI_RX5_RING_RP_RES:
-		case IPA_WDI_RX6_COMP_RING_WP_RES:
-		case IPA_WDI_RX6_RING_RP_RES:
-		{
-			bool is_device = false;
 
-			if (res_idx == IPA_WDI_CE_DB_RES ||
-				res_idx == IPA_WDI_CE2_DB_RES)
-				is_device = !pfn_valid(__phys_to_pfn(pa));
-
-			if (ipa_create_ap_smmu_mapping_pa(pa, len, is_device,
-						iova, cb_type)) {
+			if (ipa_create_ap_smmu_mapping_pa(pa, len,
+				((res_idx == IPA_WDI_CE_DB_RES) ||
+				(res_idx == IPA_WDI_CE2_DB_RES)) ? true : false,
+						iova)) {
 				IPAERR("Fail to create mapping res %d\n",
 						res_idx);
 				return -EFAULT;
 			}
 			ipa_save_uc_smmu_mapping_pa(res_idx, pa, *iova, len);
 			break;
-		}
 		case IPA_WDI_RX_RING_RES:
 		case IPA_WDI_RX_COMP_RING_RES:
 		case IPA_WDI_TX_RING_RES:
@@ -1136,17 +1039,8 @@ int ipa_create_gsi_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		case IPA_WDI_RX2_COMP_RING_RES:
 		case IPA_WDI_TX2_RING_RES:
 		case IPA_WDI_CE2_RING_RES:
-		case IPA_WDI_RX3_RING_RES:
-		case IPA_WDI_RX3_COMP_RING_RES:
-		case IPA_WDI_RX4_RING_RES:
-		case IPA_WDI_RX4_COMP_RING_RES:
-		case IPA_WDI_CE3_RING_RES:
-		case IPA_WDI_RX5_COMP_RING_RES:
-		case IPA_WDI_RX6_COMP_RING_RES:
-		case IPA_WDI_TX3_RING_RES:
-		case IPA_WDI_RX5_RING_RES:
-		case IPA_WDI_RX6_RING_RES:
-			if (ipa_create_ap_smmu_mapping_sgt(sgt, iova, cb_type)) {
+
+			if (ipa_create_ap_smmu_mapping_sgt(sgt, iova)) {
 				IPAERR("Fail to create mapping res %d\n",
 						res_idx);
 				return -EFAULT;
@@ -1278,14 +1172,12 @@ static int ipa3_wdi2_gsi_alloc_channel_ring(
 
 	if (IPA_CLIENT_IS_PROD(client)) {
 		IPAERR("Client is PROD\n");
-		channel_props->dir = GSI_CHAN_DIR_TO_GSI;
+		channel_props->dir = CHAN_DIR_TO_GSI;
 		channel_props->re_size = GSI_CHAN_RE_SIZE_16B;
 	} else {
 		IPAERR("Client is CONS");
-		channel_props->dir = GSI_CHAN_DIR_FROM_GSI;
+		channel_props->dir = CHAN_DIR_FROM_GSI;
 		channel_props->re_size = GSI_CHAN_RE_SIZE_8B;
-		if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-			channel_props->gsi_stats_en = 1;
 	}
 
 	channel_props->prot = GSI_CHAN_PROT_WDI2;
@@ -1341,7 +1233,6 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 	u32 gsi_db_reg_phs_addr_msb;
 	uint32_t addr_low, addr_high;
 	bool is_evt_rn_db_pcie_addr, is_txr_rn_db_pcie_addr;
-	enum ipa_smmu_cb_type smmu_cb_type;
 
 	ipa_ep_idx = ipa_get_ep_mapping(in->sys.client);
 	if (ipa_ep_idx == -1) {
@@ -1356,8 +1247,6 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 		goto fail;
 	}
 
-	smmu_cb_type = ipa_get_client_smmu_cb_type(in->sys.client);
-
 	IPA_ACTIVE_CLIENTS_INC_EP(in->sys.client);
 
 	memset(&ipa3_ctx->ep[ipa_ep_idx], 0, sizeof(struct ipa3_ep_context));
@@ -1365,11 +1254,10 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 	memset(&gsi_channel_props, 0, sizeof(gsi_channel_props));
 	memset(&gsi_scratch, 0, sizeof(gsi_scratch));
 
-	IPADBG("client=%d ep=%d smmu_cb_type = %d\n", in->sys.client, ipa_ep_idx, smmu_cb_type);
+	IPADBG("client=%d ep=%d\n", in->sys.client, ipa_ep_idx);
 
 	if (IPA_CLIENT_IS_CONS(in->sys.client)) {
 		if (in->smmu_enabled) {
-			IPADBG("smmu enabled\n");
 			IPADBG("comp_ring_size=%d\n",
 				in->u.dl_smmu.comp_ring_size);
 			IPADBG("ce_ring_size=%d\n", in->u.dl_smmu.ce_ring_size);
@@ -1378,7 +1266,6 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 			IPADBG("num_tx_buffers=%d\n",
 				in->u.dl_smmu.num_tx_buffers);
 		} else {
-			IPADBG("smmu disabled\n");
 			IPADBG("comp_ring_base_pa=0x%pa\n",
 					&in->u.dl.comp_ring_base_pa);
 			IPADBG("comp_ring_size=%d\n", in->u.dl.comp_ring_size);
@@ -1391,7 +1278,6 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 		}
 	} else {
 		if (in->smmu_enabled) {
-			IPADBG("smmu enabled\n");
 			IPADBG("rx_ring_size=%d\n",
 				in->u.ul_smmu.rdy_ring_size);
 			IPADBG("rx_ring_rp_pa=0x%pa\n",
@@ -1409,7 +1295,6 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 			ipa3_ctx->wdi2_ctx.rdy_comp_ring_size =
 				in->u.ul_smmu.rdy_comp_ring_size;
 		} else {
-			IPADBG("smmu disabled\n");
 			IPADBG("rx_ring_base_pa=0x%pa\n",
 				&in->u.ul.rdy_ring_base_pa);
 			IPADBG("rx_ring_size=%d\n",
@@ -1449,8 +1334,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					&in->u.dl_smmu.comp_ring,
 					len,
 					false,
-					&va,
-					smmu_cb_type)) {
+					&va)) {
 			IPAERR("fail to create gsi mapping TX ring.\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1473,8 +1357,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					&in->u.dl_smmu.ce_ring,
 					len,
 					false,
-					&va,
-					smmu_cb_type)) {
+					&va)) {
 			IPAERR("fail to create gsi mapping CE ring.\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1490,8 +1373,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					NULL,
 					4,
 					true,
-					&va,
-					smmu_cb_type)) {
+					&va)) {
 			IPAERR("fail to create gsi mapping CE DB.\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1510,8 +1392,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					&in->u.ul_smmu.rdy_ring,
 					len,
 					false,
-					&va,
-					smmu_cb_type)) {
+					&va)) {
 			IPAERR("fail to create gsi RX ring.\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1533,8 +1414,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					&in->u.ul_smmu.rdy_comp_ring,
 					len,
 					false,
-					&va,
-					smmu_cb_type)) {
+					&va)) {
 			IPAERR("fail to create gsi RX comp_ring.\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1548,8 +1428,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 				NULL,
 				4,
 				false,
-				&wifi_rx_ri_addr,
-				smmu_cb_type)) {
+				&wifi_rx_ri_addr)) {
 			IPAERR("fail to create gsi RX rng RP\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1566,8 +1445,7 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					NULL,
 					4,
 					false,
-					&va,
-					smmu_cb_type)) {
+					&va)) {
 			IPAERR("fail to create gsi RX comp_rng WP\n");
 			result = -ENOMEM;
 			goto gsi_timeout;
@@ -1605,19 +1483,9 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 	if (result)
 		goto fail_alloc_evt_ring;
 
-	if (in->smmu_enabled) {
-		/* gsi_evt_ring_props.rp_update_addr has virtual addresses */
-		addr_low = (u32)gsi_evt_ring_props.rp_update_addr;
-		addr_high = (u32)((u64)gsi_evt_ring_props.rp_update_addr >> 32);
-	} else {
-		if (IPA_CLIENT_IS_CONS(in->sys.client)) {
-			addr_low = (u32)in->u.dl.ce_door_bell_pa;
-			addr_high = (u32)((u64)in->u.dl.ce_door_bell_pa >> 32);
-		} else {
-                        addr_low = (u32)in->u.ul.rdy_comp_ring_wp_pa;
-                        addr_high = (u32)((u64)in->u.ul.rdy_comp_ring_wp_pa >> 32);
-		}
-	}
+	is_evt_rn_db_pcie_addr = IPA_CLIENT_IS_CONS(in->sys.client) ?
+		in->u.dl.is_evt_rn_db_pcie_addr :
+		in->u.ul.is_evt_rn_db_pcie_addr;
 
 	if (IPA_CLIENT_IS_CONS(in->sys.client)) {
 		is_evt_rn_db_pcie_addr = in->smmu_enabled ?
@@ -1634,6 +1502,43 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 			in->u.ul_smmu.rdy_comp_ring_wp_pa :
 			in->u.ul.rdy_comp_ring_wp_pa;
 	}
+	if (!in->smmu_enabled) {
+		IPADBG("smmu disabled\n");
+		if (is_evt_rn_db_pcie_addr == true)
+			IPADBG("is_evt_rn_db_pcie_addr is PCIE addr\n");
+		else
+			IPADBG("is_evt_rn_db_pcie_addr is DDR addr\n");
+
+		addr_low = (u32)gsi_evt_ring_props.rp_update_addr;
+		addr_high = (u32)((u64)gsi_evt_ring_props.rp_update_addr >> 32);
+	} else {
+		IPADBG("smmu enabled\n");
+		if (is_evt_rn_db_pcie_addr == true)
+			IPADBG("is_evt_rn_db_pcie_addr is PCIE addr\n");
+		else
+			IPADBG("is_evt_rn_db_pcie_addr is DDR addr\n");
+
+		if (IPA_CLIENT_IS_CONS(in->sys.client)) {
+			if (ipa_create_gsi_smmu_mapping(IPA_WDI_CE_DB_RES,
+				true, gsi_evt_ring_props.rp_update_addr,
+				NULL, 4, true, &va)) {
+					IPAERR("failed to get smmu mapping\n");
+					result = -EFAULT;
+					goto fail_alloc_evt_ring;
+			}
+		} else {
+			if (ipa_create_gsi_smmu_mapping(
+				IPA_WDI_RX_COMP_RING_WP_RES,
+				true, gsi_evt_ring_props.rp_update_addr,
+				NULL, 4, true, &va)) {
+				IPAERR("failed to get smmu mapping\n");
+				result = -EFAULT;
+				goto fail_alloc_evt_ring;
+			}
+		}
+		addr_low = (u32)va;
+		addr_high = (u32)((u64)va >> 32);
+	}
 
 	/*
 	* Arch specific:
@@ -1642,14 +1547,14 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 	* assert bit 40 to indicate it is pcie addr
 	* WDI-3.0, MSM --> pcie via smmu
 	* WDI-3.0, MDM --> pcie not via smmu + dual port
-	* assert bit 40 in this case
-	* At this point, if smmu is enabled,
-	* addr_low and addr_high has va and
-	* gsi_evt_ring_props.rp_update_addr has pa
-	* if smmu is disabled, both has pa.
+	* assert bit 40 in case
 	*/
 	if (!ipa3_is_msm_device() &&
 		in->smmu_enabled) {
+		/*
+		* Ir-respective of smmu enabled don't use IOVA addr
+		* since pcie not via smmu in MDM's
+		*/
 		if (is_evt_rn_db_pcie_addr == true) {
 			addr_low = (u32)gsi_evt_ring_props.rp_update_addr;
 			addr_high =
@@ -1735,9 +1640,9 @@ int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
 					gsi_scratch.wdi2_new.wifi_rx_ri_addr_low
 						= in->u.ul_smmu.rdy_ring_rp_pa
 							& 0xFFFFFFFF;
-					gsi_scratch.wdi2_new.wifi_rx_ri_addr_high
-						= (in->u.ul_smmu.rdy_ring_rp_pa &
-							0xFFFFF00000000) >> 32;
+				gsi_scratch.wdi2_new.wifi_rx_ri_addr_high =
+					(in->u.ul_smmu.rdy_ring_rp_pa &
+						0xFFFFF00000000) >> 32;
 				}
 			}
 
@@ -2659,11 +2564,9 @@ int ipa_enable_wdi_pipe(u32 clnt_hdl)
 
 	if (IPA_CLIENT_IS_CONS(ep->client)) {
 		memset(&holb_cfg, 0, sizeof(holb_cfg));
-		holb_cfg.en = IPA_HOLB_TMR_EN;
-		holb_cfg.tmr_val = ipa3_ctx->ipa_wdi3_5g_holb_timeout;
+		holb_cfg.en = IPA_HOLB_TMR_DIS;
+		holb_cfg.tmr_val = 0;
 		result = ipa3_cfg_ep_holb(clnt_hdl, &holb_cfg);
-		IPADBG("Configured HOLB for clnt=%d, timer=%d, return = %d\n",
-			clnt_hdl, holb_cfg.tmr_val, result);
 	}
 
 	ep->uc_offload_state |= IPA_WDI_ENABLED;
@@ -2689,6 +2592,7 @@ int ipa_disable_wdi_pipe(u32 clnt_hdl)
 	struct ipa3_ep_context *ep;
 	union IpaHwWdiCommonChCmdData_t disable;
 	struct ipa_ep_cfg_ctrl ep_cfg_ctrl;
+	u32 cons_hdl;
 
 	if (ipa3_ctx->use_pm_wrapper)
 		return ipa_pm_wrapper_disable_pipe(clnt_hdl);
@@ -2722,6 +2626,39 @@ int ipa_disable_wdi_pipe(u32 clnt_hdl)
 			clnt_hdl);
 		result = -EPERM;
 		goto uc_timeout;
+	}
+
+	/**
+	 * To avoid data stall during continuous SAP on/off before
+	 * setting delay to IPA Consumer pipe (Client Producer),
+	 * remove delay and enable holb on IPA Producer pipe
+	 */
+	if (IPA_CLIENT_IS_PROD(ep->client)) {
+		IPADBG("Stopping PROD channel - hdl=%d clnt=%d\n",
+			clnt_hdl, ep->client);
+		/* remove delay on wlan-prod pipe*/
+		memset(&ep_cfg_ctrl, 0, sizeof(struct ipa_ep_cfg_ctrl));
+		ipa_cfg_ep_ctrl(clnt_hdl, &ep_cfg_ctrl);
+
+		cons_hdl = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_CONS);
+		if (cons_hdl == IPA_EP_NOT_ALLOCATED) {
+			IPAERR("Client %u is not mapped\n",
+				IPA_CLIENT_WLAN1_CONS);
+			goto uc_timeout;
+		}
+		if (ipa3_ctx->ep[cons_hdl].valid == 1) {
+			result = ipa3_disable_data_path(cons_hdl);
+			if (result) {
+				IPAERR("disable data path failed\n");
+				IPAERR("res=%d clnt=%d\n",
+					result, cons_hdl);
+				result = -EPERM;
+				goto uc_timeout;
+			}
+		}
+		usleep_range(IPA_UC_POLL_SLEEP_USEC * IPA_UC_POLL_SLEEP_USEC,
+			IPA_UC_POLL_SLEEP_USEC * IPA_UC_POLL_SLEEP_USEC);
+
 	}
 
 	disable.params.ipa_pipe_number = clnt_hdl;
@@ -3214,7 +3151,7 @@ int ipa3_write_qmapid_wdi_pipe(u32 clnt_hdl, u8 qmap_id)
 		IPAERR_RL("bad parm, %d\n", clnt_hdl);
 		return -EINVAL;
 	}
-	if (IPA_WDI2_OVER_GSI())
+	if (ipa3_ctx->ipa_wdi2_over_gsi)
 		return ipa3_write_qmapid_gsi_wdi_pipe(clnt_hdl, qmap_id);
 
 	result = ipa3_uc_state_check();
@@ -3263,33 +3200,17 @@ int ipa3_uc_reg_rdyCB(
 	struct ipa_wdi_uc_ready_params *inout)
 {
 	int result = 0;
-	struct ipa_wdi_ready_cb_wrapper *callback;
+
 	if (inout == NULL) {
 		IPAERR("bad parm. inout=%pK ", inout);
 		return -EINVAL;
 	}
 
-	if (ipa3_ctx->ipa_tiering_value & IPA_TIERING_DISABLE_WIFI) {
-			IPAERR("WLAN offload is disabled by IPA Tiering\n");
-			inout->is_uC_ready = false;
-			return 0;
-	}
-
 	result = ipa3_uc_state_check();
 	if (result) {
-		callback = kmalloc(sizeof(struct ipa_wdi_ready_cb_wrapper),
-						GFP_KERNEL);
-		if (!callback) {
-			IPAERR("failed to allocate mem for ipa_wdi_ready_cb_wrapper\n");
-			return -ENOMEM;
-		}
-		mutex_lock(&ipa3_ctx->uc_wdi_ctx.lock);
-		callback->info.notify = inout->notify;
-		callback->info.user_data = inout->priv;
-		callback->info.inst_id = inout->inst_id;
 		inout->is_uC_ready = false;
-		list_add_tail(&callback->link, &ipa3_ctx->uc_wdi_ctx.ready_cb_list);
-		mutex_unlock(&ipa3_ctx->uc_wdi_ctx.lock);
+		ipa3_ctx->uc_wdi_ctx.uc_ready_cb = inout->notify;
+		ipa3_ctx->uc_wdi_ctx.priv = inout->priv;
 	} else {
 		inout->is_uC_ready = true;
 	}
@@ -3298,30 +3219,6 @@ int ipa3_uc_reg_rdyCB(
 }
 EXPORT_SYMBOL(ipa3_uc_reg_rdyCB);
 
-
-int ipa3_uc_dereg_per_inst_rdyCB(int instance_id) {
-
-	struct ipa_wdi_ready_cb_wrapper *entry;
-	struct ipa_wdi_ready_cb_wrapper *next;
-	mutex_lock(&ipa3_ctx->uc_wdi_ctx.lock);
-	list_for_each_entry_safe (entry, next,
-			&ipa3_ctx->uc_wdi_ctx.ready_cb_list, link)
-	{
-		if(entry->info.inst_id == instance_id)
-		{
-			list_del(&entry->link);
-			IPADBG("deregistering instnace id:%d callback\n", instance_id);
-			kfree(entry);
-			mutex_unlock(&ipa3_ctx->uc_wdi_ctx.lock);
-			return 0;
-		}
-	}
-	mutex_unlock(&ipa3_ctx->uc_wdi_ctx.lock);
-
-	return -1;
-}
-
-EXPORT_SYMBOL(ipa3_uc_dereg_per_inst_rdyCB);
 /**
  * ipa3_uc_dereg_rdyCB() - To de-register uC ready CB
  *
@@ -3330,15 +3227,8 @@ EXPORT_SYMBOL(ipa3_uc_dereg_per_inst_rdyCB);
  */
 int ipa3_uc_dereg_rdyCB(void)
 {
-	struct ipa_wdi_ready_cb_wrapper *entry;
-	struct ipa_wdi_ready_cb_wrapper *next;
-	mutex_lock(&ipa3_ctx->uc_wdi_ctx.lock);
-	list_for_each_entry_safe (entry, next,
-					&ipa3_ctx->uc_wdi_ctx.ready_cb_list, link) {
-			list_del(&entry->link);
-			kfree(entry);
-	}
-	mutex_unlock(&ipa3_ctx->uc_wdi_ctx.lock);
+	ipa3_ctx->uc_wdi_ctx.uc_ready_cb = NULL;
+	ipa3_ctx->uc_wdi_ctx.priv = NULL;
 
 	return 0;
 }
@@ -3383,21 +3273,19 @@ EXPORT_SYMBOL(ipa_uc_wdi_get_dbpa);
 
 static void ipa3_uc_wdi_loaded_handler(void)
 {
-	struct ipa_wdi_ready_cb_wrapper *entry;
-	struct ipa_wdi_ready_cb_wrapper *next;
 	if (!ipa3_ctx) {
 		IPAERR("IPA ctx is null\n");
 		return;
 	}
 
-	mutex_lock(&ipa3_ctx->uc_wdi_ctx.lock);
-	list_for_each_entry_safe (entry, next,
-			&ipa3_ctx->uc_wdi_ctx.ready_cb_list, link) {
-		entry->info.notify(entry->info.user_data);
-		list_del(&entry->link);
-		kfree(entry);
+	if (ipa3_ctx->uc_wdi_ctx.uc_ready_cb) {
+		ipa3_ctx->uc_wdi_ctx.uc_ready_cb(
+			ipa3_ctx->uc_wdi_ctx.priv);
+
+		ipa3_ctx->uc_wdi_ctx.uc_ready_cb =
+			NULL;
+		ipa3_ctx->uc_wdi_ctx.priv = NULL;
 	}
-	mutex_unlock(&ipa3_ctx->uc_wdi_ctx.lock);
 }
 
 int ipa3_create_wdi_mapping(u32 num_buffers, struct ipa_wdi_buffer_info *info)

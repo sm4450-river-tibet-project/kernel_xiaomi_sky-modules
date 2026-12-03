@@ -25,10 +25,6 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 #ifndef _TEST_MANAGER_H_
@@ -97,8 +93,11 @@ private:
 	static TestManager *m_instance;
 
 	size_t m_numTestsRun;
+	size_t m_numTestsFailed;
 	enum ipa_hw_type m_IPAHwType;
 	const char* m_nat_mem_type_ptr;
+
+	vector < string > m_failedTestsNames;
 };
 
 #endif

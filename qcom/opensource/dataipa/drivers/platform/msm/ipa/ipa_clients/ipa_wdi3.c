@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ *
+ * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_wdi3.h"
 #include <linux/msm_ipa.h>
 #include <linux/string.h>
-#include <net/ip.h>
-#include <net/ipv6.h>
 #include "ipa_common_i.h"
 #include "ipa_pm.h"
 #include "ipa_i.h"
 
 #define OFFLOAD_DRV_NAME "ipa_wdi"
-#define VDEV_ID_MASK 0xFF
-#define VDEV_BIT_SHIFT 24
 #define IPA_WDI_DBG(fmt, args...) \
 	do { \
 		pr_debug(OFFLOAD_DRV_NAME " %s:%d " fmt, \
@@ -24,21 +21,14 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_WDI_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(OFFLOAD_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				OFFLOAD_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
 #define IPA_WDI_ERR(fmt, args...) \
@@ -49,36 +39,57 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_CLIENT_IS_WLAN0_INSTANCE(inst_id) \
 	(inst_id == 0 || inst_id == -1)
 #define IPA_CLIENT_IS_WLAN1_INSTANCE(inst_id) \
 	(inst_id == 1)
-#define IPA_CLIENT_IS_WLAN2_INSTANCE(inst_id) \
-	(inst_id == 2)
-
 #define DEFAULT_INSTANCE_ID (-1)
 #define INVALID_INSTANCE_ID (-2)
+
+#define IPA_WDI_MAX_TX_FILTER 3
 
 struct ipa_wdi_intf_info {
 	char netdev_name[IPA_RESOURCE_NAME_MAX];
 	u8 hdr_len;
-	u32 partial_hdr_hdl[IPA_IP_MAX_WLAN];
+	u32 partial_hdr_hdl[IPA_IP_MAX];
 	struct list_head link;
+};
+
+struct filter_info {
+	u32 index;
+	u32 hdl;
+};
+
+struct ipa_wdi_opt_dpath_info {
+	ipa_wdi_opt_dpath_flt_rsrv_cb flt_rsrv_cb;
+	ipa_wdi_opt_dpath_flt_rsrv_rel_cb flt_rsrv_rel_cb;
+	ipa_wdi_opt_dpath_flt_add_cb flt_add_cb;
+	ipa_wdi_opt_dpath_flt_rem_cb flt_rem_cb;
+	ipa_wdi_opt_dpath_ctrl_flt_add_cb ctrl_flt_add_cb;
+	ipa_wdi_opt_dpath_ctrl_flt_rem_cb ctrl_flt_rem_cb;
+	ipa_wdi_opt_dpath_clk_status_cb clk_cb;
+	u32 q6_rtng_table_index;
+	u32 hdr_len;
+	atomic_t rsrv_req;
+	atomic_t is_opt_dp_cb_registered;
+	atomic_t is_ctrl_cb_registered;
+	void *priv;
+	int ipa_ep_idx_tx, ipa_ep_idx_rx;
+	u32 ipa_pm_hdl;
+	u32 ipa_pm_hdl_ctrl;
+	atomic_t num_ctrl_pkts;
+	atomic_t ipa_wdi_enable_state;
+	struct filter_info ctrl_flt[IPA_WDI_MAX_TX_FILTER];
 };
 
 struct ipa_wdi_context {
 	struct list_head head_intf_list;
 	struct completion wdi_completion;
 	struct mutex lock;
+	struct mutex clk_lock;
 	enum ipa_wdi_version wdi_version;
-	enum ipa_client_type tx_client;
-	enum ipa_client_type rx_client;
-	enum ipa_client_type tx1_client;
-	enum ipa_client_type rx1_client;
 	u8 is_smmu_enabled;
 	u32 tx_pipe_hdl;
 	u32 rx_pipe_hdl;
@@ -86,28 +97,24 @@ struct ipa_wdi_context {
 	bool is_tx1_used;
 	u32 sys_pipe_hdl[IPA_WDI_MAX_SUPPORTED_SYS_PIPE];
 	u32 ipa_pm_hdl;
+	u32 ipa_pm_hdl_ctrl;
 	int inst_id;
 #ifdef IPA_WAN_MSG_IPv6_ADDR_GW_LEN
 	ipa_wdi_meter_notifier_cb wdi_notify;
 #endif
-	bool ast_update;
-	bool is_rx1_used;
-	u8 rdi;
-	u8 rx1_rdi;
-	/* PM wake callback — called by ipa_wdi_pm_cb when PM activates after
-	 * ipa_pm_activate() returned -EAGAIN.  Used to wake WLAN netdev queues.
-	 */
-	ipa_notify_cb pm_notify;
-	void *pm_priv;
 };
+/**
+ * opt_dpath_info contains fn callbacks which are set by WLAN context and
+ * accessed by QMI context. To avoid race condition between these 2,
+ * callback info has to be mainitained as a separate global variable,
+ * outside of wdi context
+ *
+ */
+
+struct ipa_wdi_opt_dpath_info opt_dpath_info[IPA_WDI_INST_MAX];
+
 
 static struct ipa_wdi_context *ipa_wdi_ctx_list[IPA_WDI_INST_MAX];
-
-static inline bool is_single_instance_wdi_version(enum ipa_wdi_version version)
-{
-	return (version >= IPA_WDI_1 && version < IPA_WDI_3) ||
-	       (version == IPA_WDI_6);
-}
 
 /**
  * function to Assign Handle for instance
@@ -149,13 +156,8 @@ int ipa_get_wdi_version(void)
 {
 	if (ipa_wdi_ctx_list[0])
 		return ipa_wdi_ctx_list[0]->wdi_version;
-	else if (ipa_wdi_ctx_list[1])
-		return ipa_wdi_ctx_list[1]->wdi_version;
-	else if (ipa_wdi_ctx_list[2])
-		return ipa_wdi_ctx_list[2]->wdi_version;
-	else
-		/* default version is IPA_WDI_1 */
-		return IPA_WDI_1;
+	/* default version is IPA_WDI_3 */
+	return IPA_WDI_3;
 }
 EXPORT_SYMBOL(ipa_get_wdi_version);
 
@@ -167,25 +169,32 @@ bool ipa_wdi_is_tx1_used(void)
 }
 EXPORT_SYMBOL(ipa_wdi_is_tx1_used);
 
+bool ipa_wdi_opt_dpath_ctrl_enabled(ipa_wdi_hdl_t hdl)
+{
+	return atomic_read(&opt_dpath_info[hdl].is_ctrl_cb_registered);
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_ctrl_enabled);
+
 static void ipa_wdi_pm_cb(void *p, enum ipa_pm_cb_event event)
 {
-	ipa_wdi_hdl_t hdl = (ipa_wdi_hdl_t)(uintptr_t)p;
+        IPA_WDI_DBG("received pm event %d\n", event);
+}
 
-	if (event != IPA_PM_CLIENT_ACTIVATED)
-		return;
-
-	if (hdl >= IPA_WDI_INST_MAX || !ipa_wdi_ctx_list[hdl])
-		return;
-
-	/* Signal the WLAN driver to wake its netdev queues.
-	 * We reuse the existing IPA_WRITE_DONE notify path with skb=NULL
-	 * as the PM-wake sentinel (skb=NULL means "wake queues, no packet
-	 * to free").  ath12k_wifi8_dp_ipa_w2i() handles this case.
-	 */
-	if (ipa_wdi_ctx_list[hdl]->pm_notify) {
-		ipa_wdi_ctx_list[hdl]->pm_notify(
-			ipa_wdi_ctx_list[hdl]->pm_priv,
-			IPA_WRITE_DONE, 0);
+static void ipa_wdi_ctrl_pm_cb(void *p, enum ipa_pm_cb_event event)
+{
+	IPA_WDI_DBG("received ctrl pm event %d\n", event);
+	switch (event) {
+	case IPA_PM_CLIENT_ACTIVATED:
+		if (!atomic_read(&opt_dpath_info[0].is_ctrl_cb_registered) ||
+			(opt_dpath_info[0].clk_cb == NULL)) {
+			IPAERR("clock cb not registered");
+		} else {
+			opt_dpath_info[0].clk_cb(
+				opt_dpath_info[0].priv, true);
+		}
+		break;
+	default:
+		break;
 	}
 }
 
@@ -202,25 +211,17 @@ static int ipa_wdi_commit_partial_hdr(
 	}
 
 	hdr->commit = 0;
+	hdr->num_hdrs = 2;
 
 	snprintf(hdr->hdr[0].name, sizeof(hdr->hdr[0].name),
 			 "%s_ipv4", netdev_name);
 	snprintf(hdr->hdr[1].name, sizeof(hdr->hdr[1].name),
 			 "%s_ipv6", netdev_name);
-	if (hdr->num_hdrs == 4) {
-		snprintf(hdr->hdr[2].name, sizeof(hdr->hdr[2].name),
-			 "%s_ipv4_vlan", netdev_name);
-		snprintf(hdr->hdr[3].name, sizeof(hdr->hdr[3].name),
-			 "%s_ipv6_vlan", netdev_name);
-	}
-	for (i = 0; i < hdr->num_hdrs; i++) {
+	for (i = IPA_IP_v4; i < IPA_IP_MAX; i++) {
 		hdr->hdr[i].hdr_len = hdr_info[i].hdr_len;
 		memcpy(hdr->hdr[i].hdr, hdr_info[i].hdr, hdr->hdr[i].hdr_len);
 		hdr->hdr[i].type = hdr_info[i].hdr_type;
-		/* For IPv4, keep the header in SRAM.
-		 * It will be used in header proc context for L2L.
-		 * TBD: for a better design in Kobuk. */
-		hdr->hdr[i].is_partial = (i == 0) ? 0 : 1;
+		hdr->hdr[i].is_partial = 1;
 		hdr->hdr[i].is_eth2_ofst_valid = 1;
 		hdr->hdr[i].eth2_ofst = hdr_info[i].dst_mac_addr_offset;
 	}
@@ -276,7 +277,7 @@ int ipa_wdi_init_per_inst(struct ipa_wdi_init_in_params *in,
 		return -EINVAL;
 	}
 
-	if (in->wdi_version >= IPA_WDI_VER_MAX || in->wdi_version < IPA_WDI_1) {
+	if (in->wdi_version > IPA_WDI_3_V2 || in->wdi_version < IPA_WDI_1) {
 		IPA_WDI_ERR("wrong wdi version: %d\n", in->wdi_version);
 		return -EFAULT;
 	}
@@ -294,24 +295,19 @@ int ipa_wdi_init_per_inst(struct ipa_wdi_init_in_params *in,
 		return -ENOMEM;
 	}
 	mutex_init(&ipa_wdi_ctx_list[hdl]->lock);
+	mutex_init(&ipa_wdi_ctx_list[hdl]->clk_lock);
 	init_completion(&ipa_wdi_ctx_list[hdl]->wdi_completion);
 	INIT_LIST_HEAD(&ipa_wdi_ctx_list[hdl]->head_intf_list);
 
 	ipa_wdi_ctx_list[hdl]->inst_id = in->inst_id;
 	ipa_wdi_ctx_list[hdl]->wdi_version = in->wdi_version;
-	ipa_wdi_ctx_list[hdl]->ast_update = in->ast_update;
-	ipa_wdi_ctx_list[hdl]->tx_client = IPA_EP_NOT_ALLOCATED;
-	ipa_wdi_ctx_list[hdl]->rx_client = IPA_EP_NOT_ALLOCATED;
-	ipa_wdi_ctx_list[hdl]->tx1_client = IPA_EP_NOT_ALLOCATED;
-	ipa_wdi_ctx_list[hdl]->rx1_client = IPA_EP_NOT_ALLOCATED;
-	ipa_wdi_ctx_list[hdl]->is_tx1_used = false;
-	ipa_wdi_ctx_list[hdl]->is_rx1_used = false;
+	opt_dpath_info[hdl].priv = in->priv;
 	uc_ready_params.notify = in->notify;
 	uc_ready_params.priv = in->priv;
-	uc_ready_params.inst_id = in->inst_id;
 
 	if (ipa3_uc_reg_rdyCB(&uc_ready_params) != 0) {
 		mutex_destroy(&ipa_wdi_ctx_list[hdl]->lock);
+		mutex_destroy(&ipa_wdi_ctx_list[hdl]->clk_lock);
 		kfree(ipa_wdi_ctx_list[hdl]);
 		ipa_wdi_ctx_list[hdl] = NULL;
 		return -EFAULT;
@@ -321,13 +317,8 @@ int ipa_wdi_init_per_inst(struct ipa_wdi_init_in_params *in,
 
 	if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
 		smmu_in.smmu_client = IPA_SMMU_WLAN_CLIENT;
-	else if(IPA_CLIENT_IS_WLAN1_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
-		smmu_in.smmu_client = IPA_SMMU_WLAN1_CLIENT;
-	else if(IPA_CLIENT_IS_WLAN2_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
-		smmu_in.smmu_client = IPA_SMMU_WLAN2_CLIENT;
 	else
-		return -EFAULT;
-
+		smmu_in.smmu_client = IPA_SMMU_WLAN1_CLIENT;
 
 	if (ipa_get_smmu_params(&smmu_in, &smmu_out))
 		out->is_smmu_enabled = false;
@@ -341,16 +332,17 @@ int ipa_wdi_init_per_inst(struct ipa_wdi_init_in_params *in,
 	else
 		out->is_over_gsi = false;
 
-	out->hdl                  = hdl;
-	out->offload_supported    = ipa3_is_ulso_supported();
-	out->offload_max_pkts     = IPA_WDI_OFFLOAD_MAX_PKTS;
-	out->offload_headroom     = sizeof(struct qmap_hdr);
-	out->offload_features     = ipa3_is_ulso_supported() ?
-		(NETIF_F_RXCSUM | NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM |
-		 NETIF_F_SG | NETIF_F_GRO_HW |
-		 NETIF_F_ALL_TSO | NETIF_F_GSO_UDP_L4) : 0;
-	out->offload_gso_max_size = ipa3_is_ulso_supported() ?
-		IPA_WDI_OFFLOAD_GSO_MAX_SIZE : 0;
+	if (ipa3_ctx->ipa_wdi_opt_dpath) {
+		out->opt_wdi_dpath = true;
+		out->opt_wdi_ctrl_dpath = true;
+	} else {
+		out->opt_wdi_dpath = false;
+		out->opt_wdi_ctrl_dpath = false;
+	}
+
+	IPA_WDI_DBG("opt_wdi_dpath enabled: %d, hdl: %d\n", out->opt_wdi_dpath, hdl);
+
+	out->hdl = hdl;
 
 	return 0;
 }
@@ -371,18 +363,10 @@ int ipa_wdi_reg_intf_per_inst(
 	struct ipa_wdi_intf_info *entry;
 	struct ipa_tx_intf tx;
 	struct ipa_rx_intf rx;
-	struct ipa_rc_wlan_intf_info *wlan_intf;
-	struct ipa_ioc_tx_intf_prop tx_prop[4];
-	struct ipa_ioc_rx_intf_prop rx_prop[4];
-	char iface_name[IPA_RESOURCE_NAME_MAX] = {'\0'};
-	struct net_device *wlan_dev;
-	int wlan_ifindex = 0;
+	struct ipa_ioc_tx_intf_prop tx_prop[2];
+	struct ipa_ioc_rx_intf_prop rx_prop[2];
 	u32 len;
-	int i = 0;
 	int ret = 0;
-	int num_hdr = 0;
-	struct ipa_ext_intf ext;
-	bool found = false;
 
 	if (in == NULL) {
 		IPA_WDI_ERR("invalid params in=%pK\n", in);
@@ -399,42 +383,27 @@ int ipa_wdi_reg_intf_per_inst(
 		return -EPERM;
 	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[in->hdl]->wdi_version) &&
+	if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[in->hdl]->wdi_version < IPA_WDI_3 &&
 		in->hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 					ipa_wdi_ctx_list[in->hdl]->wdi_version);
 		return -EPERM;
 	}
 
-	if ((ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_4) &&
-					(in->mld_enabled)){
-		IPA_WDI_DBG("mlo supported iface, stitching\n");
-		snprintf((char *)iface_name, sizeof(iface_name),
-						"%s_%d_%d", in->netdev_name, (uint32_t)in->hdl,
-						((in->meta_data>> VDEV_BIT_SHIFT)& VDEV_ID_MASK));
-
-	}
-	else {
-		IPA_WDI_DBG("non-mlo iface\n");
-		strscpy(iface_name, in->netdev_name, sizeof(iface_name));
-	}
-	IPA_WDI_DBG("register interface for netdev %s %s\n",
-		in->netdev_name, iface_name);
-
-	IPA_WDI_DBG("is_rx1_used: %d\n", in->is_rx1_used);
-
-	num_hdr = in->is_rx1_used ? 4 : 2;
+	IPA_WDI_DBG("register interface for netdev %s\n",
+		in->netdev_name);
 
 	mutex_lock(&ipa_wdi_ctx_list[in->hdl]->lock);
 	list_for_each_entry(entry, &ipa_wdi_ctx_list[in->hdl]->head_intf_list, link)
-		if (strcmp(entry->netdev_name, iface_name) == 0) {
+		if (strcmp(entry->netdev_name, in->netdev_name) == 0) {
 			IPA_WDI_DBG("intf was added before.\n");
 			mutex_unlock(&ipa_wdi_ctx_list[in->hdl]->lock);
 			return 0;
 		}
 
 	if (ipa3_ctx->ipa_wdi3_over_gsi &&
-		!in->is_tx1_used) {
+		in->is_tx1_used && !ipa3_ctx->is_wdi3_tx1_needed) {
 		IPA_WDI_DBG(
 			"tx1 reg intr not sprtd, adng it to default pipe\n");
 	}
@@ -451,185 +420,105 @@ int ipa_wdi_reg_intf_per_inst(
 	strscpy(new_intf->netdev_name, in->netdev_name,
 		sizeof(new_intf->netdev_name));
 	new_intf->hdr_len = in->hdr_info[0].hdr_len;
-
+	if (ipa3_ctx->ipa_wdi_opt_dpath)
+		opt_dpath_info[in->hdl].hdr_len =
+			new_intf->hdr_len;
 	/* add partial header */
-	len = sizeof(struct ipa_ioc_add_hdr) + num_hdr * sizeof(struct ipa_hdr_add);
+	len = sizeof(struct ipa_ioc_add_hdr) + 2 * sizeof(struct ipa_hdr_add);
 	hdr = kzalloc(len, GFP_KERNEL);
 	if (hdr == NULL) {
 		IPA_WDI_ERR("fail to alloc %d bytes\n", len);
 		ret = -EFAULT;
 		goto fail_alloc_hdr;
 	}
-	hdr->num_hdrs = num_hdr;
 
-	if (ipa_wdi_commit_partial_hdr(hdr, iface_name, in->hdr_info)) {
+	if (ipa_wdi_commit_partial_hdr(hdr, in->netdev_name, in->hdr_info)) {
 		IPA_WDI_ERR("fail to commit partial headers\n");
 		ret = -EFAULT;
 		goto fail_commit_hdr;
 	}
 
-	for (i = 0; i < hdr->num_hdrs; i++) {
-		new_intf->partial_hdr_hdl[i] = hdr->hdr[i].hdr_hdl;
-		IPA_WDI_DBG("enum ipa_ip_type: %d hdr hdl: %d \n", i, hdr->hdr[i].hdr_hdl);
-	}
+	new_intf->partial_hdr_hdl[IPA_IP_v4] = hdr->hdr[IPA_IP_v4].hdr_hdl;
+	new_intf->partial_hdr_hdl[IPA_IP_v6] = hdr->hdr[IPA_IP_v6].hdr_hdl;
+	IPA_WDI_DBG("IPv4 hdr hdl: %d IPv6 hdr hdl: %d\n",
+		hdr->hdr[IPA_IP_v4].hdr_hdl, hdr->hdr[IPA_IP_v6].hdr_hdl);
 
 	/* populate tx prop */
-	tx.num_props = in->is_rx1_used ? 4 : 2;
+	tx.num_props = 2;
 	tx.prop = tx_prop;
 	IPA_WDI_DBG("Setting tx/rx props\n");
 	memset(tx_prop, 0, sizeof(tx_prop));
- 	tx_prop[0].ip = IPA_IP_v4;
- 	tx_prop[1].ip = IPA_IP_v6;
+	tx_prop[0].ip = IPA_IP_v4;
+	if (ipa3_get_ctx()->ipa_wdi3_over_gsi) {
+		if (in->is_tx1_used && ipa3_ctx->is_wdi3_tx1_needed)
+                        tx_prop[0].dst_pipe = IPA_CLIENT_WLAN2_CONS1;
+		else if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
+			tx_prop[0].dst_pipe = IPA_CLIENT_WLAN2_CONS;
+		else
+			tx_prop[0].dst_pipe = IPA_CLIENT_WLAN4_CONS;
+	}
+	else
+		tx_prop[0].dst_pipe = IPA_CLIENT_WLAN1_CONS;
+	tx_prop[0].alt_dst_pipe = in->alt_dst_pipe;
+	tx_prop[0].hdr_l2_type = in->hdr_info[0].hdr_type;
+	strscpy(tx_prop[0].hdr_name, hdr->hdr[IPA_IP_v4].name,
+		sizeof(tx_prop[0].hdr_name));
 
-	if (in->is_tx1_used) {
-		tx_prop[0].dst_pipe =  ipa_wdi_ctx_list[in->hdl]->tx1_client;
-		tx_prop[1].dst_pipe =  ipa_wdi_ctx_list[in->hdl]->tx1_client;
+	tx_prop[1].ip = IPA_IP_v6;
+	if (ipa3_get_ctx()->ipa_wdi3_over_gsi) {
+		if (in->is_tx1_used && ipa3_ctx->is_wdi3_tx1_needed)
+			tx_prop[1].dst_pipe = IPA_CLIENT_WLAN2_CONS1;
+		else if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
+			tx_prop[1].dst_pipe = IPA_CLIENT_WLAN2_CONS;
+		else
+			tx_prop[1].dst_pipe = IPA_CLIENT_WLAN4_CONS;
+	}
+	else
+		tx_prop[1].dst_pipe = IPA_CLIENT_WLAN1_CONS;
+	tx_prop[1].alt_dst_pipe = in->alt_dst_pipe;
+	tx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
+	strscpy(tx_prop[1].hdr_name, hdr->hdr[IPA_IP_v6].name,
+		sizeof(tx_prop[1].hdr_name));
+
+	/* populate rx prop */
+	rx.num_props = 2;
+	rx.prop = rx_prop;
+	memset(rx_prop, 0, sizeof(rx_prop));
+	rx_prop[0].ip = IPA_IP_v4;
+	if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_3) {
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
+			rx_prop[0].src_pipe = IPA_CLIENT_WLAN2_PROD;
+		else
+			rx_prop[0].src_pipe = IPA_CLIENT_WLAN3_PROD;
 	} else {
-		tx_prop[0].dst_pipe = ipa_wdi_ctx_list[in->hdl]->tx_client;
-		tx_prop[1].dst_pipe = ipa_wdi_ctx_list[in->hdl]->tx_client;
+		rx_prop[0].src_pipe = IPA_CLIENT_WLAN1_PROD;
 	}
- 	tx_prop[0].alt_dst_pipe = in->alt_dst_pipe;
- 	tx_prop[0].hdr_l2_type = in->hdr_info[0].hdr_type;
- 	strscpy(tx_prop[0].hdr_name, hdr->hdr[IPA_IP_v4].name,
- 		sizeof(tx_prop[0].hdr_name));
-
- 	tx_prop[1].alt_dst_pipe = in->alt_dst_pipe;
- 	tx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
- 	strscpy(tx_prop[1].hdr_name, hdr->hdr[IPA_IP_v6].name,
- 		sizeof(tx_prop[1].hdr_name));
-
- 	/* populate rx prop */
- 	rx.num_props = in->is_rx1_used ? 4 : 2;
- 	rx.prop = rx_prop;
- 	memset(rx_prop, 0, sizeof(rx_prop));
- 	rx_prop[0].ip = IPA_IP_v4;
-
-        rx_prop[0].src_pipe = ipa_wdi_ctx_list[in->hdl]->rx_client;
-        rx_prop[1].src_pipe = ipa_wdi_ctx_list[in->hdl]->rx_client;
-
- 	rx_prop[0].hdr_l2_type = in->hdr_info[0].hdr_type;
-	if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6)
-		rx_prop[0].rdi = ipa_wdi_ctx_list[in->hdl]->rdi;
- 	if (in->is_meta_data_valid) {
-		mutex_lock(&rc_ctx->rc_lock);
-		list_for_each_entry(wlan_intf, &ipa_rc_wlan_info.head, link) {
-			if(strcmp(wlan_intf->name, in->netdev_name) == 0) {
-				wlan_intf->metadata_mask = in->meta_data_mask;
-				wlan_intf->metadata = in->meta_data;
-				wlan_intf->hdl = in->hdl;
-				found = true;
-				break;
-			}
-		}
-		if(!found) {
-			wlan_intf = kzalloc(sizeof(*wlan_intf), GFP_KERNEL);
-			if (!wlan_intf) {
-				WARN(1, "Kzalloc failed\n");
-				mutex_unlock(&rc_ctx->rc_lock);
-				return -ENOMEM;
-			}
-
-			strscpy(wlan_intf->name, in->netdev_name,
-					sizeof(wlan_intf->name));
-			wlan_intf->metadata_mask = in->meta_data_mask;
-			wlan_intf->metadata = in->meta_data;
-			wlan_intf->hdl = in->hdl;
-			INIT_LIST_HEAD(&wlan_intf->link);
-			list_add(&wlan_intf->link, &ipa_rc_wlan_info.head);
-			ipa_rc_wlan_info.size++;
-		}
-		mutex_unlock(&rc_ctx->rc_lock);
-
- 		rx_prop[0].attrib.attrib_mask |= IPA_FLT_META_DATA;
- 		rx_prop[0].attrib.meta_data = in->meta_data;
- 		rx_prop[0].attrib.meta_data_mask = in->meta_data_mask;
- 	}
-
- 	rx_prop[1].ip = IPA_IP_v6;
- 	rx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
-	if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6)
-		rx_prop[1].rdi = ipa_wdi_ctx_list[in->hdl]->rdi;
- 	if (in->is_meta_data_valid) {
- 		rx_prop[1].attrib.attrib_mask |= IPA_FLT_META_DATA;
- 		rx_prop[1].attrib.meta_data = in->meta_data;
- 		rx_prop[1].attrib.meta_data_mask = in->meta_data_mask;
- 	}
-
-	if (in->is_rx1_used) {
-		rx_prop[2].ip = IPA_IP_v4;
-		if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_3)
-			rx_prop[2].src_pipe = ipa_wdi_ctx_list[in->hdl]->rx1_client;
-
-		rx_prop[2].hdr_l2_type = in->hdr_info[2].hdr_type;
-		if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6)
-			rx_prop[2].rdi = ipa_wdi_ctx_list[in->hdl]->rx1_rdi;
-		if (in->is_meta_data_valid) {
-			rx_prop[2].attrib.attrib_mask |= IPA_FLT_META_DATA;
-			rx_prop[2].attrib.meta_data = in->meta_data;
-			rx_prop[2].attrib.meta_data_mask = in->meta_data_mask;
-		}
-
-		rx_prop[3].ip = IPA_IP_v6;
-		if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_3)
-			rx_prop[3].src_pipe = ipa_wdi_ctx_list[in->hdl]->rx1_client;
-
-		rx_prop[3].hdr_l2_type = in->hdr_info[3].hdr_type;
-		if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6)
-			rx_prop[3].rdi = ipa_wdi_ctx_list[in->hdl]->rx1_rdi;
-		if (in->is_meta_data_valid) {
-			rx_prop[3].attrib.attrib_mask |= IPA_FLT_META_DATA;
-			rx_prop[3].attrib.meta_data = in->meta_data;
-			rx_prop[3].attrib.meta_data_mask = in->meta_data_mask;
-		}
-
-		/* set up tx2 and tx3 properties for vlan as well*/
-		tx_prop[2].ip = IPA_IP_v4;
-		tx_prop[2].dst_pipe = ipa_wdi_ctx_list[in->hdl]->tx_client;
-		tx_prop[2].alt_dst_pipe = in->alt_dst_pipe;
-		tx_prop[2].hdr_l2_type = in->hdr_info[2].hdr_type;
-		strscpy(tx_prop[2].hdr_name, hdr->hdr[IPA_IP_v4_VLAN].name,
-				sizeof(tx_prop[2].hdr_name));
-
-		tx_prop[3].ip = IPA_IP_v6;
-		tx_prop[3].dst_pipe = ipa_wdi_ctx_list[in->hdl]->tx_client;
-		tx_prop[3].alt_dst_pipe = in->alt_dst_pipe;
-		tx_prop[3].hdr_l2_type = in->hdr_info[3].hdr_type;
-		strscpy(tx_prop[3].hdr_name, hdr->hdr[IPA_IP_v6_VLAN].name,
-				sizeof(tx_prop[3].hdr_name));
+	rx_prop[0].hdr_l2_type = in->hdr_info[0].hdr_type;
+	if (in->is_meta_data_valid) {
+		rx_prop[0].attrib.attrib_mask |= IPA_FLT_META_DATA;
+		rx_prop[0].attrib.meta_data = in->meta_data;
+		rx_prop[0].attrib.meta_data_mask = in->meta_data_mask;
 	}
 
-	if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6) {
-		memset(&ext, 0, sizeof(ext));
-		ext.vpnum_valid = true;
-		ext.vpnum = in->vpnum;
-		IPA_WDI_DBG("vp num %d intf_idx %d\n", ext.vpnum, in->intf_idx);
-
-		if (ipa3_register_intf_ext(iface_name, &tx, &rx, &ext, in->intf_idx)) {
-			IPA_WDI_ERR("fail to add interface prop\n");
-			ret = -EFAULT;
-		}
+	rx_prop[1].ip = IPA_IP_v6;
+	if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_3) {
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
+			rx_prop[1].src_pipe = IPA_CLIENT_WLAN2_PROD;
+		else
+			rx_prop[1].src_pipe = IPA_CLIENT_WLAN3_PROD;
 	} else {
-		/*
-		 * Resolve the WLAN netdev so the interface is registered with its
-		 * real ifindex (ipa3_intf.intf_idx). This lets the always-on
-		 * private-subnet notifier engine map a bridge slave's ifindex back
-		 * to this interface.
-		 */
-		wlan_dev = dev_get_by_name(&init_net, in->netdev_name);
-		if (wlan_dev) {
-			wlan_ifindex = wlan_dev->ifindex;
-			dev_put(wlan_dev);
-		} else {
-			IPA_WDI_DBG("netdev %s not found yet; ifindex 0\n",
-				in->netdev_name);
-		}
-
-		if (ipa_register_intf(iface_name, &tx, &rx, wlan_ifindex)) {
-			IPA_WDI_ERR("fail to add interface prop\n");
-			ret = -EFAULT;
-		}
+		rx_prop[1].src_pipe = IPA_CLIENT_WLAN1_PROD;
 	}
-
+	rx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
+	if (in->is_meta_data_valid) {
+		rx_prop[1].attrib.attrib_mask |= IPA_FLT_META_DATA;
+		rx_prop[1].attrib.meta_data = in->meta_data;
+		rx_prop[1].attrib.meta_data_mask = in->meta_data_mask;
+	}
+	if (ipa_register_intf(in->netdev_name, &tx, &rx)) {
+		IPA_WDI_ERR("fail to add interface prop\n");
+		ret = -EFAULT;
+	}
 	IPA_WDI_DBG("Done Register Interface\n");
 	list_add(&new_intf->link, &ipa_wdi_ctx_list[in->hdl]->head_intf_list);
 	init_completion(&ipa_wdi_ctx_list[in->hdl]->wdi_completion);
@@ -661,13 +550,12 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 	struct ipa_wdi_conn_out_params *out)
 {
 	int i, j, ret = 0;
-	struct ipa_pm_register_params pm_params;
+	struct ipa_pm_register_params pm_params, pm_params1;
 	struct ipa_wdi_in_params in_tx;
 	struct ipa_wdi_in_params in_rx;
 	struct ipa_wdi_out_params out_tx;
 	struct ipa_wdi_out_params out_rx;
 	int ipa_ep_idx_tx1 = IPA_EP_NOT_ALLOCATED;
-	int ipa_ep_idx_rx1 = IPA_EP_NOT_ALLOCATED;
 
 	if (!(in && out)) {
 		IPA_WDI_ERR("empty parameters. in=%pK out=%pK\n", in, out);
@@ -684,7 +572,8 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 		return -EPERM;
 	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[in->hdl]->wdi_version) &&
+	if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[in->hdl]->wdi_version < IPA_WDI_3 &&
 		in->hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 					ipa_wdi_ctx_list[in->hdl]->wdi_version);
@@ -697,39 +586,17 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 		return -EINVAL;
 	}
 	ipa_wdi_ctx_list[in->hdl]->num_sys_pipe_needed = in->num_sys_pipe_needed;
-	ipa_wdi_ctx_list[in->hdl]->tx_client = in->u_tx.tx.client;
-	ipa_wdi_ctx_list[in->hdl]->rx_client = in->u_rx.rx.client;
-	if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6) {
-		if (in->is_smmu_enabled)
-			ipa_wdi_ctx_list[in->hdl]->rdi = in->u_rx.rx_smmu.rdi;
-		else
-			ipa_wdi_ctx_list[in->hdl]->rdi = in->u_rx.rx.rdi;
-	}
 	IPA_WDI_DBG("number of sys pipe %d\n", in->num_sys_pipe_needed);
-
-	if (in->is_tx1_used) {
+	ipa_ep_idx_tx1 = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS1);
+	if ((ipa_ep_idx_tx1 != IPA_EP_NOT_ALLOCATED) &&
+		(ipa_ep_idx_tx1 < IPA3_MAX_NUM_PIPES) &&
+		ipa3_ctx->is_wdi3_tx1_needed) {
 		ipa_wdi_ctx_list[in->hdl]->is_tx1_used = in->is_tx1_used;
-		ipa_wdi_ctx_list[in->hdl]->tx1_client = in->u_tx1.tx.client;
-		ipa_ep_idx_tx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[in->hdl]->tx1_client);
-	}
-
-	if (in->is_rx1_used) {
-		ipa_wdi_ctx_list[in->hdl]->is_rx1_used = in->is_rx1_used;
-		ipa_wdi_ctx_list[in->hdl]->rx1_client = in->u_rx1.rx.client;
-		if (ipa_wdi_ctx_list[in->hdl]->wdi_version == IPA_WDI_6) {
-			if (in->is_smmu_enabled)
-				ipa_wdi_ctx_list[in->hdl]->rx1_rdi = in->u_rx1.rx_smmu.rdi;
-			else
-				ipa_wdi_ctx_list[in->hdl]->rx1_rdi = in->u_rx1.rx.rdi;
-		}
-		ipa_ep_idx_rx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[in->hdl]->rx1_client);
-	}
-
-	IPA_WDI_DBG("number of sys pipe %d,Tx1 asked=%d,"
-		"Rx1 asked=%d,Tx1 supported = %d,Rx1 supported=%d smmu_en=%d\n",
+	} else
+		ipa_wdi_ctx_list[in->hdl]->is_tx1_used = false;
+	IPA_WDI_DBG("number of sys pipe %d,Tx1 asked=%d,Tx1 supported=%d\n",
 		in->num_sys_pipe_needed, in->is_tx1_used,
-		in->is_rx1_used, ipa_wdi_ctx_list[in->hdl]->is_tx1_used,
-		ipa_wdi_ctx_list[in->hdl]->is_rx1_used, in->is_smmu_enabled);
+		ipa3_ctx->is_wdi3_tx1_needed);
 
 	/* setup sys pipe when needed */
 	for (i = 0; i < in->num_sys_pipe_needed; i++) {
@@ -745,15 +612,10 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 	memset(&pm_params, 0, sizeof(pm_params));
 	if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
 		pm_params.name = "wdi";
-	else if (IPA_CLIENT_IS_WLAN1_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
-		pm_params.name = "wdi1";
-	else if (IPA_CLIENT_IS_WLAN2_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
-		pm_params.name = "wdi2";
 	else
-		IPA_WDI_ERR("Unsupported instance id value received %d\n", ipa_wdi_ctx_list[in->hdl]->inst_id);
-
+		pm_params.name = "wdi1";
 	pm_params.callback = ipa_wdi_pm_cb;
-	pm_params.user_data = (void *)(uintptr_t)in->hdl;  /* pass hdl for PM wake */
+	pm_params.user_data = NULL;
 	pm_params.group = IPA_PM_GROUP_DEFAULT;
 	if (ipa_pm_register(&pm_params, &ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl)) {
 		IPA_WDI_ERR("fail to register ipa pm\n");
@@ -761,9 +623,29 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 		goto fail_setup_sys_pipe;
 	}
 	IPA_WDI_DBG("PM handle Registered\n");
+	opt_dpath_info[in->hdl].ipa_pm_hdl = ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl;
+	if (atomic_read(&opt_dpath_info[in->hdl].is_ctrl_cb_registered)) {
+		memset(&pm_params1, 0, sizeof(pm_params1));
+
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id))
+			pm_params1.name = "wdi_ctrl";
+		else
+			pm_params1.name = "wdi1_ctrl";
+		pm_params1.callback = ipa_wdi_ctrl_pm_cb;
+		pm_params1.user_data = in->priv;
+		pm_params1.group = IPA_PM_GROUP_DEFAULT;
+		if (ipa_pm_register(&pm_params1, &ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl_ctrl)) {
+			IPA_WDI_ERR("fail to register ipa pm\n");
+			ret = -EFAULT;
+			goto fail_ctrl_pm_register;
+		}
+		IPA_WDI_DBG("CTRL PM handle Registered\n");
+		opt_dpath_info[in->hdl].ipa_pm_hdl_ctrl =
+			ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl_ctrl;
+	}
+
 	if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_3) {
-		if (ipa3_conn_wdi3_pipes(in, out, ipa_wdi_ctx_list[in->hdl]->wdi_notify,
-			ipa_wdi_ctx_list[in->hdl]->ast_update)) {
+		if (ipa3_conn_wdi3_pipes(in, out, ipa_wdi_ctx_list[in->hdl]->wdi_notify)) {
 			IPA_WDI_ERR("fail to setup wdi pipes\n");
 			ret = -EFAULT;
 			goto fail_connect_pipe;
@@ -777,16 +659,11 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 		in_rx.wdi_notify = ipa_wdi_ctx_list[in->hdl]->wdi_notify;
 #endif
 		if (in->is_smmu_enabled == false) {
-			/* firsr setup rx pipe */
+			/* first setup rx pipe */
 			in_rx.sys.ipa_ep_cfg = in->u_rx.rx.ipa_ep_cfg;
 			in_rx.sys.client = in->u_rx.rx.client;
 			in_rx.sys.notify = in->notify;
 			in_rx.sys.priv = in->priv;
-			/* Store for PM wake — in->notify is ipa_notify_cb here */
-			if (ipa_wdi_ctx_list[in->hdl]) {
-				ipa_wdi_ctx_list[in->hdl]->pm_notify = in->notify;
-				ipa_wdi_ctx_list[in->hdl]->pm_priv   = in->priv;
-			}
 			in_rx.smmu_enabled = in->is_smmu_enabled;
 			in_rx.u.ul.rdy_ring_base_pa =
 				in->u_rx.rx.transfer_ring_base_pa;
@@ -910,12 +787,36 @@ int ipa_wdi_conn_pipes_per_inst(struct ipa_wdi_conn_in_params *in,
 		}
 	IPA_WDI_DBG("conn pipes done\n");
 	}
+	if (ipa3_ctx->ipa_wdi_opt_dpath) {
+		if (ipa_wdi_ctx_list[in->hdl]->wdi_version >= IPA_WDI_3) {
+			if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[in->hdl]->inst_id)) {
+				opt_dpath_info[in->hdl].ipa_ep_idx_rx =
+					ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD);
+				opt_dpath_info[in->hdl].ipa_ep_idx_tx =
+					ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS);
+			} else {
+				opt_dpath_info[in->hdl].ipa_ep_idx_rx =
+					ipa_get_ep_mapping(IPA_CLIENT_WLAN3_PROD);
+				opt_dpath_info[in->hdl].ipa_ep_idx_tx =
+					ipa_get_ep_mapping(IPA_CLIENT_WLAN4_CONS);
+			}
+		} else {
+			opt_dpath_info[in->hdl].ipa_ep_idx_rx =
+				ipa_get_ep_mapping(IPA_CLIENT_WLAN1_PROD);
+			opt_dpath_info[in->hdl].ipa_ep_idx_tx =
+				ipa_get_ep_mapping(IPA_CLIENT_WLAN1_CONS);
+		}
+	}
 
 	return 0;
 
 fail:
 	ipa_disconnect_wdi_pipe(ipa_wdi_ctx_list[in->hdl]->rx_pipe_hdl);
 fail_connect_pipe:
+	ipa_pm_deregister(ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl);
+	if (atomic_read(&opt_dpath_info[in->hdl].is_ctrl_cb_registered))
+		ipa_pm_deregister(ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl_ctrl);
+fail_ctrl_pm_register:
 	ipa_pm_deregister(ipa_wdi_ctx_list[in->hdl]->ipa_pm_hdl);
 
 fail_setup_sys_pipe:
@@ -938,7 +839,6 @@ int ipa_wdi_enable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 	int ret;
 	int ipa_ep_idx_tx, ipa_ep_idx_rx;
 	int ipa_ep_idx_tx1 = IPA_EP_NOT_ALLOCATED;
-	int ipa_ep_idx_rx1 = IPA_EP_NOT_ALLOCATED;
 
 	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
 		IPA_WDI_ERR("Invalid handle %d\n", hdl);
@@ -949,21 +849,28 @@ int ipa_wdi_enable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 		return -EPERM;
 	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[hdl]->wdi_version) &&
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
 		hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 					ipa_wdi_ctx_list[hdl]->wdi_version);
 		return -EPERM;
 	}
 
-	ipa_ep_idx_rx = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->rx_client);
-	ipa_ep_idx_tx = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->tx_client);
-
 	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
-		if (ipa_wdi_ctx_list[hdl]->is_rx1_used)
-			ipa_ep_idx_rx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->rx1_client);
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id)) {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS);
+		} else {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN3_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN4_CONS);
+		}
 		if (ipa_wdi_ctx_list[hdl]->is_tx1_used)
-			ipa_ep_idx_tx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->tx1_client);
+			ipa_ep_idx_tx1 =
+				ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS1);
+	} else {
+		ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_PROD);
+		ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_CONS);
 	}
 
 	if (ipa_ep_idx_tx <= 0 || ipa_ep_idx_rx <= 0)
@@ -976,8 +883,9 @@ int ipa_wdi_enable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 	IPA_WDI_DBG("Enable WDI pipes\n");
 	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
 		if (ipa3_enable_wdi3_pipes(
-			ipa_ep_idx_tx, ipa_ep_idx_rx, ipa_ep_idx_tx1,ipa_ep_idx_rx1)) {
+			ipa_ep_idx_tx, ipa_ep_idx_rx, ipa_ep_idx_tx1)) {
 			IPA_WDI_ERR("fail to enable wdi pipes\n");
+			IPA_EVENT_LOG("fail to enable wdi pipes\n");
 			return -EFAULT;
 		}
 	} else {
@@ -1006,6 +914,15 @@ int ipa_wdi_enable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 		}
 	}
 
+	if (ipa3_ctx->ipa_wdi_opt_dpath){
+		ret = ipa_pm_deferred_deactivate(ipa_wdi_ctx_list[hdl]->ipa_pm_hdl);
+		if (ret) {
+			IPA_WDI_DBG("fail to deactivate ipa pm\n");
+			return -EFAULT;
+		}
+		atomic_set(&opt_dpath_info[hdl].ipa_wdi_enable_state, 1);
+	}
+
 	return 0;
 }
 EXPORT_SYMBOL(ipa_wdi_enable_pipes_per_inst);
@@ -1032,7 +949,13 @@ int ipa_wdi_set_perf_profile_per_inst(ipa_wdi_hdl_t hdl,
 		return -EFAULT;
 	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[hdl]->wdi_version) &&
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
 		hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 				ipa_wdi_ctx_list[hdl]->wdi_version);
@@ -1081,16 +1004,16 @@ int ipa_wdi_create_smmu_mapping_per_inst(ipa_wdi_hdl_t hdl,
 		return -EFAULT;
 	}
 
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
 	if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN);
-	else if(IPA_CLIENT_IS_WLAN1_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
+	else
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN1);
-	else if(IPA_CLIENT_IS_WLAN2_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN2);
-	else {
-		IPA_WDI_ERR("Unsupported instanace id %d\n", ipa_wdi_ctx_list[hdl]->inst_id);
-		return -EFAULT;
-	}
+
 	if (!cb->valid) {
 		IPA_WDI_ERR("No SMMU CB setup\n");
 		return -EINVAL;
@@ -1099,9 +1022,7 @@ int ipa_wdi_create_smmu_mapping_per_inst(ipa_wdi_hdl_t hdl,
 	if ((IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id) &&
 			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_WLAN]) ||
 		(IPA_CLIENT_IS_WLAN1_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id) &&
-			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_WLAN1]) ||
-		(IPA_CLIENT_IS_WLAN2_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id) &&
-			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_WLAN2])) {
+			ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_WLAN1])) {
 			IPA_WDI_ERR("IPA SMMU not enabled\n");
 			return -EINVAL;
 	}
@@ -1148,16 +1069,15 @@ int ipa_wdi_release_smmu_mapping_per_inst(ipa_wdi_hdl_t hdl,
 		return -EFAULT;
 	}
 
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
 	if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN);
-	else if (IPA_CLIENT_IS_WLAN1_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
+	else
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN1);
-	else if (IPA_CLIENT_IS_WLAN2_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id))
-		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_WLAN2);
-	else {
-		IPA_WDI_ERR("Unsupported instance id value %d\n", ipa_wdi_ctx_list[hdl]->inst_id);
-		return -EFAULT;
-	}
 
 	if (!cb->valid) {
 		IPA_WDI_ERR("No SMMU CB setup\n");
@@ -1177,20 +1097,68 @@ int ipa_wdi_release_smmu_mapping_per_inst(ipa_wdi_hdl_t hdl,
 }
 EXPORT_SYMBOL(ipa_wdi_release_smmu_mapping_per_inst);
 
+
 /**
- * clean up WDI IPA offload data path
+ * ipa_wdi_opt_dpath_register_flt_cb_per_inst - Client should call this function to
+ * register filter reservation/release  and filter addition/deletion callbacks
  *
- * @hdl: hdl to wdi client
  *
  * @Return 0 on success, negative on failure
  */
-int ipa_wdi_cleanup_per_inst(ipa_wdi_hdl_t hdl)
+int ipa_wdi_opt_dpath_register_flt_cb_per_inst(
+	ipa_wdi_hdl_t hdl,
+	ipa_wdi_opt_dpath_flt_rsrv_cb flt_rsrv_cb,
+	ipa_wdi_opt_dpath_flt_rsrv_rel_cb flt_rsrv_rel_cb,
+	ipa_wdi_opt_dpath_flt_add_cb flt_add_cb,
+	ipa_wdi_opt_dpath_flt_rem_cb flt_rem_cb
+	)
 {
-	struct ipa_wdi_intf_info *entry;
-	struct ipa_wdi_intf_info *next;
-	struct ipa_ioc_del_hdr *hdr = NULL;
-	int i, len, num_hdr;
-	struct ipa_rc_wlan_intf_info *wlan_intf, *tmp;
+	int ret = 0;
+
+	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
+		IPA_WDI_ERR("Invalid Handle %d\n",hdl);
+		return -EFAULT;
+	}
+
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	opt_dpath_info[hdl].flt_rsrv_cb = flt_rsrv_cb;
+	opt_dpath_info[hdl].flt_rsrv_rel_cb = flt_rsrv_rel_cb;
+	opt_dpath_info[hdl].flt_add_cb = flt_add_cb;
+	opt_dpath_info[hdl].flt_rem_cb = flt_rem_cb;
+
+	atomic_set(&opt_dpath_info[hdl].is_opt_dp_cb_registered, 1);
+	atomic_set(&opt_dpath_info[hdl].is_ctrl_cb_registered, 0);
+
+	IPADBG("wdi_opt_dpath_register_flt_cb: callbacks registered.\n");
+
+	return ret;
+
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_register_flt_cb_per_inst);
+
+/**
+ * ipa_wdi_opt_dpath_register_flt_cb_per_inst_v2 - Client should call this function to
+ * register filter reservation/release and filter addition/deletion callbacks
+ *
+ * additionally this would include callbacks for qdata (comment and code to be updated)
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_register_flt_cb_per_inst_v2(
+	ipa_wdi_hdl_t hdl,
+	ipa_wdi_opt_dpath_flt_rsrv_cb flt_rsrv_cb,
+	ipa_wdi_opt_dpath_flt_rsrv_rel_cb flt_rsrv_rel_cb,
+	ipa_wdi_opt_dpath_flt_add_cb flt_add_cb,
+	ipa_wdi_opt_dpath_flt_rem_cb flt_rem_cb,
+	ipa_wdi_opt_dpath_ctrl_flt_add_cb ctrl_flt_add_cb,
+	ipa_wdi_opt_dpath_ctrl_flt_rem_cb ctrl_flt_rem_cb,
+	ipa_wdi_opt_dpath_clk_status_cb clk_cb)
+{
+	int ret = 0;
 
 	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
 		IPA_WDI_ERR("Invalid Handle %d\n", hdl);
@@ -1202,110 +1170,818 @@ int ipa_wdi_cleanup_per_inst(ipa_wdi_hdl_t hdl)
 		return -EPERM;
 	}
 
-	IPA_WDI_DBG("client hdl = %d, Instance = %d\n", hdl, ipa_wdi_ctx_list[hdl]->inst_id);
+	opt_dpath_info[hdl].flt_rsrv_cb = flt_rsrv_cb;
+	opt_dpath_info[hdl].flt_rsrv_rel_cb = flt_rsrv_rel_cb;
+	opt_dpath_info[hdl].flt_add_cb = flt_add_cb;
+	opt_dpath_info[hdl].flt_rem_cb = flt_rem_cb;
+	opt_dpath_info[hdl].ctrl_flt_add_cb = ctrl_flt_add_cb;
+	opt_dpath_info[hdl].ctrl_flt_rem_cb = ctrl_flt_rem_cb;
+	opt_dpath_info[hdl].clk_cb = clk_cb;
+	for(int i = 0; i<IPA_WDI_MAX_TX_FILTER; i++) {
+		opt_dpath_info[hdl].ctrl_flt[i].hdl = 0;
+		opt_dpath_info[hdl].ctrl_flt[i].index = 0;
+	}
+	atomic_set(&opt_dpath_info[hdl].is_opt_dp_cb_registered, 1);
+	atomic_set(&opt_dpath_info[hdl].is_ctrl_cb_registered, 1);
+	atomic_set(&opt_dpath_info[hdl].num_ctrl_pkts, 0);
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[hdl]->wdi_version) &&
+	IPADBG("wdi_opt_dpath_register_flt_cb_v2: callbacks registered.\n");
+
+	return ret;
+
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_register_flt_cb_per_inst_v2);
+
+/**
+ * ipa_wdi_opt_dpath_notify_flt_rsvd_per_inst_internal - Client should call this function to
+ * notify filter reservation event to IPA
+ *
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_notify_flt_rsvd_per_inst
+	(ipa_wdi_hdl_t hdl,	bool is_success)
+{
+	int ret = 0;
+	struct ipa_wlan_opt_dp_rsrv_filter_complt_ind_msg_v01 ind;
+
+	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
+		IPA_WDI_ERR("Invalid Handle %d\n",hdl);
+		IPA_EVENT_LOG("Invalid Handle %d\n", hdl);
+		return -EFAULT;
+	}
+
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		IPA_EVENT_LOG("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
+		hdl > 0) {
+		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
+					ipa_wdi_ctx_list[hdl]->wdi_version);
+		IPA_EVENT_LOG("More than one instance not supported for WDI ver = %d\n",
+					ipa_wdi_ctx_list[hdl]->wdi_version);
+		return -EPERM;
+	}
+
+	memset(&ind, 0, sizeof(ind));
+	ind.rsrv_filter_status.result = (is_success == true) ? IPA_QMI_RESULT_SUCCESS_V01:IPA_QMI_RESULT_FAILURE_V01;
+	ind.rsrv_filter_status.error = IPA_QMI_ERR_NONE_V01;
+	ret = ipa3_qmi_send_wdi_opt_dpath_rsrv_flt_ind(&ind);
+
+	return ret;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_notify_flt_rsvd_per_inst);
+
+
+/**
+ * ipa_wdi_opt_dpath_notify_flt_rlsd_per_inst_internal - Client should call this function to
+ * notify filter release event to IPA
+ *
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_notify_flt_rlsd_per_inst
+	(ipa_wdi_hdl_t hdl,	bool is_success)
+{
+	int ret = 0;
+	struct ipa_wlan_opt_dp_remove_all_filter_complt_ind_msg_v01 ind;
+
+	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
+		IPA_WDI_ERR("Invalid Handle %d\n",hdl);
+		IPA_EVENT_LOG("Invalid Handle %d\n", hdl);
+		return -EFAULT;
+	}
+
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		IPA_EVENT_LOG("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	ret = ipa_pm_deferred_deactivate(ipa_wdi_ctx_list[hdl]->ipa_pm_hdl);
+
+	ipa3_check_wdi_opt_chn_empty(opt_dpath_info[hdl].ipa_ep_idx_rx);
+
+	memset(&ind, 0, sizeof(ind));
+	ind.filter_removal_all_status.result =
+		(is_success == true) ? IPA_QMI_RESULT_SUCCESS_V01:IPA_QMI_RESULT_FAILURE_V01;
+	ind.filter_removal_all_status.error = IPA_QMI_ERR_NONE_V01;
+	ret = ipa3_qmi_send_wdi_opt_dpath_rmv_all_flt_ind(&ind);
+
+	return ret;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_notify_flt_rlsd_per_inst);
+
+
+/**
+ * ipa_wdi_opt_dpath_rsrv_filter_req_internal() - Sends WLAN DP filter reservation
+ * from IPA Q6 to WLAN
+ * @req:	[in] filter reservation parameters from IPA Q6
+ *
+ * Returns:	0 on success, negative on failure
+ *
+ *
+ */
+int ipa_wdi_opt_dpath_rsrv_filter_req(
+		struct ipa_wlan_opt_dp_rsrv_filter_req_msg_v01 *req,
+		struct ipa_wlan_opt_dp_rsrv_filter_resp_msg_v01 *resp)
+{
+	int ret = 0, ret1 =0;
+	struct ipa_wdi_opt_dpath_flt_rsrv_cb_params rsrv_filter_req;
+	struct ipa_wlan_opt_dp_set_wlan_per_info_req_msg_v01 set_wlan_ep_req;
+
+	memset(resp, 0, sizeof(struct ipa_wlan_opt_dp_rsrv_filter_resp_msg_v01));
+	memset(&rsrv_filter_req, 0, sizeof(struct ipa_wdi_opt_dpath_flt_rsrv_cb_params));
+	memset(&set_wlan_ep_req, 0, sizeof(struct ipa_wlan_opt_dp_set_wlan_per_info_req_msg_v01));
+
+	if (!atomic_read(&opt_dpath_info[0].is_opt_dp_cb_registered))
+	{
+		IPAERR("filter reserve cb not registered");
+		IPA_EVENT_LOG("filter reserve cb not registered");
+		resp->resp.result = IPA_QMI_RESULT_FAILURE_V01;
+		resp->resp.error = IPA_QMI_ERR_INTERNAL_V01;
+		return -EPERM;
+	}
+
+	if (opt_dpath_info[0].ipa_ep_idx_tx <= 0 || opt_dpath_info[0].ipa_ep_idx_rx <= 0) {
+		IPA_WDI_ERR("Either TX/RX ep is not configured. \n");
+		resp->resp.result = IPA_QMI_RESULT_FAILURE_V01;
+		resp->resp.error = IPA_QMI_ERR_INTERNAL_V01;
+		return -EPERM;
+	}
+
+	IPADBG("ep_tx = %d\n", opt_dpath_info[0].ipa_ep_idx_tx);
+	IPADBG("ep_rx = %d\n", opt_dpath_info[0].ipa_ep_idx_rx);
+	IPA_EVENT_LOG("rsrv_filter_req: ep_tx = %d, ep_rx = %d\n",
+		opt_dpath_info[0].ipa_ep_idx_tx,
+		opt_dpath_info[0].ipa_ep_idx_rx);
+
+	set_wlan_ep_req.dest_wlan_endp_id = opt_dpath_info[0].ipa_ep_idx_tx;
+	set_wlan_ep_req.src_wlan_endp_id = opt_dpath_info[0].ipa_ep_idx_rx;
+	set_wlan_ep_req.dest_apps_endp_id = ipa_get_ep_mapping(IPA_CLIENT_APPS_LAN_CONS);
+	set_wlan_ep_req.hdr_len = ((opt_dpath_info[0].hdr_len) ?
+			opt_dpath_info[0].hdr_len :
+			ETH_HLEN);
+
+	ret = ipa_pm_activate_sync(opt_dpath_info[0].ipa_pm_hdl);
+	if (ret) {
+		IPA_WDI_DBG("fail to activate ipa pm\n");
+		IPA_EVENT_LOG("fail to activate ipa pm\n");
+		resp->resp.result = IPA_QMI_RESULT_FAILURE_V01;
+		resp->resp.error = IPA_QMI_ERR_INTERNAL_V01;
+		return -EFAULT;
+	}
+
+	ipa3_qmi_send_wdi_opt_dpath_ep_info(&set_wlan_ep_req);
+
+	rsrv_filter_req.num_filters = req->num_filters;
+	rsrv_filter_req.rsrv_timeout = req->timeout_val_ms;
+	ret =
+		opt_dpath_info[0].flt_rsrv_cb(
+			opt_dpath_info[0].priv, &rsrv_filter_req);
+
+	if (!ret) {
+
+		atomic_set(&opt_dpath_info[0].rsrv_req, 1);
+
+		opt_dpath_info[0].q6_rtng_table_index =
+			req->q6_rtng_table_index;
+
+		ipa3_enable_wdi3_opt_dpath(opt_dpath_info[0].ipa_ep_idx_rx,
+			opt_dpath_info[0].ipa_ep_idx_tx,
+			opt_dpath_info[0].q6_rtng_table_index);
+	} else {
+		ret1 = ipa_pm_deferred_deactivate(opt_dpath_info[0].ipa_pm_hdl);
+		if (ret1) {
+			IPA_WDI_DBG("fail to deactivate ipa pm\n");
+			IPA_EVENT_LOG("fail to deactivate ipa pm\n");
+		}
+	}
+
+	resp->resp.result = ret;
+	resp->resp.error = IPA_QMI_ERR_NONE_V01;
+
+	return ret;
+
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_rsrv_filter_req);
+
+
+/**
+ * ipa_wdi_opt_dpath_add_filter_req_internal() - Sends WLAN DP filter info
+ * from IPA Q6 to WLAN
+ * @req:	[in] filter add parameters from IPA Q6
+ *
+ * Returns:	0 on success, negative on failure
+ *
+ *
+ */
+
+int ipa_wdi_opt_dpath_add_filter_req(
+		struct ipa_wlan_opt_dp_add_filter_req_msg_v01 *req,
+		struct ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01 *ind)
+{
+	int ret = 0;
+
+	struct ipa_wdi_opt_dpath_flt_add_cb_params flt_add_req;
+
+	memset(ind, 0, sizeof(struct ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01));
+	memset(&flt_add_req, 0, sizeof(struct ipa_wdi_opt_dpath_flt_add_cb_params));
+
+	if (!atomic_read(&opt_dpath_info[0].is_opt_dp_cb_registered)) {
+		IPAERR("filter add cb not registered");
+		IPA_EVENT_LOG("filter add cb not registered");
+		ind->filter_add_status.result = IPA_QMI_RESULT_FAILURE_V01;
+		ind->filter_add_status.error = IPA_QMI_ERR_INTERNAL_V01;
+		ind->filter_idx = req->filter_idx;
+		return -EPERM;
+	}
+
+	if (req->ip_type != QMI_IPA_IP_TYPE_V4_V01 &&
+		req->ip_type != QMI_IPA_IP_TYPE_V6_V01) {
+		IPAERR("Invalid IP Type: %d\n", req->ip_type);
+		IPA_EVENT_LOG("Invalid IP Type: %d\n", req->ip_type);
+		ind->filter_add_status.result = IPA_QMI_RESULT_FAILURE_V01;
+		ind->filter_add_status.error = IPA_QMI_ERR_INTERNAL_V01;
+		ind->filter_idx = req->filter_idx;
+		return -1;
+	}
+
+	flt_add_req.num_tuples = 1;
+	flt_add_req.flt_info[0].version = (req->ip_type == QMI_IPA_IP_TYPE_V4_V01) ? 0 : 1;
+	if (!flt_add_req.flt_info[0].version) {
+		flt_add_req.flt_info[0].ipv4_addr.ipv4_saddr = req->v4_addr.source;
+		flt_add_req.flt_info[0].ipv4_addr.ipv4_daddr = req->v4_addr.dest;
+		IPADBG("IPv4 saddr:0x%x, daddr:0x%x\n",
+			flt_add_req.flt_info[0].ipv4_addr.ipv4_saddr,
+			flt_add_req.flt_info[0].ipv4_addr.ipv4_daddr);
+		IPA_EVENT_LOG("IPv4 saddr:0x%x, daddr:0x%x\n",
+			flt_add_req.flt_info[0].ipv4_addr.ipv4_saddr,
+			flt_add_req.flt_info[0].ipv4_addr.ipv4_daddr);
+	} else {
+		memcpy(flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr,
+			req->v6_addr.source,
+			sizeof(req->v6_addr.source));
+		memcpy(flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr,
+			req->v6_addr.dest,
+			sizeof(req->v6_addr.dest));
+		IPADBG("IPv6 saddr:0x%x:%x:%x:%x, daddr:0x%x:%x:%x:%x\n",
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[0],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[1],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[2],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[3],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[0],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[1],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[2],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[3]);
+		IPA_EVENT_LOG("IPv6 saddr:0x%x:%x:%x:%x, daddr:0x%x:%x:%x:%x\n",
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[0],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[1],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[2],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[3],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[0],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[1],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[2],
+			flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[3]);
+	}
+
+	ret =
+		opt_dpath_info[0].flt_add_cb
+			(opt_dpath_info[0].priv, &flt_add_req);
+
+	ind->filter_idx = req->filter_idx;
+	ind->filter_handle_valid = true;
+	ind->filter_handle = flt_add_req.flt_info[0].out_hdl;
+	ind->filter_add_status.result = ret;
+	ind->filter_add_status.error = IPA_QMI_ERR_NONE_V01;
+
+	return ret;
+
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_add_filter_req);
+
+/**
+ * ipa_wdi_opt_dpath_remove_filter_req_internal() - Sends WLAN DP filter info
+ * from IPA Q6 to WLAN
+ * @req:	[in] filter removal parameters from IPA Q6
+ *
+ * Returns:	0 on success, negative on failure
+ *
+ *
+ */
+
+int ipa_wdi_opt_dpath_remove_filter_req(
+			struct ipa_wlan_opt_dp_remove_filter_req_msg_v01 *req,
+			struct ipa_wlan_opt_dp_remove_filter_complt_ind_msg_v01 *ind)
+{
+	int ret = 0;
+
+	struct ipa_wdi_opt_dpath_flt_rem_cb_params flt_rem_req;
+
+	memset(ind, 0, sizeof(struct ipa_wlan_opt_dp_remove_filter_complt_ind_msg_v01));
+	memset(&flt_rem_req, 0, sizeof(struct ipa_wdi_opt_dpath_flt_rem_cb_params));
+
+	if (!atomic_read(&opt_dpath_info[0].is_opt_dp_cb_registered))
+	{
+		IPAERR("filter remove cb not registered");
+		IPA_EVENT_LOG("filter remove cb not registered");
+		ind->filter_removal_status.result = IPA_QMI_RESULT_SUCCESS_V01;
+		ind->filter_removal_status.error = IPA_QMI_ERR_NONE_V01;
+		ind->filter_idx = req->filter_idx;
+		return -EPERM;
+	}
+
+	flt_rem_req.num_tuples = 1;
+	flt_rem_req.hdl_info[0] = req->filter_handle;
+
+	ret =
+		opt_dpath_info[0].flt_rem_cb
+			(opt_dpath_info[0].priv, &flt_rem_req);
+
+	ind->filter_idx = req->filter_idx;
+	ind->filter_removal_status.result = ret;
+	ind->filter_removal_status.error = IPA_QMI_ERR_NONE_V01;
+
+	return ret;
+
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_remove_filter_req);
+
+
+
+/**
+ * ipa_wdi_opt_dpath_remove_all_filter_req() - Sends WLAN DP filter info
+ * from IPA Q6 to WLAN
+ * @req:	[in] filter removal parameters from IPA Q6
+ *
+ * Returns:	0 on success, negative on failure
+ *
+ *
+ */
+
+int ipa_wdi_opt_dpath_remove_all_filter_req(
+			struct ipa_wlan_opt_dp_remove_all_filter_req_msg_v01 *req,
+			struct ipa_wlan_opt_dp_remove_all_filter_resp_msg_v01 *resp)
+{
+	int ret = 0;
+
+	memset(resp, 0, sizeof(struct ipa_wlan_opt_dp_remove_all_filter_resp_msg_v01));
+
+	if (!atomic_read(&opt_dpath_info[0].is_opt_dp_cb_registered))
+	{
+		IPAERR("filter release cb not registered");
+		IPA_EVENT_LOG("filter release cb not registered");
+		return -EPERM;
+	}
+
+	if (!atomic_read(&opt_dpath_info[0].rsrv_req))
+	{
+		IPAERR("Reservation request not sent. IGNORE");
+		IPA_EVENT_LOG("Reservation request not sent. IGNORE");
+		return 0;
+	}
+
+	atomic_set(&opt_dpath_info[0].rsrv_req, 0);
+
+	ret =
+		opt_dpath_info[0].flt_rsrv_rel_cb(
+			opt_dpath_info[0].priv);
+
+	if (opt_dpath_info[0].ipa_ep_idx_rx <= 0 || opt_dpath_info[0].ipa_ep_idx_tx <= 0) {
+		IPA_WDI_ERR("Either RX ep or TX ep is not configured.\n");
+		IPA_EVENT_LOG("Either RX ep or TX ep is not configured.\n");
+		return 0;
+	}
+
+	ipa3_disable_wdi3_opt_dpath(opt_dpath_info[0].ipa_ep_idx_rx,
+	opt_dpath_info[0].ipa_ep_idx_tx);
+
+	resp->resp.result = ret;
+	resp->resp.error = IPA_QMI_ERR_NONE_V01;
+
+	return ret;
+
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_remove_all_filter_req);
+
+/**
+ * ipa_wdi_opt_dpath_wlan_ctrl_pkt_rcvd_req - Client should call this function to
+ * decrement packet count
+ *
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_wlan_ctrl_pkt_rcvd_req(
+	struct ipa_wlan_opt_dp_wlan_ctrl_pkt_rcvd_req_msg_v01 *req)
+{
+	int ret = 0;
+
+	if (!atomic_read(&opt_dpath_info[0].is_ctrl_cb_registered)) {
+		IPAERR("ctrl dpath is not enabled.\n");
+		IPA_EVENT_LOG("ctrl dpath is not enabled.\n");
+		return -EPERM;
+	}
+
+	if (!atomic_read(&opt_dpath_info[0].num_ctrl_pkts) && req->packet_count != 0) {
+		IPAERR("num ctrl pkts previously 0\n");
+		IPA_EVENT_LOG("num ctrl pkts previously 0\n");
+		return -EPERM;
+	}
+
+	mutex_lock(&ipa_wdi_ctx_list[0]->clk_lock);
+	atomic_sub(req->packet_count, &opt_dpath_info[0].num_ctrl_pkts);
+	if (atomic_read(&opt_dpath_info[0].num_ctrl_pkts) == 0) {
+		ret = ipa_pm_deferred_deactivate(opt_dpath_info[0].ipa_pm_hdl_ctrl);
+		if (ret) {
+			IPA_WDI_DBG("fail to deactivate ipa pm\n");
+			IPA_EVENT_LOG("fail to deactivate ipa pm\n");
+		}
+	}
+	mutex_unlock(&ipa_wdi_ctx_list[0]->clk_lock);
+
+	return ret;
+}
+
+/**
+ * ipa_wdi_opt_dpath_add_ctrl_filter_req_internal() - Sends WLAN DP ctrl filter info
+ * from IPA Q6 to WLAN
+ * @req:	[in] filter add parameters from IPA Q6
+ *
+ * Returns:	0 on success, negative on failure
+ *
+ *
+ */
+
+int ipa_wdi_opt_dpath_add_ctrl_filter_req(
+		struct ipa_wlan_opt_dp_add_filter_req_msg_v01 *req,
+		struct ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01 *ind)
+{
+	int resp = 0;
+
+	struct ipa_wdi_opt_dpath_flt_add_cb_params ctrl_flt_add_req;
+
+	memset(ind, 0, sizeof(struct ipa_wlan_opt_dp_add_filter_complt_ind_msg_v01));
+	memset(&ctrl_flt_add_req, 0, sizeof(struct ipa_wdi_opt_dpath_flt_add_cb_params));
+
+	if (!atomic_read(&opt_dpath_info[0].is_ctrl_cb_registered) ||
+		(opt_dpath_info[0].ctrl_flt_add_cb == NULL)) {
+		IPAERR("filter add cb not registered");
+		ind->filter_add_status.result = IPA_QMI_RESULT_FAILURE_V01;
+		ind->filter_add_status.error = IPA_QMI_ERR_INTERNAL_V01;
+		ind->filter_idx = req->filter_idx;
+		return -EPERM;
+	}
+
+	if (req->ip_type != QMI_IPA_IP_TYPE_V4_V01 &&
+		req->ip_type != QMI_IPA_IP_TYPE_V6_V01) {
+		IPAERR("Invalid IP Type: %d\n", req->ip_type);
+		ind->filter_add_status.result = IPA_QMI_RESULT_FAILURE_V01;
+		ind->filter_add_status.error = IPA_QMI_ERR_INTERNAL_V01;
+		ind->filter_idx = req->filter_idx;
+		return -EPERM;
+	}
+
+	ctrl_flt_add_req.num_tuples = 1;
+	ctrl_flt_add_req.flt_info[0].version = (req->ip_type == QMI_IPA_IP_TYPE_V4_V01) ? 0 : 1;
+	if (!ctrl_flt_add_req.flt_info[0].version) {
+		ctrl_flt_add_req.flt_info[0].ipv4_addr.ipv4_saddr = req->v4_addr.source;
+		ctrl_flt_add_req.flt_info[0].ipv4_addr.ipv4_daddr = req->v4_addr.dest;
+		IPADBG("IPv4 saddr:0x%x, daddr:0x%x\n",
+			ctrl_flt_add_req.flt_info[0].ipv4_addr.ipv4_saddr,
+			ctrl_flt_add_req.flt_info[0].ipv4_addr.ipv4_daddr);
+	} else {
+		memcpy(ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr,
+			req->v6_addr.source,
+			sizeof(req->v6_addr.source));
+		memcpy(ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr,
+			req->v6_addr.dest,
+			sizeof(req->v6_addr.dest));
+		IPADBG("IPv6 saddr:0x%x:%x:%x:%x, daddr:0x%x:%x:%x:%x\n",
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[0],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[1],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[2],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[3],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[0],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[1],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[2],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[3]);
+		IPA_EVENT_LOG("IPv6 saddr:0x%x:%x:%x:%x, daddr:0x%x:%x:%x:%x\n",
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[0],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[1],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[2],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_saddr[3],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[0],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[1],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[2],
+			ctrl_flt_add_req.flt_info[0].ipv6_addr.ipv6_daddr[3]);
+	}
+	ctrl_flt_add_req.flt_info[0].protocol = 17; /* UDP */
+	ctrl_flt_add_req.flt_info[0].sport = req->src_port_num;
+	ctrl_flt_add_req.flt_info[0].dport = req->dest_port_num;
+	IPADBG("Src_port:0x%x, dst_port:0x%x\n",
+		ctrl_flt_add_req.flt_info[0].sport,
+		ctrl_flt_add_req.flt_info[0].dport);
+	IPA_EVENT_LOG("Src_port:0x%x, dst_port:0x%x\n",
+		ctrl_flt_add_req.flt_info[0].sport,
+		ctrl_flt_add_req.flt_info[0].dport);
+	resp =
+		opt_dpath_info[0].ctrl_flt_add_cb
+			(opt_dpath_info[0].priv, &ctrl_flt_add_req);
+
+	if (!resp)
+	{
+		int i;
+	    for (i = 0; i < IPA_WDI_MAX_TX_FILTER; i++) {
+			if (opt_dpath_info[0].ctrl_flt[i].index == 0 &&
+				opt_dpath_info[0].ctrl_flt[i].hdl == 0) {
+				opt_dpath_info[0].ctrl_flt[i].index = req->filter_idx;
+				opt_dpath_info[0].ctrl_flt[i].hdl =
+					ctrl_flt_add_req.flt_info[0].out_hdl;
+				break;
+			}
+		}
+		if (i==IPA_WDI_MAX_TX_FILTER) {
+			IPAERR("MAX WDI filters reached\n");
+			IPA_EVENT_LOG("MAX WDI filters reached\n");
+			ind->filter_add_status.result = IPA_QMI_RESULT_FAILURE_V01;
+			ind->filter_add_status.error = IPA_QMI_ERR_INTERNAL_V01;
+			ind->filter_idx = req->filter_idx;
+			return -EPERM;
+		}
+	}
+
+	ind->filter_idx = req->filter_idx;
+	ind->filter_handle_valid = true;
+	ind->filter_handle = ctrl_flt_add_req.flt_info[0].out_hdl;
+	ind->filter_add_status.result = (resp == IPA_WDI_OPT_DPATH_RESP_SUCCESS) ?
+		IPA_QMI_RESULT_SUCCESS_V01 : IPA_QMI_RESULT_FAILURE_V01;
+	ind->filter_add_status.error = resp;
+
+	return resp;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_add_ctrl_filter_req);
+
+int ipa_wdi_opt_dpath_notify_ctrl_flt_rem_per_inst(
+		ipa_wdi_hdl_t hdl,
+		u32 fltr_hdl,
+		u16 resp)
+{
+	int ret = 0, i = 0;
+
+	struct ipa_wlan_opt_dp_remove_ctrl_filter_complt_ind_msg_v01 ind;
+
+	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
+		IPA_WDI_ERR("Invalid Handle %d\n", hdl);
+		return -EFAULT;
+	}
+
+	memset(&ind, 0, sizeof(ind));
+
+	for (i = 0; i < IPA_WDI_MAX_TX_FILTER; i++) {
+		if (fltr_hdl == opt_dpath_info[hdl].ctrl_flt[i].hdl) {
+			ind.filter_idx = opt_dpath_info[hdl].ctrl_flt[i].index;
+			opt_dpath_info[hdl].ctrl_flt[i].hdl = 0;
+			opt_dpath_info[hdl].ctrl_flt[i].index = 0;
+			break;
+		}
+	}
+
+	ind.ctrl_filter_removal_status.result =
+		(resp == IPA_WDI_OPT_DPATH_RESP_SUCCESS ||
+		resp == IPA_WDI_OPT_DPATH_RESP_SUCCESS_HIGH_TPUT ||
+		resp == IPA_WDI_OPT_DPATH_RESP_SUCCESS_SSR ||
+		resp == IPA_WDI_OPT_DPATH_RESP_SUCCESS_SHUTDOWN) ?
+		IPA_QMI_RESULT_SUCCESS_V01 : IPA_QMI_RESULT_FAILURE_V01;
+	ind.ctrl_filter_removal_status.error = resp;
+	ret = ipa3_qmi_send_wdi_opt_dpath_rmv_ctrl_flt_ind(&ind);
+	return ret;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_notify_ctrl_flt_rem_per_inst);
+
+/**
+ * ipa_wdi_opt_dpath_remove_ctrl_filter_req_internal() - Sends WLAN DP filter info
+ * from IPA Q6 to WLAN
+ * @req:	[in] filter removal parameters from IPA Q6
+ * @ind: [out] filter removal indication to IPA Q6
+ *
+ * Returns:	0 on success, negative on failure
+ */
+
+int ipa_wdi_opt_dpath_remove_ctrl_filter_req(
+			struct ipa_wlan_opt_dp_remove_filter_req_msg_v01 *req,
+			struct ipa_wlan_opt_dp_remove_filter_complt_ind_msg_v01 *ind)
+{
+	int resp = 0;
+
+	struct ipa_wdi_opt_dpath_flt_rem_cb_params ctrl_flt_rem_req;
+
+	memset(&ctrl_flt_rem_req, 0, sizeof(struct ipa_wdi_opt_dpath_flt_rem_cb_params));
+	memset(ind, 0, sizeof(struct ipa_wlan_opt_dp_remove_filter_complt_ind_msg_v01));
+
+	if (!atomic_read(&opt_dpath_info[0].is_ctrl_cb_registered) ||
+		(opt_dpath_info[0].ctrl_flt_rem_cb == NULL)) {
+		IPAERR("filter remove cb not registered");
+		IPA_EVENT_LOG("filter remove cb not registered");
+		ind->filter_removal_status.result = IPA_QMI_RESULT_SUCCESS_V01;
+		ind->filter_removal_status.error = IPA_QMI_ERR_NONE_V01;
+		ind->filter_idx = req->filter_idx;
+		return -EPERM;
+	}
+
+	ctrl_flt_rem_req.num_tuples = 1;
+	ctrl_flt_rem_req.hdl_info[0] = req->filter_handle;
+
+	resp =
+		opt_dpath_info[0].ctrl_flt_rem_cb
+			(opt_dpath_info[0].priv, &ctrl_flt_rem_req);
+
+	ind->filter_removal_status.result =
+		(resp == IPA_WDI_OPT_DPATH_RESP_SUCCESS ||
+		resp == IPA_WDI_OPT_DPATH_RESP_ERR_INTERNAL) ?
+		IPA_QMI_RESULT_SUCCESS_V01 : IPA_QMI_RESULT_FAILURE_V01;
+	ind->filter_removal_status.error = resp;
+	ind->filter_idx = req->filter_idx;
+
+	return (resp == IPA_WDI_OPT_DPATH_RESP_ERR_TIMEOUT ? -1 : 0);
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_remove_ctrl_filter_req);
+
+
+/**
+ * ipa_wdi_opt_dpath_remove_all_ctrl_filter_req - Client should call this function to
+ * remove all filters for SSR scenarios
+ *
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_remove_all_ctrl_filter_req(void)
+{
+	int ret = 0;
+
+	if (!atomic_read(&opt_dpath_info[0].is_ctrl_cb_registered) ||
+		(opt_dpath_info[0].ctrl_flt_rem_cb == NULL)) {
+		IPAERR("ctrl filter remove cb not registered");
+		IPA_EVENT_LOG("ctrl filter remove cb not registered");
+		return -EPERM;
+	}
+
+	ret =
+		opt_dpath_info[0].ctrl_flt_rem_cb(
+			opt_dpath_info[0].priv, NULL);
+
+	/* Remove the clock as this is SSR scenario. */
+	ret = ipa_pm_deferred_deactivate(opt_dpath_info[0].ipa_pm_hdl_ctrl);
+	if (ret)
+		IPA_WDI_DBG("fail to deactivate ipa pm\n");
+
+	return ret;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_remove_all_ctrl_filter_req);
+
+/**
+ * ipa_wdi_opt_dpath_enable_clk_per_inst - Client should call this function to
+ * enable IPA clock.
+ *
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_enable_clk_per_inst(ipa_wdi_hdl_t hdl)
+{
+	int ret = 0;
+
+	if (!atomic_read(&opt_dpath_info[hdl].is_ctrl_cb_registered)) {
+		IPAERR("ctrl dpath is not enabled.\n");
+		return -EPERM;
+	}
+
+	if (!atomic_read(&opt_dpath_info[hdl].ipa_wdi_enable_state)) {
+		IPAERR("wdi pipes is not enabled.\n");
+		return -EPERM;
+	}
+
+	mutex_lock(&ipa_wdi_ctx_list[hdl]->clk_lock);
+	atomic_inc(&opt_dpath_info[hdl].num_ctrl_pkts);
+
+	IPADBG("enabling clk: %d\n",
+		atomic_read(&opt_dpath_info[hdl].num_ctrl_pkts));
+	IPA_EVENT_LOG("enabling clk: %d\n",
+		atomic_read(&opt_dpath_info[hdl].num_ctrl_pkts));
+
+	ret = ipa_pm_activate(opt_dpath_info[hdl].ipa_pm_hdl_ctrl);
+	mutex_unlock(&ipa_wdi_ctx_list[hdl]->clk_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_enable_clk_per_inst);
+
+/**
+ * ipa_wdi_opt_dpath_disable_clk_per_inst - Client should call this function to
+ * disable IPA clock.
+ *
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_opt_dpath_disable_clk_per_inst(ipa_wdi_hdl_t hdl)
+{
+	int ret = 0;
+
+	if (!atomic_read(&opt_dpath_info[hdl].is_ctrl_cb_registered)) {
+		IPAERR("ctrl dpath is not enabled.\n");
+		IPA_EVENT_LOG("ctrl dpath is not enabled.\n");
+		return -EPERM;
+	}
+
+	if (!atomic_read(&opt_dpath_info[hdl].ipa_wdi_enable_state)) {
+		IPAERR("wdi pipes is not enabled.\n");
+		return -EPERM;
+	}
+
+	if (!atomic_read(&opt_dpath_info[hdl].num_ctrl_pkts)) {
+		IPAERR("trying to disable clocks with num ctrl pkts 0\n");
+		IPA_EVENT_LOG("trying to disable clocks with num ctrl pkts 0\n");
+		return -EPERM;
+	}
+
+	mutex_lock(&ipa_wdi_ctx_list[hdl]->clk_lock);
+	atomic_dec(&opt_dpath_info[hdl].num_ctrl_pkts);
+	IPA_EVENT_LOG("num_ctrl_pkts: %d\n", atomic_read(&opt_dpath_info[hdl].num_ctrl_pkts));
+
+	if (atomic_read(&opt_dpath_info[hdl].num_ctrl_pkts) == 0) {
+		ret = ipa_pm_deferred_deactivate(opt_dpath_info[hdl].ipa_pm_hdl_ctrl);
+		if (ret)
+			IPA_WDI_DBG("fail to deactivate ipa pm\n");
+	}
+	mutex_unlock(&ipa_wdi_ctx_list[hdl]->clk_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL(ipa_wdi_opt_dpath_disable_clk_per_inst);
+
+/**
+ * clean up WDI IPA offload data path
+ *
+ * @hdl: hdl to wdi client
+ *
+ * @Return 0 on success, negative on failure
+ */
+int ipa_wdi_cleanup_per_inst(ipa_wdi_hdl_t hdl)
+{
+	struct ipa_wdi_intf_info *entry;
+	struct ipa_wdi_intf_info *next;
+
+	IPA_WDI_DBG("client hdl = %d, Instance = %d\n", hdl,ipa_wdi_ctx_list[hdl]->inst_id);
+	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
+		IPA_WDI_ERR("Invalid Handle %d\n",hdl);
+		 return -EFAULT;
+	}
+
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
 		hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 				ipa_wdi_ctx_list[hdl]->wdi_version);
 		return -EPERM;
 	}
 
-	num_hdr = ipa_wdi_ctx_list[hdl]->is_rx1_used ? 4 : 2;
-	mutex_lock(&rc_ctx->rc_lock);
-	/* clear HM wlan intf entries owned by this instance handle */
-	list_for_each_entry_safe(wlan_intf, tmp,
-		&ipa_rc_wlan_info.head, link) {
-		if (wlan_intf->hdl == hdl) {
-			list_del(&wlan_intf->link);
-			ipa_rc_wlan_info.size--;
-			kfree(wlan_intf);
-		}
-	}
-	mutex_unlock(&rc_ctx->rc_lock);
-
 	/* clear interface list */
 	list_for_each_entry_safe(entry, next,
 		&ipa_wdi_ctx_list[hdl]->head_intf_list, link) {
-		len = sizeof(struct ipa_ioc_del_hdr) +
-			num_hdr * sizeof(struct ipa_hdr_del);
-		hdr = kzalloc(len, GFP_KERNEL);
-		if (hdr == NULL) {
-			IPA_WDI_ERR("fail to alloc %d bytes\n", len);
-		} else {
-			hdr->commit = 1;
-			hdr->num_hdls = num_hdr;
-			for (i = 0; i < num_hdr; i++) {
-				hdr->hdl[i].hdl = entry->partial_hdr_hdl[i];
-				IPA_WDI_DBG("hdr hdl: %d\n", hdr->hdl[i].hdl);
-			}
-
-			if (ipa_del_hdr(hdr))
-				IPA_WDI_ERR("fail to delete partial header\n");
-			kfree(hdr);
-		}
-
-		if (ipa_deregister_intf(entry->netdev_name))
-			IPA_WDI_ERR("fail to del interface props\n");
-
 		list_del(&entry->link);
 		kfree(entry);
 	}
-
-	if (!ipa3_uc_dereg_per_inst_rdyCB(ipa_wdi_ctx_list[hdl]->inst_id))
-		IPAERR("entry not found for id %d\n", ipa_wdi_ctx_list[hdl]->inst_id);
-
+	atomic_set(&opt_dpath_info[hdl].is_opt_dp_cb_registered, 0);
+	atomic_set(&opt_dpath_info[hdl].is_ctrl_cb_registered, 0);
+	atomic_set(&opt_dpath_info[hdl].num_ctrl_pkts, 0);
 	mutex_destroy(&ipa_wdi_ctx_list[hdl]->lock);
+	mutex_destroy(&ipa_wdi_ctx_list[hdl]->clk_lock);
 	kfree(ipa_wdi_ctx_list[hdl]);
+	opt_dpath_info[0].ipa_ep_idx_rx = 0;
+	opt_dpath_info[0].ipa_ep_idx_tx = 0;
 	ipa_wdi_ctx_list[hdl] = NULL;
 	return 0;
 }
 EXPORT_SYMBOL(ipa_wdi_cleanup_per_inst);
-
-/*
- * Deregister MLO stiched iface.
- *
- * Return 0 on success negetive on failure.
- */
-
-int ipa_wdi_dereg_intf_per_inst_mlo(const char *netdev_name,
-				ipa_wdi_hdl_t hdl, uint8_t vdev_id, bool mld_enabled)
-{
-	int ret = 0;
-	char iface_name[IPA_RESOURCE_NAME_MAX] = {'\0'};
-
-	if (!netdev_name) {
-		IPA_WDI_ERR("no netdev name. \n");
-		return -EINVAL;
-	}
-
-	if ((ipa_wdi_ctx_list[hdl]->wdi_version == IPA_WDI_4) && (mld_enabled)){
-		IPA_WDI_DBG("stitching mlo enabled iface\n");
-		snprintf((char *)iface_name, sizeof(iface_name), "%s_%d_%d",
-						netdev_name, hdl, vdev_id);
-	}
-	else {
-		IPA_WDI_DBG("non mlo iface\n");
-		strscpy(iface_name, netdev_name, sizeof(iface_name));
-	}
-	ret = ipa_wdi_dereg_intf_per_inst(iface_name, hdl);
-
-	return ret;
-}
-EXPORT_SYMBOL(ipa_wdi_dereg_intf_per_inst_mlo);
 
 /**
  * function to deregister before unload and after disconnect
  *
  * @Return 0 on success, negative on failure
  */
-int ipa_wdi_dereg_intf_per_inst(const char *netdev_name, ipa_wdi_hdl_t hdl)
+int ipa_wdi_dereg_intf_per_inst(const char *netdev_name,ipa_wdi_hdl_t hdl)
 {
-	int i, len, ret = 0;
+	int len, ret = 0;
 	struct ipa_ioc_del_hdr *hdr = NULL;
 	struct ipa_wdi_intf_info *entry;
 	struct ipa_wdi_intf_info *next;
-	int num_hdr = 0;
 
 	if (!netdev_name) {
 		IPA_WDI_ERR("no netdev name.\n");
@@ -1317,9 +1993,14 @@ int ipa_wdi_dereg_intf_per_inst(const char *netdev_name, ipa_wdi_hdl_t hdl)
 		return -EFAULT;
 	}
 
-	IPA_WDI_DBG("deregister interface for netdev %s\n", netdev_name);
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[hdl]->wdi_version) &&
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
 		hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 					ipa_wdi_ctx_list[hdl]->wdi_version);
@@ -1330,16 +2011,13 @@ int ipa_wdi_dereg_intf_per_inst(const char *netdev_name, ipa_wdi_hdl_t hdl)
 		IPA_WDI_ERR("wdi ctx is not initialized.\n");
 		return -EPERM;
 	}
-
-	num_hdr = ipa_wdi_ctx_list[hdl]->is_rx1_used ? 4 : 2;
-
 	IPA_WDI_DBG("Deregister Instance hdl %d\n",hdl);
 	mutex_lock(&ipa_wdi_ctx_list[hdl]->lock);
 	list_for_each_entry_safe(entry, next, &ipa_wdi_ctx_list[hdl]->head_intf_list,
 		link)
 		if (strcmp(entry->netdev_name, netdev_name) == 0) {
 			len = sizeof(struct ipa_ioc_del_hdr) +
-				num_hdr * sizeof(struct ipa_hdr_del);
+				2 * sizeof(struct ipa_hdr_del);
 			hdr = kzalloc(len, GFP_KERNEL);
 			if (hdr == NULL) {
 				IPA_WDI_ERR("fail to alloc %d bytes\n", len);
@@ -1348,11 +2026,11 @@ int ipa_wdi_dereg_intf_per_inst(const char *netdev_name, ipa_wdi_hdl_t hdl)
 			}
 
 			hdr->commit = 1;
-			hdr->num_hdls = num_hdr;
-			for (i = 0; i < num_hdr; i++) {
-				hdr->hdl[i].hdl = entry->partial_hdr_hdl[i];
-				IPA_WDI_DBG("hdr hdl: %d\n", hdr->hdl[i].hdl);
-			}
+			hdr->num_hdls = 2;
+			hdr->hdl[0].hdl = entry->partial_hdr_hdl[0];
+			hdr->hdl[1].hdl = entry->partial_hdr_hdl[1];
+			IPA_WDI_DBG("IPv4 hdr hdl: %d IPv6 hdr hdl: %d\n",
+				hdr->hdl[0].hdl, hdr->hdl[1].hdl);
 
 			if (ipa_del_hdr(hdr)) {
 				IPA_WDI_ERR("fail to delete partial header\n");
@@ -1391,24 +2069,26 @@ int ipa_wdi_disconn_pipes_per_inst(ipa_wdi_hdl_t hdl)
 {
 	int i, ipa_ep_idx_rx, ipa_ep_idx_tx;
 	int ipa_ep_idx_tx1 = IPA_EP_NOT_ALLOCATED;
-	int ipa_ep_idx_rx1 = IPA_EP_NOT_ALLOCATED;
 
 	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
 		IPA_WDI_ERR("Invalid Handle %d\n",hdl);
 		return -EFAULT;
 	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[hdl]->wdi_version) &&
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
 		hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 				ipa_wdi_ctx_list[hdl]->wdi_version);
 		return -EPERM;
 	}
 
-	if (!ipa_wdi_ctx_list[hdl]) {
-		IPA_WDI_ERR("wdi ctx is not initialized\n");
-		return -EPERM;
-	}
 	IPA_WDI_DBG("Disconnect pipes for hdl %d\n",hdl);
 	/* tear down sys pipe if needed */
 	for (i = 0; i < ipa_wdi_ctx_list[hdl]->num_sys_pipe_needed; i++) {
@@ -1418,19 +2098,26 @@ int ipa_wdi_disconn_pipes_per_inst(ipa_wdi_hdl_t hdl)
 		}
 	}
 
-	ipa_ep_idx_rx = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->rx_client);
-	ipa_ep_idx_tx = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->tx_client);
-
 	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
-		if (ipa_wdi_ctx_list[hdl]->is_rx1_used)
-			ipa_ep_idx_rx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->rx1_client);
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id)) {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS);
+		} else {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN3_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN4_CONS);
+		}
+
 		if (ipa_wdi_ctx_list[hdl]->is_tx1_used)
-			ipa_ep_idx_tx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->tx1_client);
-    }
+			ipa_ep_idx_tx1 =
+				ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS1);
+	} else {
+		ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_PROD);
+		ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_CONS);
+	}
 
 	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
 		if (ipa3_disconn_wdi3_pipes(
-			ipa_ep_idx_tx, ipa_ep_idx_rx, ipa_ep_idx_tx1, ipa_ep_idx_rx1)) {
+			ipa_ep_idx_tx, ipa_ep_idx_rx, ipa_ep_idx_tx1)) {
 			IPA_WDI_ERR("fail to tear down wdi pipes\n");
 			return -EFAULT;
 		}
@@ -1450,6 +2137,13 @@ int ipa_wdi_disconn_pipes_per_inst(ipa_wdi_hdl_t hdl)
 		return -EFAULT;
 	}
 
+	if (atomic_read(&opt_dpath_info[hdl].is_ctrl_cb_registered)) {
+		if (ipa_pm_deregister(ipa_wdi_ctx_list[hdl]->ipa_pm_hdl_ctrl)) {
+			IPA_WDI_ERR("fail to deregister ipa pm ctrl\n");
+			return -EFAULT;
+		}
+	}
+
 	return 0;
 }
 EXPORT_SYMBOL(ipa_wdi_disconn_pipes_per_inst);
@@ -1467,7 +2161,6 @@ int ipa_wdi_disable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 	int ret;
 	int ipa_ep_idx_tx, ipa_ep_idx_rx;
 	int ipa_ep_idx_tx1 = IPA_EP_NOT_ALLOCATED;
-	int ipa_ep_idx_rx1 = IPA_EP_NOT_ALLOCATED;
 
 
 	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
@@ -1475,31 +2168,39 @@ int ipa_wdi_disable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 		return -EFAULT;
 	}
 
-	if (is_single_instance_wdi_version(ipa_wdi_ctx_list[hdl]->wdi_version) &&
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
 		hdl > 0) {
 		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
 					ipa_wdi_ctx_list[hdl]->wdi_version);
 		return -EPERM;
 	}
 
-	if (!ipa_wdi_ctx_list[hdl]) {
-		IPA_WDI_ERR("wdi ctx is not initialized.\n");
-		return -EPERM;
-	}
-
-	ipa_ep_idx_rx = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->rx_client);
-	ipa_ep_idx_tx = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->tx_client);
-
 	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
-		if (ipa_wdi_ctx_list[hdl]->is_rx1_used)
-			ipa_ep_idx_rx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->rx1_client);
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id)) {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS);
+		} else {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN3_PROD);
+                        ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN4_CONS);
+		}
+
 		if (ipa_wdi_ctx_list[hdl]->is_tx1_used)
-			ipa_ep_idx_tx1 = ipa_get_ep_mapping(ipa_wdi_ctx_list[hdl]->tx1_client);
-    }
+			ipa_ep_idx_tx1 =
+				ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS1);
+	} else {
+		ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_PROD);
+		ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_CONS);
+	}
 
 	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
 		if (ipa3_disable_wdi3_pipes(
-			ipa_ep_idx_tx, ipa_ep_idx_rx, ipa_ep_idx_tx1, ipa_ep_idx_rx1)) {
+			ipa_ep_idx_tx, ipa_ep_idx_rx, ipa_ep_idx_tx1)) {
 			IPA_WDI_ERR("fail to disable wdi pipes\n");
 			return -EFAULT;
 		}
@@ -1522,6 +2223,16 @@ int ipa_wdi_disable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 		}
 	}
 
+	if (atomic_read(&opt_dpath_info[hdl].is_ctrl_cb_registered)) {
+
+		ret = ipa_pm_deactivate_sync(ipa_wdi_ctx_list[hdl]->ipa_pm_hdl_ctrl);
+		if (ret) {
+			IPA_WDI_ERR("fail to deactivate ipa pm ctrl\n");
+			return -EFAULT;
+		}
+		atomic_set(&opt_dpath_info[hdl].ipa_wdi_enable_state, 0);
+	}
+
 	ret = ipa_pm_deactivate_sync(ipa_wdi_ctx_list[hdl]->ipa_pm_hdl);
 	if (ret) {
 		IPA_WDI_ERR("fail to deactivate ipa pm\n");
@@ -1532,6 +2243,54 @@ int ipa_wdi_disable_pipes_per_inst(ipa_wdi_hdl_t hdl)
 }
 EXPORT_SYMBOL(ipa_wdi_disable_pipes_per_inst);
 
+int ipa_wdi_get_outstanding_buffers(ipa_wdi_hdl_t hdl,
+	struct ipa_wdi_outstanding_buffs *out)
+{
+	int ipa_ep_idx_tx = 0, ipa_ep_idx_rx = 0;
+
+	if (out == NULL) {
+		IPA_WDI_ERR("invalid params out=%pK\n", out);
+		return -EINVAL;
+	}
+
+	if (hdl < 0 || hdl >= IPA_WDI_INST_MAX) {
+		IPA_WDI_ERR("Invalid Handle %d\n", hdl);
+		return -EFAULT;
+	}
+
+	if (!ipa_wdi_ctx_list[hdl]) {
+		IPA_WDI_ERR("wdi ctx is not initialized.\n");
+		return -EPERM;
+	}
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_1 &&
+		ipa_wdi_ctx_list[hdl]->wdi_version < IPA_WDI_3 &&
+		hdl > 0) {
+		IPA_WDI_ERR("More than one instance not supported for WDI ver = %d\n",
+					ipa_wdi_ctx_list[hdl]->wdi_version);
+		return -EPERM;
+	}
+
+	if (ipa_wdi_ctx_list[hdl]->wdi_version >= IPA_WDI_3) {
+		if (IPA_CLIENT_IS_WLAN0_INSTANCE(ipa_wdi_ctx_list[hdl]->inst_id)) {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN2_CONS);
+		} else {
+			ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN3_PROD);
+			ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN4_CONS);
+		}
+	} else {
+		ipa_ep_idx_rx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_PROD);
+		ipa_ep_idx_tx = ipa_get_ep_mapping(IPA_CLIENT_WLAN1_CONS);
+	}
+
+	if (ipa_ep_idx_tx < 0 || ipa_ep_idx_rx < 0)
+		return -EFAULT;
+
+	return ipa3_get_outstanding_buffers_wdi3(ipa_ep_idx_rx, ipa_ep_idx_tx, out);
+}
+EXPORT_SYMBOL_GPL(ipa_wdi_get_outstanding_buffers);
+
 int ipa_wdi_init(struct ipa_wdi_init_in_params *in,
 	struct ipa_wdi_init_out_params *out)
 {
@@ -1539,11 +2298,7 @@ int ipa_wdi_init(struct ipa_wdi_init_in_params *in,
 		IPA_WDI_ERR("invalid params in=%pK\n", in);
 		return -EINVAL;
 	}
-	/*
-	 * As part of previous chipset(ex:- HSP) instance id wont be
-	 * passed and "ipa_wdi_init_internal" would be called.
-	 * for latest chipsets wlan directly calls "ipa_wdi_init_per_inst_internal.
-	 */
+
 	in->inst_id = DEFAULT_INSTANCE_ID;
 	return ipa_wdi_init_per_inst(in, out);
 }
@@ -1613,246 +2368,3 @@ int ipa_wdi_set_perf_profile(struct ipa_wdi_perf_profile *profile)
 	return ipa_wdi_set_perf_profile_per_inst(0, profile);
 }
 EXPORT_SYMBOL(ipa_wdi_set_perf_profile);
-
-/* ------------------------------------------------------------------ */
-/* WLAN ULSO TX path                                                    */
-/* ------------------------------------------------------------------ */
-
-/*
- * These deltas account for the minimum fixed IP + transport header
- * overhead subtracted from MTU to derive the TCP/UDP MSS placed in
- * skb_shinfo()->gso_size.  The IPA driver uses a non-zero gso_size
- * to recognise a packet as GSO and select the pkt_init_ex_imm path.
- * IPv4: 20-byte IP hdr + 20-byte TCP hdr = 40 bytes
- * IPv6: 40-byte IP hdr + 20-byte TCP hdr = 60 bytes
- */
-#define WDI_ULSO_IPV4_DELTA	40	/* IPv4 hdr + TCP hdr */
-#define WDI_ULSO_IPV6_DELTA	60	/* IPv6 hdr + TCP hdr */
-#define WDI_ULSO_IPV4_UDP_DELTA	28	/* IPv4 hdr + UDP hdr */
-#define WDI_ULSO_IPV6_UDP_DELTA	48	/* IPv6 hdr + UDP hdr */
-
-#define WDI_IPV4_IS_TCP(iph)	((iph)->protocol == IPPROTO_TCP)
-#define WDI_IPV4_IS_UDP(iph)	((iph)->protocol == IPPROTO_UDP)
-#define WDI_IPV6_IS_TCP(iph)	(((struct ipv6hdr *)(iph))->nexthdr == IPPROTO_TCP)
-#define WDI_IPV6_IS_UDP(iph)	(((struct ipv6hdr *)(iph))->nexthdr == IPPROTO_UDP)
-
-/**
- * ipa_wdi_offload_tx_dp_per_inst() - Transmit an skb over the WLAN offload SW TX path
- * @hdl: WDI instance handle returned by ipa_wdi_init_per_inst()
- * @skb: packet to transmit; ownership transfers to IPA on success;
- *       skb->dev->mtu is used as the segmentation MTU
- *
- * For TCP and UDP packets over IPv4/IPv6, prepends an 8-byte QMAP extension
- * header (hdr_type=0x3) when IPA segmentation offload is supported by the
- * hardware.  Sets skb_shinfo()->gso_size so that ipa_tx_dp() selects the
- * pkt_init_ex_imm descriptor path which instructs IPA to perform HW
- * segmentation and checksum computation.  Non-TCP/UDP packets are forwarded
- * without QMAP encapsulation.
- *
- * The TX pipe (IPA->WLAN consumer endpoint) is resolved from the instance
- * handle so the correct pipe is chosen for multi-instance deployments
- * (e.g. IPA_CLIENT_WLAN1_CONS vs IPA_CLIENT_WLAN2_CONS).
- *
- * Must not be called from atomic context.
- *
- * Returns: 0 on success; ownership transfers to IPA
- *          -EINVAL  if handle or skb is invalid
- *          -EPERM   if the TX pipe is not yet connected
- *          -ENOMEM  if QMAP headroom cannot be reserved
- *          -EAGAIN  if IPA PM is activating (caller should stop TX queue)
- *          -ENOSPC  if the GSI descriptor ring is full. The skb is handed
- *                   back with the QMAP header pulled and gso_size restored,
- *                   ready for retry; caller should stop TX queue and restart
- *                   it from the TX-complete notify callback
- *          negative errno from ipa_tx_dp() on other transmit failures
- *
- * On every nonzero return, caller retains skb ownership.
- */
-int ipa_wdi_offload_tx_dp_per_inst(ipa_wdi_hdl_t hdl, struct sk_buff *skb)
-{
-	struct qmap_hdr qmap_hdr;
-	struct iphdr *iph;
-	struct ipa_tx_meta meta;
-	struct ipa_sw_producer_cookie cookie;
-	bool cookie_valid = false;
-	int intf_idx;
-	u16 mtu;
-	u16 skb_len;
-	u16 orig_gso_size;
-	u16 ip_dgram_len = 0;
-	int ret;
-
-	if (hdl >= IPA_WDI_INST_MAX || !ipa_wdi_ctx_list[hdl]) {
-		IPA_WDI_ERR("invalid handle %u\n", hdl);
-		return -EINVAL;
-	}
-
-	if (unlikely(!skb)) {
-		IPA_WDI_ERR("null skb\n");
-		return -EINVAL;
-	}
-
-	if (ipa_wdi_ctx_list[hdl]->tx_client == IPA_EP_NOT_ALLOCATED) {
-		IPA_WDI_ERR("TX pipe not connected for handle %u\n", hdl);
-		return -EPERM;
-	}
-
-	/*
-	 * qmap_encapsulate_skb() replaces and frees skb when it lacks QMAP
-	 * headroom. Reserve it here so every error path returns the caller's
-	 * original skb pointer.
-	 */
-	if (skb_cow_head(skb, sizeof(struct qmap_hdr))) {
-		IPA_WDI_ERR("failed to reserve %u bytes of headroom\n",
-				(unsigned int)sizeof(struct qmap_hdr));
-		return -ENOMEM;
-	}
-
-	mtu = skb->dev->mtu;
-
-	/*
-	 * Resolve a PACKET_INIT_EX SW classification cookie from the skb's
-	 * source netdev (WDI6 vp_num), mirroring the routing-rule cookie
-	 * fill in ipa_be_clientdb.c. intf_idx in the ipa3_intf registry is
-	 * the netdev ifindex (see ipa3_assign_qmapmux_intf_idx()), so it can
-	 * be read straight off the skb. Cookie layout is WDI6-specific and
-	 * only meaningful on HW v7.0+; cookie_valid tracks whether a cookie
-	 * was actually resolved for this skb.
-	 */
-	memset(&cookie, 0, sizeof(cookie));
-	if (ipa_wdi_ctx_list[hdl]->wdi_version == IPA_WDI_6 &&
-	    ipa_get_hw_type() >= IPA_HW_v7_0) {
-		intf_idx = skb->dev->ifindex;
-		cookie_valid = ipa3_get_cookie_vpnum(intf_idx, &cookie);
-	}
-
-	skb_len = skb->len;
-	orig_gso_size = skb_shinfo(skb)->gso_size;
-
-	if (ipa3_is_ulso_supported()) {
-		bool is_frag = false;
-
-		/*
-		 * Build a per-call QMAP ULSO template on the stack. segment_size
-		 * is the HW segmentation size = the L4 payload per segment; it
-		 * excludes the IP and transport (TCP/UDP) header sizes and is set
-		 * per-protocol below. gso_size is set to the same value so
-		 * ipa_tx_dp() recognises this as a GSO packet regardless of the
-		 * original packet size (needed for HW checksum offload on small
-		 * frames where the kernel skips SW csum computation).
-		 */
-		memset(&qmap_hdr, 0, sizeof(qmap_hdr));
-		qmap_hdr.next_hdr      = 1;    /* extension header present */
-		qmap_hdr.cd            = 0;    /* data packet, not command */
-		qmap_hdr.mux_id        = 0;
-		qmap_hdr.hdr_type      = 0x3;  /* ULSO extension header type */
-		qmap_hdr.zero_checksum = 0;    /* IPA computes checksum */
-		qmap_hdr.ip_id_cfg     = 0;    /* running IP ID per segment */
-
-		if (ntohs(skb->protocol) == ETH_P_IP) {
-			iph = ip_hdr(skb);
-			is_frag = ip_is_fragment(iph);
-			if (!is_frag &&
-			    (WDI_IPV4_IS_TCP(iph) || WDI_IPV4_IS_UDP(iph))) {
-				u16 delta = WDI_IPV4_IS_TCP(iph) ?
-					WDI_ULSO_IPV4_DELTA :
-					WDI_ULSO_IPV4_UDP_DELTA;
-
-				ip_dgram_len = ntohs(iph->tot_len);
-				qmap_hdr.segment_size = htons(mtu - delta);
-				skb = qmap_encapsulate_skb(skb, &qmap_hdr);
-				skb_shinfo(skb)->gso_size = mtu - delta;
-			}
-		} else if (ntohs(skb->protocol) == ETH_P_IPV6) {
-			unsigned int frag_off = 0;
-
-			iph = ip_hdr(skb);
-			is_frag = (ipv6_find_hdr(skb, &frag_off, NEXTHDR_FRAGMENT,
-				NULL, NULL) == NEXTHDR_FRAGMENT);
-			if (!is_frag &&
-			    (WDI_IPV6_IS_TCP(iph) || WDI_IPV6_IS_UDP(iph))) {
-				u16 delta = WDI_IPV6_IS_TCP(iph) ?
-					WDI_ULSO_IPV6_DELTA :
-					WDI_ULSO_IPV6_UDP_DELTA;
-
-				ip_dgram_len = ntohs(ipv6_hdr(skb)->payload_len) +
-					sizeof(struct ipv6hdr);
-				qmap_hdr.segment_size = htons(mtu - delta);
-				skb = qmap_encapsulate_skb(skb, &qmap_hdr);
-				skb_shinfo(skb)->gso_size = mtu - delta;
-			}
-		}
-
-		/*
-		 * IP-fragmented packets cannot be processed by the HW ULSO block
-		 * (HW exceptions them), so they are left unencapsulated above and
-		 * egress the plain, non-GSO path. HW checksum offload only runs on
-		 * the ULSO path, so realize the L4 checksum in SW here; otherwise
-		 * the fragment would egress with an unresolved CHECKSUM_PARTIAL
-		 * checksum.
-		 */
-		if (is_frag && skb->ip_summed == CHECKSUM_PARTIAL &&
-		    skb_checksum_help(skb))
-			IPA_WDI_ERR("frag: skb_checksum_help failed\n");
-	}
-
-	/*
-	 * Clear any stale or unset gso_size so ipa_tx_dp() does not
-	 * misidentify this packet as GSO.  Covers three cases:
-	 *   - !ipa3_is_ulso_supported(): ULSO HW absent; forward as-is.
-	 *   - ULSO supported but non-TCP/UDP (or fragment): no encapsulation.
-	 *   - ULSO supported, TCP/UDP, OOM in qmap_encapsulate_skb: the
-	 *     original skb was returned unchanged (skb->len == skb_len).
-	 * When encapsulation succeeded, skb->len grew by sizeof(qmap_hdr)
-	 * so the guard does not fire and gso_size retains the set MSS.
-	 */
-	if (skb_len == skb->len) {
-		skb_shinfo(skb)->gso_size = 0;
-	} else {
-		/*
-		 * qmap_encapsulate_skb() set packet_len_with_pad = skb->len,
-		 * which includes the 8B QMAP and the Ethernet header. The QMAP
-		 * ULSO length field must be the L2 payload only (skb->len minus
-		 * QMAP and Ethernet header), and the QMAP pad field must report
-		 * any trailing Ethernet padding (frame payload beyond the IP
-		 * datagram) so HW does not treat the pad as packet data.
-		 */
-		struct qmap_hdr *qh_ptr = (struct qmap_hdr *)skb->data;
-		u16 l2pay = skb->len - (u16)sizeof(struct qmap_hdr) - ETH_HLEN;
-
-		qh_ptr->packet_len_with_pad = htons(l2pay);
-		if (ip_dgram_len && l2pay > ip_dgram_len)
-			qh_ptr->pad = (l2pay - ip_dgram_len) & 0x3f;
-	}
-
-	if (cookie_valid) {
-		memset(&meta, 0, sizeof(meta));
-		meta.sw_classification_cookie = cookie.raw;
-		meta.sw_classification_cookie_valid = true;
-	}
-
-	ret = ipa_tx_dp(ipa_wdi_ctx_list[hdl]->tx_client, skb,
-		cookie_valid ? &meta : NULL);
-	if (ret) {
-		/*
-		 * ipa_tx_dp() returns -EFAULT when ipa3_send() fails, which
-		 * itself returns -EFAULT when gsi_queue_xfer() returns
-		 * -GSI_STATUS_RING_INSUFFICIENT_SPACE.  The GSI ring running
-		 * out of descriptors is the dominant TX failure in the hot
-		 * path; map it to -ENOSPC so the vendor driver can distinguish
-		 * "descriptor ring full — stop TX queue" from hard errors and
-		 * act accordingly (call netif_stop_queue(), then restart it
-		 * from the TX-complete notify callback).
-		 */
-		if (ret == -EFAULT)
-			ret = -ENOSPC;
-		if (skb->len != skb_len)
-			skb_pull(skb, sizeof(struct qmap_hdr));
-		skb_shinfo(skb)->gso_size = orig_gso_size;
-		IPA_WDI_ERR("ipa_tx_dp failed for handle %u: %d\n", hdl, ret);
-		IPA_STATS_INC_CNT(ipa3_ctx->stats.ulso_wlan_tx_fail_pkts);
-	}
-
-	return ret;
-}
-EXPORT_SYMBOL(ipa_wdi_offload_tx_dp_per_inst);

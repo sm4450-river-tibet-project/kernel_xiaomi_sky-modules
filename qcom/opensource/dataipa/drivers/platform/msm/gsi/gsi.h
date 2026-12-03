@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ *
+ * Copyright (c) 2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef GSI_H
@@ -13,13 +14,11 @@
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/msm_gsi.h>
-#include <linux/msm_ipa.h>
 #include <linux/errno.h>
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 #include <linux/ipc_logging.h>
-#endif
 #include <linux/iommu.h>
 #include <linux/msi.h>
+#include <linux/ipa_usb.h>
 
 /*
  * The following for adding code (ie. for EMULATION) not found on x86.
@@ -31,8 +30,8 @@
 #define GSI_ASSERT() \
 	BUG()
 
-#define GSI_CHAN_MAX      75
-#define GSI_EVT_RING_MAX  70
+#define GSI_CHAN_MAX      36
+#define GSI_EVT_RING_MAX  31
 #define GSI_NO_EVT_ERINDEX 255
 #define GSI_ISR_CACHE_MAX 20
 #define MAX_CHANNELS_SHARING_EVENT_RING 2
@@ -48,34 +47,12 @@
 #define GSI_INST_RAM_FW_VER_FW_MASK                     (0x7f)
 #define GSI_INST_RAM_FW_VER_FW_SHIFT            (0)
 
-#define GSI_IRQ_2_MCS_MAPPING_ACCn_TABLE_MAXn 0x9
-
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 #define GSI_IPC_LOGGING(buf, fmt, args...) \
 	do { \
 		if (buf) \
 			ipc_log_string((buf), fmt, __func__, __LINE__, \
 				## args); \
 	} while (0)
-#else
-#define GSI_IPC_LOGGING(buf, fmt, args...)
-#endif
-
-/*
- * Optional DIAG tap. gsi.ko must not call into ipa.ko directly (ipa depends on
- * gsi, so the reverse would be a circular module dependency). Instead ipa
- * registers its ipa3_diag_log_write() here at init via gsi_register_diag_sink()
- * and clears it (NULL) at cleanup. The GSI log macros invoke it through this
- * NULL-safe pointer. __printf(2,3) matches ipa3_diag_log_write(level, fmt,...).
- */
-typedef void (*gsi_diag_sink_fn)(u8 level, const char *fmt, ...) __printf(2, 3);
-extern gsi_diag_sink_fn gsi_diag_sink;
-void gsi_register_diag_sink(gsi_diag_sink_fn fn);
-
-/* GSI diag levels mirror enum ipa_diag_log_level (ERR=0, DBG=2, LOW=3). */
-#define GSI_DIAG_LVL_ERR 0
-#define GSI_DIAG_LVL_DBG 2
-#define GSI_DIAG_LVL_LOW 3
 
 #define GSIDBG(fmt, args...) \
 	do { \
@@ -87,27 +64,15 @@ void gsi_register_diag_sink(gsi_diag_sink_fn fn);
 			GSI_IPC_LOGGING(gsi_ctx->ipc_logbuf_low, \
 				"%s:%d " fmt, ## args); \
 		} \
-		{ \
-			gsi_diag_sink_fn _s = READ_ONCE(gsi_diag_sink); \
-			if (_s) \
-				_s(GSI_DIAG_LVL_DBG, "gsi %s:%d " fmt, \
-					__func__, __LINE__, ## args); \
-		} \
 	} while (0)
 
 #define GSIDBG_LOW(fmt, args...) \
 	do { \
 		dev_dbg(gsi_ctx->dev, "%s:%d " fmt, __func__, __LINE__, \
 		## args);\
-		if (gsi_ctx && gsi_ctx->ipc_logbuf_low) { \
+		if (gsi_ctx) { \
 			GSI_IPC_LOGGING(gsi_ctx->ipc_logbuf_low, \
 				"%s:%d " fmt, ## args); \
-			{ \
-				gsi_diag_sink_fn _s = READ_ONCE(gsi_diag_sink); \
-				if (_s) \
-					_s(GSI_DIAG_LVL_LOW, "gsi %s:%d " fmt, \
-						__func__, __LINE__, ## args); \
-			} \
 		} \
 	} while (0)
 
@@ -121,11 +86,17 @@ void gsi_register_diag_sink(gsi_diag_sink_fn fn);
 			GSI_IPC_LOGGING(gsi_ctx->ipc_logbuf_low, \
 				"%s:%d " fmt, ## args); \
 		} \
-		{ \
-			gsi_diag_sink_fn _s = READ_ONCE(gsi_diag_sink); \
-			if (_s) \
-				_s(GSI_DIAG_LVL_ERR, "gsi %s:%d " fmt, \
-					__func__, __LINE__, ## args); \
+	} while (0)
+
+#define GSIERR_RL(fmt, args...) \
+	do { \
+		dev_err_ratelimited(gsi_ctx->dev, "%s:%d " fmt, __func__, __LINE__, \
+		## args);\
+		if (gsi_ctx) { \
+			GSI_IPC_LOGGING(gsi_ctx->ipc_logbuf, \
+				"%s:%d " fmt, ## args); \
+			GSI_IPC_LOGGING(gsi_ctx->ipc_logbuf_low, \
+				"%s:%d " fmt, ## args); \
 		} \
 	} while (0)
 
@@ -147,7 +118,6 @@ enum gsi_ver {
 	GSI_VER_5_2 = 11,
 	GSI_VER_5_5 = 12,
 	GSI_VER_6_0 = 13,
-	GSI_VER_7_0 = 14,
 	GSI_VER_MAX,
 };
 
@@ -207,46 +177,7 @@ enum gsi_evt_chtype {
 	GSI_EVT_CHTYPE_11AD_EV = 0x9,
 	GSI_EVT_CHTYPE_RTK_EV = 0xC,
 	GSI_EVT_CHTYPE_NTN_EV = 0xD,
-	GSI_EVT_CHTYPE_WDI3M_EV = 0xE,
 	GSI_EVT_CHTYPE_WDI3_V2_EV = 0XF,
-	GSI_EVT_CHTYPE_WDI4_EV = 0X10,
-	GSI_EVT_CHTYPE_RTK3_EV = 0x11,
-	GSI_EVT_CHTYPE_XR_EV = 0x12,
-	GSI_EVT_CHTYPE_WDI3M_V2_EV = 0x13,
-	GSI_EVT_CHTYPE_WDI5_EV = 0X14,
-	GSI_EVT_CHTYPE_WDI6_EV = 0X15,
-};
-
-enum gsi_evt_chtype_v7_0 {
-	GSI_V7_0_EVT_CHTYPE_MHI_EV = 0x0,
-	GSI_V7_0_EVT_CHTYPE_XHCI_EV = 0x1,
-	GSI_V7_0_EVT_CHTYPE_GPI_EV = 0x2,
-	GSI_V7_0_EVT_CHTYPE_XDCI_RX_EV = 0x3,
-	GSI_V7_0_EVT_CHTYPE_WDI2_EV = 0x4,
-	GSI_V7_0_EVT_CHTYPE_GCI_EV = 0x5,
-	GSI_V7_0_EVT_CHTYPE_WDI3_RX_EV = 0x6,
-	GSI_V7_0_EVT_CHTYPE_MHIP_EV = 0x7,
-	GSI_V7_0_EVT_CHTYPE_AQC_RX_EV = 0x8,
-	GSI_V7_0_EVT_CHTYPE_11AD_EV = 0x9,
-	GSI_V7_0_EVT_CHTYPE_MHIC_EV = 0xA,
-	GSI_V7_0_EVT_CHTYPE_QDSS_EV = 0xB,
-	GSI_V7_0_EVT_CHTYPE_RTK_EV = 0xC,
-	GSI_V7_0_EVT_CHTYPE_NTN3_RX_EV = 0xD,
-	GSI_V7_0_EVT_CHTYPE_WDI3M_V2_RX_EV = 0xE,
-	GSI_V7_0_EVT_CHTYPE_WDI3_V2_RX_EV = 0XF,
-	GSI_V7_0_EVT_CHTYPE_WDI4_RX_EV = 0X10,
-	GSI_V7_0_EVT_CHTYPE_RTK3_EV = 0x11,
-	GSI_V7_0_EVT_CHTYPE_NTN3_TX_EV = 0x12,
-	GSI_V7_0_EVT_CHTYPE_AQC_TX_EV = 0x13,
-	GSI_V7_0_EVT_CHTYPE_XDCI_TX_EV = 0x14,
-	GSI_V7_0_EVT_CHTYPE_WDI3_TX_EV = 0x15,
-	GSI_V7_0_EVT_CHTYPE_WDI3_V2_TX_EV = 0x16,
-	GSI_V7_0_EVT_CHTYPE_WDI3M_V2_TX_EV = 0X17,
-	GSI_V7_0_EVT_CHTYPE_WDI4_TX_EV = 0X18,
-	GSI_V7_0_EVT_CHTYPE_WDI5_RX_EV = 0X19,
-	GSI_V7_0_EVT_CHTYPE_WDI5_TX_EV = 0x1A,
-	GSI_V7_0_EVT_CHTYPE_WDI6_RX_EV = 0X1B,
-	GSI_V7_0_EVT_CHTYPE_WDI6_TX_EV = 0x1C,
 };
 
 enum gsi_evt_ring_elem_size {
@@ -254,7 +185,6 @@ enum gsi_evt_ring_elem_size {
 	GSI_EVT_RING_RE_SIZE_8B = 8,
 	GSI_EVT_RING_RE_SIZE_16B = 16,
 	GSI_EVT_RING_RE_SIZE_32B = 32,
-	GSI_EVT_RING_RE_SIZE_64B = 64,
 };
 
 /**
@@ -337,46 +267,7 @@ enum gsi_chan_prot {
 	GSI_CHAN_PROT_QDSS = 0xB,
 	GSI_CHAN_PROT_RTK = 0xC,
 	GSI_CHAN_PROT_NTN = 0xD,
-	GSI_CHAN_PROT_WDI3M = 0xE,
 	GSI_CHAN_PROT_WDI3_V2 = 0XF,
-	GSI_CHAN_PROT_WDI4 = 0X10,
-	GSI_CHAN_PROT_RTK3 = 0x11,
-	GSI_CHAN_PROT_XR = 0x12,
-	GSI_CHAN_PROT_WDI3M_V2 = 0x13,
-	GSI_CHAN_PROT_WDI5 = 0x14,
-	GSI_CHAN_PROT_WDI6 = 0x15,
-};
-
-enum gsi_chan_prot_v7_0 {
-	GSI_V7_0_CHAN_PROT_MHI = 0x0,
-	GSI_V7_0_CHAN_PROT_XHCI = 0x1,
-	GSI_V7_0_CHAN_PROT_GPI = 0x2,
-	GSI_V7_0_CHAN_PROT_XDCI_RX = 0x3,
-	GSI_V7_0_CHAN_PROT_WDI2 = 0x4,
-	GSI_V7_0_CHAN_PROT_GCI = 0x5,
-	GSI_V7_0_CHAN_PROT_WDI3_RX = 0x6,
-	GSI_V7_0_CHAN_PROT_MHIP = 0x7,
-	GSI_V7_0_CHAN_PROT_AQC_RX = 0x8,
-	GSI_V7_0_CHAN_PROT_11AD = 0x9,
-	GSI_V7_0_CHAN_PROT_MHIC = 0xA,
-	GSI_V7_0_CHAN_PROT_QDSS = 0xB,
-	GSI_V7_0_CHAN_PROT_RTK = 0xC,
-	GSI_V7_0_CHAN_PROT_NTN3_RX = 0xD,
-	GSI_V7_0_CHAN_PROT_WDI3M_V2_RX = 0xE,
-	GSI_V7_0_CHAN_PROT_WDI3_V2_RX = 0XF,
-	GSI_V7_0_CHAN_PROT_WDI4_RX = 0X10,
-	GSI_V7_0_CHAN_PROT_RTK3 = 0x11,
-	GSI_V7_0_CHAN_PROT_NTN3_TX = 0x12,
-	GSI_V7_0_CHAN_PROT_AQC_TX = 0x13,
-	GSI_V7_0_CHAN_PROT_XDCI_TX = 0x14,
-	GSI_V7_0_CHAN_PROT_WDI3_TX = 0x15,
-	GSI_V7_0_CHAN_PROT_WDI3_V2_TX = 0x16,
-	GSI_V7_0_CHAN_PROT_WDI3M_V2_TX = 0X17,
-	GSI_V7_0_CHAN_PROT_WDI4_TX = 0X18,
-	GSI_V7_0_CHAN_PROT_WDI5_RX = 0X19,
-	GSI_V7_0_CHAN_PROT_WDI5_TX = 0x1A,
-	GSI_V7_0_CHAN_PROT_WDI6_RX = 0x1B,
-	GSI_V7_0_CHAN_PROT_WDI6_TX = 0x1C,
 };
 
 enum gsi_max_prefetch {
@@ -651,7 +542,7 @@ enum gsi_chan_use_db_eng {
  */
 struct gsi_chan_props {
 	enum gsi_chan_prot prot;
-	enum gsi_chan_dir dir;
+	enum ipa_usb_gsi_chan_dir dir;
 	uint8_t ch_id;
 	unsigned long evt_ring_hdl;
 	enum gsi_chan_ring_elem_size re_size;
@@ -671,7 +562,6 @@ struct gsi_chan_props {
 	void (*err_cb)(struct gsi_chan_err_notify *notify);
 	void (*cleanup_cb)(void *chan_user_data, void *xfer_user_data);
 	void *chan_user_data;
-	uint8_t gsi_stats_en;
 };
 
 enum gsi_xfer_flag {
@@ -814,23 +704,20 @@ struct __packed gsi_mhi_channel_scratch {
  * @oob_mod_threshold:   Defines OOB moderation threshold. Units are in 8
  *                       ring elements.
  *                       should not ring DBs until notified of DB mode/OOB mode
- * @min_available_elements: Minimum number of available credits used for MHIC
- * 						 channels. No of coalescing context+1.
  */
 struct __packed gsi_mhi_channel_scratch_v2 {
-    uint32_t mhi_host_wp_addr_lo; /* scratch 1 = 32 bits */
+    uint32_t mhi_host_wp_addr_lo;
     uint32_t mhi_host_wp_addr_hi : 9;
     uint32_t polling_configuration : 5;
-    uint32_t rsvd1 : 18; /* end of scratch 2 */
+    uint32_t rsvd1 : 18;
     uint32_t rsvd2 : 1;
     uint32_t assert_bit40 : 1;
     uint32_t resvd3 : 5;
     uint32_t burst_mode_enabled : 1;
     uint32_t polling_mode : 1;
     uint32_t oob_mod_threshold : 5;
-    uint32_t min_available_elements : 4;
-    uint32_t resvd4 : 14; /* end of scratch 3 */
-    uint32_t resvd5; /* Scratch 4 Not configured by AP */
+    uint32_t resvd4 : 18; /* Not configured by AP */
+    uint32_t resvd5; /* Not configured by AP */
 };
 
 /**
@@ -1072,92 +959,6 @@ struct __packed gsi_11ad_tx_channel_scratch {
 	uint32_t fixed_data_buffer_size_pow_2:16;
 	uint32_t resv2:8;
 };
-
-/**
- * gsi_wdi4_wikiki_channel_scratch - WDI 4 protocol, wikiki chipset
- * SW config area of channel scratch
- *
- * @wifi_rx_rp_addr_low: Low 32 bits of Transfer ring Read Index address.
- * @wifi_rx_rp_addr_high: High 32 bits of Transer ring Read Index address.
- * @update_rp_moderation_threshold: Threshold N for Transfer ring Read Index
-           N is the number of packets that IPA will
-           process before wifi transfer ring Ri will
-           be updated.
- * @endp_metadata_reg_offset: Rx only, the offset of IPA_ENDP_INIT_HDR_METADATA_n
-            of the corresponding endpoint in 4B words from IPA
-            base address.
- * @qmap_id: Rx only, used for setting metadata register in IPA, Read only field
-            for MCS, Write for SW
- * @bank_id: TX only, used for setting BANK ID in event ring element
- * @vdev_id: TX only, used for setting VDEV ID in event ring element
- * @pmac_id: TX only, used for setting PMAC ID in event ring element
- */
-
-struct __packed gsi_wdi4_channel_scratch {
-	uint32_t wifi_rp_address_low;
-	uint32_t wifi_rp_address_high;
-	uint32_t update_rp_moderation_threshold : 5;
-	uint32_t qmap_id : 8;
-	uint32_t wds_ext_enable : 1;
-	uint32_t reserved1 : 2;
-	uint32_t endp_metadata_reg_offset : 16;
-	uint32_t rx_pkt_offset : 16;
-	uint32_t bank_id : 6;
-	uint32_t vdev_id : 8;
-	uint32_t pmac_id : 2;
-};
-
-/**
- * gsi_wdi6_channel_scratch - WDI 6 protocol
- * SW config area of channel scratch
- *
- * @wifi_rx_rp_addr_low: Low 32 bits of Transfer ring Read Index address.
- * @wifi_rx_rp_addr_high: High 32 bits of Transer ring Read Index address.
- * @update_rp_moderation_threshold: Threshold N for Transfer ring Read Index
- *         N is the number of packets that IPA will
- *         process before wifi transfer ring Ri will
- *         be updated.
- * @endp_metadata_reg_offset: Rx only, the offset of IPA_ENDP_INIT_HDR_METADATA_n
- *          of the corresponding endpoint in 4B words from IPA
- *          base address.
- * @qmap_id: Rx only, used for setting metadata register in IPA, Read only field
- *          for MCS, Write for SW
- * RX
- * +--------+--------------------------+--------------+---------------+---------------+
- * | Offset | 31 .................. 16 | 15 ...... 13 | 12 ........ 5 | 4 ......... 0 |
- * +--------+--------------------------+--------------+---------------+---------------+
- * |  0x00  |                                wifi_rp_address_low                      |
- * +--------+--------------------------+--------------+---------------+---------------+
- * |  0x04  |                                wifi_rp_address_high                     |
- * +--------+--------------------------+--------------+---------------+---------------+
- * |  0x08  | endp_metadata_reg_offset |   reserved1  |    qmap_id    | up_rp_mod_thr |
- * +--------+--------------------------+--------------+---------------+---------------+
- * |  0x0C  |         reserved2        |                 rx_pkt_offset                |
- * +--------+--------------------------+----------------------------------------------+
- * TX
- * +--------+---------------------------------------------------------+---------------+
- * | Offset | 31 .................................................. 5 | 4 ......... 0 |
- * +--------+---------------------------------------------------------+---------------+
- * |  0x00  |                           wifi_rp_address_low                           |
- * +--------+---------------------------------------------------------+---------------+
- * |  0x04  |                           wifi_rp_address_high                          |
- * +--------+---------------------------------------------------------+---------------+
- * |  0x08  |                        reserved1                        | up_rp_mod_thr |
- * +--------+---------------------------------------------------------+---------------+
- *
- */
-
-struct __packed gsi_wdi6_channel_scratch {
-	uint32_t wifi_rp_address_low;
-	uint32_t wifi_rp_address_high;
-	uint32_t update_rp_moderation_threshold : 5;
-	uint32_t qmap_id : 8;
-	uint32_t reserved1 : 3;
-	uint32_t endp_metadata_reg_offset : 16;
-	uint32_t rx_pkt_offset : 16;
-	uint32_t reserved2 : 16;
-};
-
 /**
  * gsi_wdi3_hamilton_channel_scratch - WDI 3 protocol, hamilton chipset
  * SW config area of channel scratch
@@ -1173,8 +974,6 @@ struct __packed gsi_wdi6_channel_scratch {
 			      base address.
  * @qmap_id: Rx only, used for setting metadata register in IPA, Read only field
 	     for MCS, Write for SW
- * @metadata_ver: Rx only, used to identify the offset of metadata in rx
- 				  descriptors.
  */
 
 struct __packed gsi_wdi3_v2_channel_scratch {
@@ -1182,13 +981,12 @@ struct __packed gsi_wdi3_v2_channel_scratch {
 	uint32_t wifi_rp_address_high;
 	uint32_t update_rp_moderation_threshold : 5;
 	uint32_t qmap_id : 8;
-	uint32_t metadata_ver : 1;
-	uint32_t reserved1 : 2;
+	uint32_t reserved1 : 3;
 	uint32_t endp_metadata_reg_offset : 16;
 	uint32_t rx_pkt_offset : 16;
 	uint32_t reserved2 : 6;
 	uint32_t bank_id : 6;
-	uint32_t reserved3 : 4;
+	uint32_t reserved3: 4;
 };
 
 /**
@@ -1293,7 +1091,6 @@ union __packed gsi_wdi3_channel_scratch2_reg {
  * @rtk_bar_high: Realtek bar address MSB
  * @queue_number: dma channel number in rtk
  * @fix_buff_size: buff size in KB
- * @num_queues_enabled: Total numbet of queue to be enabled
  * @rtk_buff_addr_high: buffer addr where TRE points to
  * @rtk_buff_addr_low: buffer addr where TRE points to
  *			the descriptor
@@ -1303,7 +1100,7 @@ union __packed gsi_wdi3_channel_scratch2_reg {
 	uint32_t rtk_bar_high : 9;
 	uint32_t queue_number : 5;
 	uint32_t fix_buff_size : 4;
-	uint32_t num_queues_enabled : 6;
+	uint32_t reserved1 : 6;
 	uint32_t rtk_buff_addr_high : 8;
 	uint32_t rtk_buff_addr_low;
 	uint32_t reserved2;
@@ -1336,45 +1133,18 @@ union __packed gsi_wdi3_channel_scratch2_reg {
  * @buff_addr_lsb: NTN buffer address LSB
  * @buff_addr_msb: NTN buffer address MSB
  * @fix_buff_size: buff size in log2
- * @fcs_strip_en: NTN_FCS_STRIP_EN - GSI FW subtracts 4 bytes from RX packet length (SCRATCH_1 bit 13)
  * @ioc_mod_threshold: the threshold for IOC moderation (TX)
  */
  struct __packed gsi_ntn_channel_scratch {
 	 uint32_t buff_addr_lsb;
 	 uint32_t buff_addr_msb : 8;
 	 uint32_t fix_buff_size : 4;
-	 uint32_t reserved1     : 1;
-	 uint32_t fcs_strip_en  : 1;
-	 uint32_t reserved2     : 18;
+	 uint32_t reserved1 : 20;
 	 uint32_t ioc_mod_threshold : 16;
-	 uint32_t reserved3 : 16;
+	 uint32_t reserved2 : 16;
+	 uint32_t reserved3;
 	 uint32_t reserved4;
-	 uint32_t reserved5;
  };
-
-/**
- * gsi_ntn_channel_scratch2 - NTN protocol config area of
- * channel scratch2
- *
- * @ioc_mod_threshold: the threshold for IOC moderation (TX)
- * @is_l2tp_config: Indication to GSI for L2TP configuration
- */
- struct __packed gsi_ntn_channel_scratch2 {
-	 uint32_t ioc_mod_threshold : 16;
-	 uint32_t is_l2tp_config : 1;
-	 uint32_t reserved : 15;
-};
-
-/**
- * gsi_ntn_channel_scratch2_reg - NTN channel config area of
- * channel scratch2
- */
- union __packed gsi_ntn_channel_scratch2_reg {
-	 struct __packed gsi_ntn_channel_scratch2 ntn;
-	 struct __packed {
-		 uint32_t word1;
-	 } data;
-};
 
 /**
  * gsi_channel_scratch - channel scratch SW config area
@@ -1390,8 +1160,6 @@ union __packed gsi_channel_scratch {
 	struct __packed gsi_11ad_tx_channel_scratch tx_11ad;
 	struct __packed gsi_wdi3_channel_scratch wdi3;
 	struct __packed gsi_wdi3_v2_channel_scratch wdi3_v2;
-	struct __packed gsi_wdi4_channel_scratch wdi4;
-	struct __packed gsi_wdi6_channel_scratch wdi6;
 	struct __packed gsi_mhip_channel_scratch mhip;
 	struct __packed gsi_wdi2_channel_scratch_new wdi2_new;
 	struct __packed gsi_aqc_channel_scratch aqc;
@@ -1403,29 +1171,6 @@ union __packed gsi_channel_scratch {
 		uint32_t word2;
 		uint32_t word3;
 		uint32_t word4;
-	} data;
-};
-
-/**
- * gsi_wdi_channel_scratch9 - WDI protocol SW config area of
- * channel scratch9
- * @chip_id: used for identifing the soc id in mlo only for wdi4.
- */
-
-struct __packed gsi_wdi_channel_scratch9 {
-	uint32_t chip_id:3;
-	uint32_t reserved2:29;
-};
-
-/**
- * gsi_wdi_channel_scratch3_reg - channel scratch3 SW config area
- *
- */
-
-union __packed gsi_wdi_channel_scratch9_reg {
-	struct __packed gsi_wdi_channel_scratch9 wdi;
-	struct __packed {
-		uint32_t word1;
 	} data;
 };
 
@@ -1647,7 +1392,6 @@ enum gsi_chan_state {
 	GSI_CHAN_STATE_STOPPED = 0x3,
 	GSI_CHAN_STATE_STOP_IN_PROC = 0x4,
 	GSI_CHAN_STATE_FLOW_CONTROL = 0x5,
-	GSI_CHAN_STATE_UNSUPPORTED = 0xe,
 	GSI_CHAN_STATE_ERROR = 0xf
 };
 
@@ -1683,7 +1427,6 @@ struct gsi_chan_stats {
 	unsigned long poll_ok;
 	unsigned long poll_empty;
 	unsigned long userdata_in_use;
-	unsigned long pkt_queue_fail;
 	struct gsi_chan_dp_stats dp;
 };
 
@@ -1797,7 +1540,7 @@ struct gsi_ctx {
 	struct gsi_generic_ee_cmd_debug_stats gen_ee_cmd_dbg;
 	struct mutex mlock;
 	spinlock_t slock;
-	DECLARE_BITMAP(evt_bmap, GSI_EVT_RING_MAX);
+	unsigned long evt_bmap;
 	bool enabled;
 	atomic_t num_chan;
 	atomic_t num_evt_ring;
@@ -1896,7 +1639,8 @@ struct __packed gsi_log_err {
 	uint32_t arg2:4;
 	uint32_t arg1:4;
 	uint32_t code:4;
-	uint32_t virt_idx:8;
+	uint32_t resvd:3;
+	uint32_t virt_idx:5;
 	uint32_t err_type:4;
 	uint32_t ee:4;
 };
@@ -1960,43 +1704,6 @@ struct gsi_fw_version {
     u32 fw;
 };
 
-/* Word indices within a per-channel HW stats block in GSI SHRAM.
- * 5 words x 8 bytes = 40 bytes per channel.
- * Word 0 packs two 32-bit counters; words 1-4 are full 64-bit values.
- */
-#define GSI_HW_CH_STATS_WORD_TRE_OOB_CNT	0  /* num_oob_full[31:0] | num_tre[63:32] */
-#define GSI_HW_CH_STATS_WORD_TLV_IN		1
-#define GSI_HW_CH_STATS_WORD_TLV_OUT		2
-#define GSI_HW_CH_STATS_WORD_OOB_FULL_TIME	3
-#define GSI_HW_CH_STATS_WORD_OOB_FULL_TS	4
-
-/* Bit-field masks for oob_full_time and oob_full_ts */
-#define GSI_HW_CH_STATS_TIME_VAL_BMSK		GENMASK_ULL(55, 0)
-#define GSI_HW_CH_STATS_TIME_RSVD_BMSK		GENMASK_ULL(62, 56)
-#define GSI_HW_CH_STATS_FLAG_BMSK		BIT_ULL(63)
-
-/**
- * struct gsi_hw_ch_stats - GSI v7.0 per-channel HW stats from SHRAM
- * @num_oob_full:   OOB (inbound) or FULL (outbound) state entry count (32-bit)
- * @num_tre:        number of TREs processed by MCS (32-bit)
- * @tlv_in_bytes:   TLV_IN byte counter (64-bit)
- * @tlv_out_bytes:  TLV_OUT byte counter (64-bit)
- * @oob_full_time:  [55:0] accumulated QTIMER cycles in OOB/FULL state,
- *                  [62:56] reserved, [63] F0 flag
- * @oob_full_ts:    [55:0] QTIMER timestamp of last OOB/FULL entry,
- *                  [62:56] reserved, [63] F1 flag
- */
-struct gsi_hw_ch_stats {
-	u32 num_oob_full;
-	u32 num_tre;
-	u64 tlv_in_bytes;
-	u64 tlv_out_bytes;
-	u64 oob_full_time;
-	u64 oob_full_ts;
-};
-
-int gsi_get_hw_ch_stats(unsigned long chan_hdl, struct gsi_hw_ch_stats *stats);
-
 enum gsi_generic_ee_cmd_query_retun_val {
 	GSI_GEN_EE_CMD_RETURN_VAL_FLOW_CONTROL_PRIMARY = 0,
 	GSI_GEN_EE_CMD_RETURN_VAL_FLOW_CONTROL_SECONDARY = 1,
@@ -2055,31 +1762,6 @@ struct gsi_xfer_elem {
 	uint16_t flags;
 	enum gsi_xfer_elem_type type;
 	void *xfer_user_data;
-};
-
-/**
- * struct chan_param_monitor - Channel parameters to monitor by IPA-RC
- * @ch_state: channel state
- * @prot: Channel protocol
- * @ch_id: Channel ID
- * @client: Associated client to channel
- * @re_size: Ring element size
- * @ring_len: Ring length
- * @ring_base: Ring Base pointer
- * @rp_ptr: Ring read pointer
- * @wp_ptr: Ring write pointer
- */
-struct chan_param_monitor
-{
-	enum gsi_chan_state ch_state;
-	enum gsi_chan_prot prot;
-	uint8_t ch_id;
-	enum ipa_client_type client;
-	enum gsi_chan_ring_elem_size re_size;
-	uint32_t ring_len;
-	uint32_t ring_base;
-	uint32_t rp_ptr;
-	uint32_t wp_ptr;
 };
 
 /**
@@ -2200,6 +1882,14 @@ void gsi_ring_evt_doorbell_polling_mode(unsigned long chan_hdl);
  * @Return gsi_status
  */
 int gsi_config_channel_mode(unsigned long chan_hdl, enum gsi_chan_mode mode);
+
+/**
+ * gsi_status_enabled() - Query GSI Status
+ *
+ * Returns:	true if ENABLED, false on DISABLED
+ *
+ */
+bool gsi_status_enabled(void);
 
 /**
  * gsi_queue_xfer - Peripheral should call this function
@@ -2387,19 +2077,6 @@ int gsi_write_channel_scratch(unsigned long chan_hdl,
 		union __packed gsi_channel_scratch val);
 
 /**
- * gsi_write_channel_scratch9_reg - Peripheral should call this function to
- * write to the scratch9 reg area of the channel context
- *
- * @chan_hdl:  Client handle previously obtained from
- *             gsi_alloc_channel
- * @val:       Value to write
- *
- * @Return gsi_status
- */
-int gsi_write_channel_scratch9_reg(unsigned long chan_hdl,
-		union __packed gsi_wdi_channel_scratch9_reg val);
-
-/**
  * gsi_write_channel_scratch3_reg - Peripheral should call this function to
  * write to the scratch3 reg area of the channel context
  *
@@ -2535,18 +2212,6 @@ int gsi_query_channel_db_addr(unsigned long chan_hdl,
 		uint32_t *db_addr_wp_lsb, uint32_t *db_addr_wp_msb);
 
 /**
- * gsi_get_channel_event_db_base_addr - Get the physical base addresses of
- * gsi channel doorbell and event channel doorbell
- *
- * @ch_db_base_addr: Physical base address of gsi channel doorbell register
- * @ev_db_base_addr: Physical base address of event channel doorbell register
- * @start_chan_id:   First channel index.
- * @start_evtr_id:   First event ring index.
- * @Return gsi_status
- */
-int gsi_get_channel_event_db_base_addr(uint64_t *ch_db_base_addr,
-		uint64_t *ev_db_base_addr, uint32_t start_chan_id, uint32_t start_evtr_id);
-/**
  * gsi_query_channel_info - Peripheral can call this function to query the
  * channel and associated event ring (if any) status.
  *
@@ -2571,6 +2236,20 @@ int gsi_query_channel_info(unsigned long chan_hdl,
  * @Return gsi_status
  */
 int gsi_is_channel_empty(unsigned long chan_hdl, bool *is_empty);
+
+/**
+ * gsi_is_teth_channel_empty - Teth client can call this function to query if
+ * the channel is empty. This is only applicable to GPI. "Empty" means
+ * GSI has consumed all descriptors for a TO_GSI channel and SW has
+ * processed all completed descriptors for a FROM_GSI channel.
+ *
+ * @chan_hdl:  Client handle previously obtained from gsi_alloc_channel
+ * @is_empty:  set by GSI based on channel emptiness
+ *
+ * @Return gsi_status
+ */
+int gsi_is_teth_channel_empty(unsigned long chan_hdl, bool *is_empty);
+
 
 /**
  * gsi_is_event_pending - Returns true if there is at least one event in the
@@ -2718,32 +2397,6 @@ int gsi_get_refetch_reg(unsigned long chan_hdl, bool is_rp);
 int gsi_ntn3_client_stats_get(unsigned ep_id, int scratch_id, unsigned chan_hdl);
 
 /**
- * gsi_write_ntn_channel_scratch2_reg -  Peripheral should call this function to
- * write to the ntn scratch2 reg area of the channel context
- *
- * @chan_hdl:  Client handle previously obtained from
- *			gsi_alloc_channel
- * @val:       Value to write
- *
- * @Return gsi_status
- */
-int gsi_write_ntn_channel_scratch2_reg(unsigned long chan_hdl,
-		union __packed gsi_ntn_channel_scratch2_reg val);
-
-/**
- * gsi_read_ntn_channel_scratch2_reg - Peripheral should call this function to
- * read to the ntn scratch 2 register area of the channel context
- *
- * @chan_hdl:  Client handle previously obtained from
- * 			gsi_alloc_channel
- * @val:       Read value
- *
- * @Return gsi_status
- */
-int gsi_read_ntn_channel_scratch2_reg(unsigned long chan_hdl,
-		union __packed gsi_ntn_channel_scratch2_reg *val);
-
-/**
  * gsi_get_drop_stats - get drop stats by GSI
  *
  * @ep_id: ep index
@@ -2858,14 +2511,11 @@ void gsi_update_almst_empty_thrshold(unsigned long chan_hdl, unsigned short thre
 /**
 * gsi_dump_ch_info - channel information.
 *
-* @chan_hdl: channel id
-* @ee: EE
-* @chan_param: [out] channel parameters
+* @chan_id: channel id
 *
 * @Return void
 */
-void gsi_dump_ch_info(unsigned long chan_hdl, unsigned long ee,
-			struct chan_param_monitor *chan_param);
+void gsi_dump_ch_info(unsigned long chan_hdl);
 
 /**
  * gsi_get_hw_profiling_stats() - Query GSI HW profiling stats
@@ -2952,14 +2602,6 @@ int gsi_get_peripheral_ee(void);
 
 uint32_t gsi_get_chan_stop_stm(int chan_id, int ee);
 
-enum gsi_chan_state gsi_read_chan_state(unsigned long chan_hdl, unsigned int ee);
-
-uint32_t gsi_read_chan_evt_ring_idx(unsigned long chan_hdl, unsigned int ee);
-
-enum gsi_evt_ring_state gsi_read_evt_ring_state(unsigned long chan_hdl, unsigned int ee);
-
-int gsi_cleanup_channel(unsigned long chan_hdl);
-
-int gsi_cleanup_evt_ring(unsigned long evt_ring_hdl);
+uint32_t gsi_get_outstanding_buffers(int ep_idx);
 
 #endif

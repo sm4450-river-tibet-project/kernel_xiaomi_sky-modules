@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2016-2019, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _IPAHAL_FLTRT_H_
@@ -18,8 +17,6 @@
  * @num_lcl_nhash_tbls: Number of local (sram) non-hashable tables
  * @total_sz_lcl_hash_tbls: Total size of local hashable tables
  * @total_sz_lcl_nhash_tbls: Total size of local non-hashable tables
- * @hash_bdy_start_ofst: offset to start of hash table header.
- * @nhash_bdy_start_ofst: offset to start of nhash table header.
  * @hash_hdr/nhash_hdr: OUT params for the header structures
  * @hash_bdy/nhash_bdy: OUT params for the local body structures
  */
@@ -30,8 +27,6 @@ struct ipahal_fltrt_alloc_imgs_params {
 	u32 num_lcl_nhash_tbls;
 	u32 total_sz_lcl_hash_tbls;
 	u32 total_sz_lcl_nhash_tbls;
-	u32 hash_bdy_start_ofst;
-	u32 nhash_bdy_start_ofst;
 
 	/* OUT PARAMS */
 	struct ipa_mem_buffer hash_hdr;
@@ -63,8 +58,6 @@ enum ipahal_rt_rule_hdr_type {
  * @id: Rule ID
  * @cnt_idx: Stats counter index
  * @rule: Rule info
- * @rule_type: Rule Type: ETH, IP etc
- * @hpc_fetch_len: HPC fetch length field (for inline header insertion HPC)
  */
 struct ipahal_rt_rule_gen_params {
 	enum ipa_ip_type ipt;
@@ -74,10 +67,8 @@ struct ipahal_rt_rule_gen_params {
 	u32 hdr_ofst;
 	u32 priority;
 	u32 id;
-	u16 cnt_idx;
+	u8 cnt_idx;
 	const struct ipa_rt_rule_i *rule;
-	enum ipa_fltrt_rule_type rule_type;
-	u8 hpc_fetch_len;
 };
 
 /*
@@ -95,10 +86,6 @@ struct ipahal_rt_rule_gen_params {
  * @ttl_update: bool to indicate whether TTL update is needed or not.
  * @qos_class: QOS classification value.
  * @skip_ingress: bool to skip ingress policing.
- * @esp_after_udp: bool to handle ESP fater UDP rules
- * @hpc_fetch_len: HPC fetch length field (for inline header insertion HPC)
- * @stats_cnt_idx: stats cnt index
- * @rule_type: Rule type: IP, ETH, NonIP etc.
  * @eq_attrib: Equations and their params in the rule
  * @rule_size: Rule size in memory
  */
@@ -110,15 +97,11 @@ struct ipahal_rt_rule_entry {
 	u32 priority;
 	bool retain_hdr;
 	u32 id;
-	u16 cnt_idx;
+	u8 cnt_idx;
 	u8 close_aggr_irq_mod;
 	u8 ttl_update;
 	u8 qos_class;
 	u8 skip_ingress;
-	u8 esp_after_udp;
-	u8 hpc_fetch_len;
-	u16 stats_cnt_idx;
-	enum ipa_fltrt_rule_type rule_type;
 	struct ipa_ipfltri_rule_eq eq_attrib;
 	u32 rule_size;
 };
@@ -131,16 +114,14 @@ struct ipahal_rt_rule_entry {
  * @id: Rule ID
  * @cnt_idx: Stats counter index
  * @rule: Rule info
- * @rule_type: Rule Type: ETH, IP etc
  */
 struct ipahal_flt_rule_gen_params {
 	enum ipa_ip_type ipt;
 	u32 rt_tbl_idx;
 	u32 priority;
 	u32 id;
-	u16 cnt_idx;
+	u8 cnt_idx;
 	const struct ipa_flt_rule_i *rule;
-	enum ipa_fltrt_rule_type rule_type;
 };
 
 /*
@@ -155,7 +136,7 @@ struct ipahal_flt_rule_entry {
 	struct ipa_flt_rule_i rule;
 	u32 priority;
 	u32 id;
-	u16 cnt_idx;
+	u8 cnt_idx;
 	u32 rule_size;
 };
 
@@ -205,11 +186,8 @@ u32 ipahal_get_low_hdl_id(void);
  */
 u32 ipahal_get_high_hdl_id(void);
 
-/* Is the given counter ID valid for the supplied maximum. */
-static inline bool ipahal_is_rule_cnt_id_valid(u16 cnt_id, u16 max_cnt_id)
-{
-	return cnt_id >= 1 && cnt_id <= max_cnt_id;
-}
+/* used for query check and associated with rt/flt rules */
+bool ipahal_is_rule_cnt_id_valid(u8 cnt_id);
 
 /* max rule id for stats */
 bool ipahal_get_max_stats_rule_id(void);

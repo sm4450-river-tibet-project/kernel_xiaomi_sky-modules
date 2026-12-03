@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _IPAHAL_H_
@@ -34,11 +34,8 @@ enum ipahal_imm_cmd_name {
 	IPA_IMM_CMD_TABLE_DMA,
 	IPA_IMM_CMD_IP_V6_CT_INIT,
 	IPA_IMM_CMD_IP_PACKET_INIT_EX,
-	IPA_IMM_CMD_SHAPING_CONTROL,
-	IPA_IMM_CMD_TABLE_WRITE,
 	IPA_IMM_CMD_MAX,
 };
-
 
 /* Immediate commands abstracted structures */
 
@@ -225,37 +222,6 @@ struct ipahal_imm_cmd_table_dma {
 };
 
 /*
- * struct ipahal_imm_cmd_table_dma_v7_0 - TABLE_DMA cmd payload
- * Perform DMA operation on NAT and IPV6 connection tracking related mem
- * addresses. Copy data into different locations within IPv6CT and NAT
- * associated tbls. (For add/remove NAT rules)
- * @table_index: NAT tbl index. Defines the tbl on which to perform DMA op.
- * @table_Select: Base addr to which the DMA operation should be performed:
- *   00: NAT/v4 connection tracking Table
- *   01: NAT/v4 connection tracking Index Table
- *   10: IPv6 connection tracking Table
- * @offset_within_entry: Byte offset within entry
- * @entry_index: NAT/Connection tracking Entry index
- * @data: data to be written
- * @cache_entry_evict: Evict corresponding NAT/CT entry info in the cache
- * @no_write: Skip Write operation, allowing cache entry eviction without update
- * @cache_entry_hash_value: Hash value identifying the NAT/CT cache info for eviction
- * @write_bitmask: Specifies which bits will be written, for example 0x03
- *   means that only two least significant bits will be updated
- */
-struct ipahal_imm_cmd_table_dma_v7_0 {
-    u8 table_index;
-    u8 table_Select;
-    u8 offset_within_entry;
-    u16 entry_index;
-    u16 data;
-    bool cache_entry_evict;
-    bool no_write;
-    u16 cache_entry_hash_value;
-    u16 write_bitmask;
-};
-
-/*
  * struct ipahal_imm_cmd_ip_packet_init - IP_PACKET_INIT cmd payload
  * Configuration for specific IP pkt. Shall be called prior to an IP pkt
  *  data. Pkt will not go through IP pkt processing.
@@ -275,31 +241,19 @@ struct ipahal_imm_cmd_ip_packet_init {
  * @hdr_removal_insertion_disable: true - disabled, false - enabled
  * @cs_disable: true - disabled, false - enabled
  * @quota_tethering_stats_disable: true - disabled, false - enabled
- * fields @flt_rt_tbl_idx - @flt_retain_hdr, @flt_rule_type are a logical software translation
+ * fields @flt_rt_tbl_idx - @flt_retain_hdr are a logical software translation
  * of ipa5_0_flt_rule_hw_hdr/ipa5_5_flt_rule_hw_hdr
- * fields @rt_pipe_dest_idx - @rt_system, @rt_hpc_fetch_len are a logical software translation
+ * fields @rt_pipe_dest_idx - @rt_system are a logical software translation
  * ipa5_0_rt_rule_hw_hdr/ipa5_5_flt_rule_hw_hdr
  * @dpl_disable: true - disabled, false - enabled, valid from IPAv5_5.
  * @flt_ext_hdr: true - flt ext_hdr enabled, false - disabled. Note all fields of
  * ext header are valid in immediate command irrespective of this flag.
- * fields @flt_ttl - @flt_esp_after_udp are a logical software translation
- * of ipa6_0_flt_rule_hw_hdr_ext.
+ * fields @flt_ttl - @flt_qos_class are a logical software translation
+ * of ipa5_5_flt_rule_hw_hdr_ext.
  * @rt_ext_hdr: true - rt ext_hdr enabled, false - disabled. Note all fields of
  * ext header are valid in immediate command irrespective of this flag.
- * fields @rt_ttl - @rt_esp_after_udp are a logical software translation
- * ipa6_0_rt_rule_hw_hdr_ext
- * @conn_track_nat_stats_direction: CT/NAT "All Packets" Stats direction (0=SrcNAT, 1=DstNAT)
- * @conn_track_nat_stats_ip_type: CT/NAT "All Packets" Stats IP type: (0=IPv4, 1=IPv6)
- * @traffic_mode: Traffic mode:
- *   0: Non-DMA IP mode
- *   1: Non-DMA Ethernet mode
- *   2: Non-DMA Unstructured mode
- *   3: DMA
- * @leading_header_size: size of header before the packet/message,
- *   the offset to the traffic mode content (e.g., size of L2 header or L2 without Ethernet)
- * @conn_track_nat_stats_counter_idx: Set the packet's CT/NAT "All Packets" Stats Counter index.
- *   0 means not valid.
- * @sw_classification_cookie: Default Producer Classification SW Cookie value
+ * fields @rt_ttl - @rt_skip_ingress are a logical software translation
+ * ipa5_5_rt_rule_hw_hdr_ext
  */
 struct ipahal_imm_cmd_ip_packet_init_ex {
 	bool frag_disable;
@@ -310,7 +264,7 @@ struct ipahal_imm_cmd_ip_packet_init_ex {
 	bool cs_disable;
 	bool quota_tethering_stats_disable;
 	u8 flt_rt_tbl_idx;
-	u16 flt_stats_cnt_idx;
+	u8 flt_stats_cnt_idx;
 	u8 flt_priority;
 	bool flt_close_aggr_irq_mod;
 	u8 flt_action;
@@ -318,7 +272,7 @@ struct ipahal_imm_cmd_ip_packet_init_ex {
 	bool flt_set_metadata;
 	bool flt_retain_hdr;
 	u8 rt_pipe_dest_idx;
-	u16 rt_stats_cnt_idx;
+	u8 rt_stats_cnt_idx;
 	u8 rt_priority;
 	bool rt_close_aggr_irq_mod;
 	u16 rt_hdr_offset;
@@ -329,21 +283,10 @@ struct ipahal_imm_cmd_ip_packet_init_ex {
 	bool flt_ext_hdr;
 	bool flt_ttl;
 	u8 flt_qos_class;
-	bool flt_esp_after_udp;
 	bool rt_ext_hdr;
 	bool rt_ttl;
 	u8 rt_qos_class;
 	bool rt_skip_ingress;
-	bool rt_esp_after_udp;
-	u8 flt_rule_type;
-	u8 rt_rule_type;
-	u8 rt_hpc_fetch_len;
-	bool conn_track_nat_stats_direction;
-	bool conn_track_nat_stats_ip_type;
-	enum ipa_mode_type traffic_mode;
-	u8 leading_header_size;
-	u16 conn_track_nat_stats_counter_idx;
-	u64 sw_classification_cookie;
 };
 
 /*
@@ -471,25 +414,6 @@ struct ipahal_imm_cmd_dma_task_32b_addr {
 };
 
 /*
- * struct ipahal_imm_cmd_shaping_control - Immediate cmd shaping control
- * @traffic_class_bitmap: Each bit indicates the corresponding traffic class index,
- *   starting with traffic class 1.
- * @shaped_prod_token_bucket_reinit_bitmap: Each bit indicates the corresponding
- *   shaped producer index whose token bucket will be reinitialized.
- * @traffic_class_operation: Operation is one of the following:
- *   0: Unhalt + reinit token bucket (traffic classes)
- *   1: Halt (traffic classes)
- *   2: Flush (traffic classes)
- *   3: Unhalt (no change to token bucket)
- *   4: Flush to traffic class threshold (to byte and packet limit)
- */
-struct ipahal_imm_cmd_shaping_control {
-	u64 traffic_class_bitmap[2];
-	u16 shaped_prod_token_bucket_reinit_bitmap;
-	u8 traffic_class_operation;
-};
-
-/*
  * struct ipahal_imm_cmd_pyld - Immediate cmd payload information
  * @len: length of the buffer
  * @opcode: opcode of the immediate command
@@ -500,17 +424,6 @@ struct ipahal_imm_cmd_pyld {
 	u16 len;
 	u16 opcode;
 	u8 data[0];
-};
-
-
-/*
- * struct ipahal_reg_read_imm_cmd_pyld - Reg read immediate command pyld
- * @cmd: dummy register read memory
- * @cmd_pyld: payload pointer to register read imm cmd
- */
-struct ipahal_reg_read_imm_cmd_pyld {
-	struct ipa_mem_buffer cmd;
-	struct ipahal_imm_cmd_pyld *cmd_pyld;
 };
 
 
@@ -558,36 +471,6 @@ void ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe(
 	u64 pipe_dest_idx);
 
 /*
- * ipa_imm_cmd_modify_ip_packet_init_ex_cookie() -
- *   Modify ip_packet_init_ex immediate command sw_classification_cookie
- *   field (HW v7.0+ only, no-op on earlier HW)
- * This function modifies an existing imm cmd buffer
- * @cmd_data: [in] Constructed immediate command buffer data
- * @cookie: [in] SW classification cookie value to set
- */
-void ipa_imm_cmd_modify_ip_packet_init_ex_cookie(
-	const void *cmd_data,
-	u64 cookie);
-
-/*
- * ipa_imm_cmd_modify_ip_packet_init_ex_ulso() -
- *   Modify ip_packet_init_ex immdiate command ULSO fields
- * This function modifies an existing imm cmd buffer
- * @ep: [in] pipe index
- */
-void ipa_imm_cmd_modify_ip_packet_init_ex_ulso(
-	u32 ep);
-
-/*
- * ipa_imm_cmd_modify_ip_packet_init_ex_eth() -
- *   Modify ip_packet_init_ex immediate command ETH fields
- * This function modifies an existing imm cmd buffer
- * @ep: [in] pipe index
- */
-void ipa_imm_cmd_modify_ip_packet_init_ex_eth(
-	u32 ep);
-
-/*
  * ipahal_construct_nop_imm_cmd() - Construct immediate comamnd for NO-Op
  * Core driver may want functionality to inject NOP commands to IPA
  *  to ensure e.g., PIPLINE clear before someother operation.
@@ -629,8 +512,6 @@ enum ipahal_pkt_status_opcode {
 	IPAHAL_PKT_STATUS_OPCODE_LOG,
 	IPAHAL_PKT_STATUS_OPCODE_DCMP,
 	IPAHAL_PKT_STATUS_OPCODE_PACKET_2ND_PASS,
-	IPAHAL_PKT_STATUS_OPCODE_PACKET_3RD_PASS,
-	IPAHAL_PKT_STATUS_OPCODE_PACKET_4TH_PASS,
 };
 
 /*
@@ -652,7 +533,6 @@ enum ipahal_pkt_status_exception {
 	IPAHAL_PKT_STATUS_EXCEPTION_PACKET_THRESHOLD,
 	IPAHAL_PKT_STATUS_EXCEPTION_TTL,
 	IPAHAL_PKT_STATUS_EXCEPTION_FRAG_RULE_MISS,
-	IPAHAL_PKT_STATUS_EXCEPTION_IPV4_CHECKSUM,
 	IPAHAL_PKT_STATUS_EXCEPTION_SW_FILT,
 	/*
 	 * NAT and IPv6CT have the same value at HW.
@@ -660,17 +540,11 @@ enum ipahal_pkt_status_exception {
 	 */
 	IPAHAL_PKT_STATUS_EXCEPTION_NAT,
 	IPAHAL_PKT_STATUS_EXCEPTION_IPV6CT,
-	IPAHAL_PKT_STATUS_EXCEPTION_MTU,
 	IPAHAL_PKT_STATUS_EXCEPTION_UCP,
 	IPAHAL_PKT_STATUS_EXCEPTION_INVALID_PIPE,
 	IPAHAL_PKT_STATUS_EXCEPTION_RQOS,
-	IPAHAL_PKT_STATUS_EXCEPTION_DECAPS,
-	IPAHAL_PKT_STATUS_EXCEPTION_EXCEED_MTU,
 	IPAHAL_PKT_STATUS_EXCEPTION_HDRI,
-	IPAHAL_PKT_STATUS_EXCEPTION_FRAG_PKT_IPSEC_TRSPT_MODE,
 	IPAHAL_PKT_STATUS_EXCEPTION_CSUM,
-	IPAHAL_PKT_STATUS_EXCEPTION_DROP_UL,
-	IPAHAL_PKT_STATUS_EXCEPTION_DROP_DL,
 	IPAHAL_PKT_STATUS_EXCEPTION_MAX,
 };
 
@@ -747,18 +621,6 @@ enum ipahal_pkt_status_nat_type {
 };
 
 /*
- * struct ipahal_pkt_status_packet_type - Type of Packet
- * @non_dma: 0 - DMA, 1 - Non-DMA
- * @no_eth: 0 - ETH header, 1 - No ETH header
- * @ip_type: 0 - Undetermined, 1 - IPv4, 2 - IPv6, 3 - Non-IP
- */
-struct ipahal_pkt_status_packet_type {
-	bool non_dma;
-	bool no_eth;
-	uint8_t ip_type;
-};
-
-/*
  * struct ipahal_pkt_status - IPA status packet abstracted payload.
  *  This structure describes the status packet fields for the
  *   following statuses: IPA_STATUS_PACKET, IPA_STATUS_DROPPED_PACKET,
@@ -803,7 +665,6 @@ struct ipahal_pkt_status_packet_type {
  * @endp_src_idx: Source end point index.
  * @endp_dest_idx: Destination end point index.
  *  Not valid in case of exception
- * @flt_tbl_idx: Index of flt tbl that contains the rule on which was a match
  * @rt_tbl_idx: Index of rt tbl that contains the rule on which was a match
  * @seq_num: Per source endp unique packet sequence number
  * @frag_rule: Frag rule index in H/W frag table in case of frag hit
@@ -826,14 +687,6 @@ struct ipahal_pkt_status_packet_type {
  * @ingress_tc: Ingress traffic class index.
  * @egress_tc: Egress traffic class index.
  * @pd: router disabled ingress policer.
- * @pure_ack: Indicates pure ack TCP packet.
- * @syn: Indicates TCP syn packet.
- * @fin_rst: Indicates TCP fin/rst packet.
- * @protocol_encoding: Defines the packet protocol:
- * 	0 – None (protocol encoding is not set)
- * 	1 – TCP
- * 	2 – UDP
- * 	3 – ICMP/ IPv6-ICMP (note that Status Mask already has an IPv4/IPv6 bit)
  */
 struct ipahal_pkt_status {
 	u64 tag_info;
@@ -862,7 +715,6 @@ struct ipahal_pkt_status {
 	u16 hdr_offset;
 	u8 endp_src_idx;
 	u8 endp_dest_idx;
-	u8 flt_tbl_idx;
 	u8 rt_tbl_idx;
 	u8 seq_num;
 	u8 frag_rule;
@@ -882,16 +734,6 @@ struct ipahal_pkt_status {
 	u8 ingress_tc;
 	u8 egress_tc;
 	bool pd;
-	bool pure_ack;
-	bool syn;
-	bool fin_rst;
-	u8 protocol_encoding;
-	u8 hpc;
-	struct ipahal_pkt_status_packet_type packet_type;
-	bool nat_cache_hit;
-	bool nat_or_ct;
-	u8 num_vlan_tags;
-	u8 metadata_origin;
 };
 
 /*
@@ -906,7 +748,6 @@ struct ipahal_pkt_status_thin {
 	enum ipahal_pkt_status_exception exception;
 	u32 metadata;
 	u8 endp_src_idx;
-	u64 tag_info;
 	bool ucp;
 };
 
@@ -967,27 +808,20 @@ void ipahal_cp_hdr_to_hw_buff(void *base, u32 offset, u8 *hdr, u32 hdr_len);
  */
 int ipahal_cp_proc_ctx_to_hw_buff(enum ipa_hdr_proc_type type,
 		void *base, u32 offset, u32 hdr_len,
-		bool is_hdr_proc_ctx, dma_addr_t phys_base,
 		u64 hdr_base_addr,
 		struct ipa_hdr_offset_entry *offset_entry,
 		struct ipa_l2tp_hdr_proc_ctx_params *l2tp_params,
 		struct ipa_eogre_hdr_proc_ctx_params *eogre_params,
-		struct ipa_ipsec_params *ipsec_params,
 		struct ipa_eth_II_to_eth_II_ex_procparams *generic_params,
-		struct ipa_wwan_to_eth_II_ex_procparams *generic_params_v2,
-		struct ipa_producer_cookie_procparams *cookie_params,
-		struct ipa_pdn_dscp_procparams *pdn_dscp_params,
-		bool is_64, bool is_cookie_valid);
+		bool is_64);
 
 /*
  * ipahal_get_proc_ctx_needed_len() - calculates the needed length for addition
  * of header processing context according to the type of processing context
  * @type: header processing context type (no processing context,
  *	IPA_HDR_PROC_ETHII_TO_ETHII etc.)
- * @is_cookie_valid: if true, append SW producer cookie TLV
  */
-int ipahal_get_proc_ctx_needed_len(enum ipa_hdr_proc_type type,
-		bool is_cookie_valid);
+int ipahal_get_proc_ctx_needed_len(enum ipa_hdr_proc_type type);
 
 int ipahal_init(enum ipa_hw_type ipa_hw_type, void __iomem *base,
     u32 ipa_cfg_offset, struct device *ipa_pdev);

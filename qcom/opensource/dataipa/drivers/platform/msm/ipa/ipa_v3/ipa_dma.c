@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 
@@ -13,14 +12,13 @@
 #include <linux/mutex.h>
 #include "ipa.h"
 #include <linux/msm_gsi.h>
-#include <linux/mhi_dma.h>
 #include <linux/dmapool.h>
 #include "ipa_i.h"
 #include "gsi.h"
 
 #define IPA_DMA_POLLING_MIN_SLEEP_RX 1010
 #define IPA_DMA_POLLING_MAX_SLEEP_RX 1050
-#define IPA_DMA_SYS_DESC_MAX_FIFO_SZ 0x1FC0
+#define IPA_DMA_SYS_DESC_MAX_FIFO_SZ 0x7FF8
 #define IPA_DMA_MAX_PKT_SZ 0xFFFF
 #define IPA_DMA_DUMMY_BUFF_SZ 8
 #define IPA_DMA_PREFETCH_WA_THRESHOLD 9
@@ -35,21 +33,14 @@
 			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, IPADMA_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPADMA_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(IPADMA_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				IPADMA_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
 #define IPADMA_ERR(fmt, args...) \
@@ -60,20 +51,6 @@
 			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPADMA_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
-	} while (0)
-
-#define IPADMA_ERR_RL(fmt, args...) \
-	do { \
-		pr_err_ratelimited_ipa(IPADMA_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
-		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf(), \
-			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
-		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-			IPADMA_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPADMA_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPADMA_FUNC_ENTRY() \
@@ -82,14 +59,14 @@
 #define IPADMA_FUNC_EXIT() \
 	IPADMA_DBG_LOW("EXIT\n")
 
+#ifdef CONFIG_DEBUG_FS
 #define IPADMA_MAX_MSG_LEN 1024
 static char dbg_buff[IPADMA_MAX_MSG_LEN];
-#ifdef CONFIG_DEBUG_FS
 static void ipa3_dma_debugfs_init(void);
 static void ipa3_dma_debugfs_destroy(void);
 #else
-static int ipa3_dma_sysfs_init(void);
-static void ipa3_dma_sysfs_destroy(void);
+static void ipa3_dma_debugfs_init(void) {}
+static void ipa3_dma_debugfs_destroy(void) {}
 #endif
 
 /**
@@ -392,11 +369,7 @@ int ipa_dma_init(void)
 		res = -EPERM;
 		goto fail_async_cons;
 	}
-#ifdef CONFIG_DEBUG_FS
 	ipa3_dma_debugfs_init();
-#else
-	ipa3_dma_sysfs_init();
-#endif
 	ipa3_dma_ctx = ipa_dma_ctx_t;
 	ipa_dma_init_refcnt_ctrl->ref_cnt = 1;
 	IPADMA_DBG("ASYNC MEMCPY pipes are connected\n");
@@ -444,7 +417,7 @@ int ipa_dma_enable(void)
 	}
 	mutex_lock(&ipa3_dma_ctx->enable_lock);
 	if (ipa3_dma_ctx->enable_ref_cnt > 0) {
-		IPADMA_ERR_RL("Already enabled refcnt=%d\n",
+		IPADMA_ERR("Already enabled refcnt=%d\n",
 			ipa3_dma_ctx->enable_ref_cnt);
 		ipa3_dma_ctx->enable_ref_cnt++;
 		mutex_unlock(&ipa3_dma_ctx->enable_lock);
@@ -1090,11 +1063,8 @@ void ipa_dma_destroy(void)
 	if (res)
 		IPADMA_ERR("teardown IPADMA SYNC PROD failed\n");
 	ipa3_dma_ctx->ipa_dma_sync_prod_hdl = 0;
-#ifdef CONFIG_DEBUG_FS
+
 	ipa3_dma_debugfs_destroy();
-#else
-	ipa3_dma_sysfs_destroy();
-#endif
 	kmem_cache_destroy(ipa3_dma_ctx->ipa_dma_xfer_wrapper_cache);
 	dma_free_coherent(ipa3_ctx->pdev, IPA_DMA_DUMMY_BUFF_SZ * 4,
 		ipa3_dma_ctx->ipa_dma_dummy_src_sync.base,
@@ -1154,50 +1124,6 @@ void ipa3_dma_async_memcpy_notify_cb(void *priv
 
 	IPADMA_FUNC_EXIT();
 }
-
-/* New dma API implementation for mhi_dma.h */
-
-int ipa_mhi_dma_memcpy_init(struct mhi_dma_function_params function)
-{
-	return ipa_dma_init();
-}
-EXPORT_SYMBOL(ipa_mhi_dma_memcpy_init);
-
-void ipa_mhi_dma_memcpy_destroy(struct mhi_dma_function_params function)
-{
-	return ipa_dma_destroy();
-}
-EXPORT_SYMBOL(ipa_mhi_dma_memcpy_destroy);
-
-int ipa_mhi_dma_sync_memcpy(u64 dest, u64 src, int len,
-		struct mhi_dma_function_params function)
-{
-	return ipa_dma_sync_memcpy(dest, src, len);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_sync_memcpy);
-
-int ipa_mhi_dma_async_memcpy(u64 dest, u64 src, int len,
-		 struct mhi_dma_function_params function,
-		 void (*user_cb)(void *user1), void *user_param)
-{
-	return ipa_dma_async_memcpy(dest, src, len, user_cb, user_param);
-}
-EXPORT_SYMBOL(ipa_mhi_dma_async_memcpy);
-
-int ipa_mhi_dma_memcpy_enable(struct mhi_dma_function_params function)
-{
-	return ipa_dma_enable();
-}
-EXPORT_SYMBOL(ipa_mhi_dma_memcpy_enable);
-
-int ipa_mhi_dma_memcpy_disable(struct mhi_dma_function_params function)
-{
-	return ipa_dma_disable();
-}
-EXPORT_SYMBOL(ipa_mhi_dma_memcpy_disable);
-
-/* End of the new dma API */
-
 
 #ifdef CONFIG_DEBUG_FS
 static struct dentry *dent;
@@ -1321,119 +1247,4 @@ static void ipa3_dma_debugfs_destroy(void)
 	debugfs_remove_recursive(dent);
 }
 
-#else /* !CONFIG_DEBUG_FS */
-
-static ssize_t dma_info_show(struct device *dev, 
-			struct device_attribute *attr, 
-			char *ubuf)
-{
-	int nbytes = 0;
-
-	if (!ipa_dma_init_refcnt_ctrl) {
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"Setup was not done\n");
-		goto completed;
-
-	}
-
-	if (!ipa3_dma_ctx) {
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"Status:\n	Not initialized (ref_cnt=%d)\n",
-			ipa_dma_init_refcnt_ctrl->ref_cnt);
-	} else {
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"Status:\n	Initialized (ref_cnt=%d)\n",
-			ipa_dma_init_refcnt_ctrl->ref_cnt);
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"	%s (ref_cnt=%d)\n",
-			(ipa3_dma_ctx->enable_ref_cnt > 0) ?
-			"Enabled" : "Disabled",
-			ipa3_dma_ctx->enable_ref_cnt);
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"Statistics:\n	total sync memcpy: %d\n	",
-			atomic_read(&ipa3_dma_ctx->total_sync_memcpy));
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"total async memcpy: %d\n	",
-			atomic_read(&ipa3_dma_ctx->total_async_memcpy));
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"total uc memcpy: %d\n	",
-			atomic_read(&ipa3_dma_ctx->total_uc_memcpy));
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"pending sync memcpy jobs: %d\n	",
-			atomic_read(&ipa3_dma_ctx->sync_memcpy_pending_cnt));
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"pending async memcpy jobs: %d\n	",
-			atomic_read(&ipa3_dma_ctx->async_memcpy_pending_cnt));
-		nbytes += scnprintf(&dbg_buff[nbytes],
-			IPADMA_MAX_MSG_LEN - nbytes,
-			"pending uc memcpy jobs: %d\n",
-			atomic_read(&ipa3_dma_ctx->uc_memcpy_pending_cnt));
-	}
-
-completed:
-	memcpy(ubuf, dbg_buff, nbytes);
-	return nbytes;
-}
-
-static ssize_t dma_info_store(struct device *dev,
-			struct device_attribute *attr,
-			const char *ubuf, size_t count)
-{
-	s8 in_num = 0;
-	int ret;
-
-	ret = kstrtos8(ubuf, 0, &in_num);
-	if(ret != 0)
-		return ret;
-
-	switch (in_num) {
-	case 0:
-		if (ipa3_dma_work_pending())
-			IPADMA_ERR("Note, there are pending memcpy\n");
-
-		atomic_set(&ipa3_dma_ctx->total_async_memcpy, 0);
-		atomic_set(&ipa3_dma_ctx->total_sync_memcpy, 0);
-		break;
-	default:
-		IPADMA_ERR("invalid argument: To reset statistics echo 0\n");
-		break;
-	}
-	return count;
-}
-
-
-static DEVICE_ATTR_RW(dma_info);
-
-static struct attribute *ipa_dma_attrs[] = {
-	&dev_attr_dma_info.attr,
-	NULL
-};
-
-const struct attribute_group ipa_dma_attr_group = {
-	.name		= "ipa_dma",
-	.attrs		= ipa_dma_attrs,
-};
-
-static int ipa3_dma_sysfs_init(void)
-{
-	int ret = -1;
-	ret = sysfs_create_group(kernel_kobj, &ipa_dma_attr_group);
-	if (ret != 0) {
-		pr_err("Fail to create IPA - DMA sysfs attribute\n");
-	}
-	return ret;		
-}
-static void ipa3_dma_sysfs_destroy(void)
-{
-	sysfs_remove_group(kernel_kobj, &ipa_dma_attr_group);
-}
-#endif
+#endif /* !CONFIG_DEBUG_FS */

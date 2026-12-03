@@ -65,7 +65,6 @@
 #define FILTERING_H_
 
 #include <stdint.h>
-#include <limits> //for std:numeric_limits
 #include "linux/msm_ipa.h"
 #include "Feature.h"
 
@@ -77,10 +76,6 @@ public:
 	bool DeleteFilteringRule(struct ipa_ioc_del_flt_rule *ruleTable);
 	bool Commit(enum ipa_ip_type ip);
 	bool Reset(enum ipa_ip_type ip);
-	bool AddEoGREMap(
-		enum ipa_ip_type     iptype,
-		union ipa_ip_params& ipaddrs );
-	bool ClrEoGREMap(void);
 };
 
 #endif

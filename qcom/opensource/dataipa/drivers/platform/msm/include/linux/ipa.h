@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _IPA_H_
@@ -19,7 +19,9 @@
 #define IPA_APPS_MAX_BW_IN_MBPS 700
 #define IPA_BW_THRESHOLD_MAX 3
 
-#define IPA_MAX_CH_STATS_SUPPORTED 6
+#define IPA_MAX_CH_STATS_SUPPORTED 5
+#define IPA_EP_ARR_SIZE 2
+#define IPA_EP_PER_REG 32
 
 /* Notifiers for rmnet driver */
 #define BUFF_ABOVE_HIGH_THRESHOLD_FOR_DEFAULT_PIPE        1
@@ -76,16 +78,16 @@ enum ipa_ipv6ct_en_type {
 /**
  * enum ipa_mode_type - mode setting type in IPA end-point
  * @BASIC: basic mode
- * @IPA_NON_DMA_ETHERNET: Triggers IPA HW L2 header pasring
- * @IPA_NON_DMA_UNSTRUCTURED:
+ * @ENABLE_FRAMING_HDLC: not currently supported
+ * @ENABLE_DEFRAMING_HDLC: not currently supported
  * @DMA: all data arriving IPA will not go through IPA logic blocks, this
  *  allows IPA to work as DMA for specific pipes.
  */
 enum ipa_mode_type {
-	IPA_BASIC			= 0x0,
-	IPA_NON_DMA_ETHERNET		= 0x1,
-	IPA_NON_DMA_UNSTRUCTURED	= 0x2,
-	IPA_DMA				= 0x3,
+	IPA_BASIC,
+	IPA_ENABLE_FRAMING_HDLC,
+	IPA_ENABLE_DEFRAMING_HDLC,
+	IPA_DMA,
 };
 
 /**
@@ -139,43 +141,6 @@ enum ipa_dp_evt_type {
 enum hdr_total_len_or_pad_type {
 	IPA_HDR_PAD = 0,
 	IPA_HDR_TOTAL_LEN = 1,
-};
-
-/**
- * enum ipa_rmnet_tx_queue: RMNET TX queue numbers
- * (regular traffic is unmapped: skb->queue_mapping = 0)
- * IPA_RMNET_TX_QUEUE_DEFAULT: regular traffic
- * IPA_RMNET_TX_QUEUE_V2X: V2X traffic
- * IPA_RMNET_TX_QUEUE_ETH_PDU: Eth PDU traffic
- * IPA_RMNET_TX_QUEUE_IPSEC_ENCAP: traffic for HW offloaded IPsec encapsulation
- * IPA_RMNET_TX_QUEUE_IPSEC_DECAP: traffic for HW offloaded IPsec decapsulation
- * IPA_RMNET_TX_QUEUE_MAX: enum size, for error reporting and boundaries
- */
-enum ipa_rmnet_tx_queue {
-	IPA_RMNET_TX_QUEUE_DEFAULT = 0,
-	IPA_RMNET_TX_QUEUE_V2X,
-	IPA_RMNET_TX_QUEUE_ETH_PDU = IPA_RMNET_TX_QUEUE_V2X,
-	IPA_RMNET_TX_QUEUE_IPSEC_ENCAP,
-	IPA_RMNET_TX_QUEUE_IPSEC_DECAP,
-	IPA_RMNET_TX_QUEUE_MAX = U16_MAX - 1,
-};
-
-/**
- * enum ipa_rmnet_rx_queue - RMNET RX queue numbers
- * IPA_RMNET_RX_QUEUE_DEFAULT: regular traffic
- * IPA_RMNET_RX_QUEUE_V2X: V2X traffic
- * IPA_RMNET_RX_QUEUE_ETH_PDU: Eth PDU traffic
- * IPA_RMNET_RX_QUEUE_IPSEC: traffic after HW offloaded IPsec decapsulation
- * IPA_RMNET_RX_QUEUE_IPSEC_DECAP: exception after/during HW offloaded IPsec decapsulation
- * IPA_RMNET_RX_QUEUE_MAX: enum size, for error reporting and boundaries
- */
-enum ipa_rmnet_rx_queue {
-	IPA_RMNET_RX_QUEUE_DEFAULT = 0,
-	IPA_RMNET_RX_QUEUE_V2X,
-	IPA_RMNET_RX_QUEUE_ETH_PDU = IPA_RMNET_RX_QUEUE_V2X,
-	IPA_RMNET_RX_QUEUE_IPSEC,
-	IPA_RMNET_RX_QUEUE_IPSEC_ERROR,
-	IPA_RMNET_RX_QUEUE_MAX = U16_MAX - 1,
 };
 
 /**
@@ -320,19 +285,10 @@ struct ipa_ep_cfg_hdr_ext {
  *		This parameter is valid for Mode=DMA and not valid for
  *		Mode=Basic
  *		Valid for Input Pipes only (IPA Consumer)
- * @drbip_en:	Set bit to indicate HPS-sequence configured on this pipe passes
- *		through DRBIP-accelerator. can only be set if BEARER_CNTX_ENABLE field
- *		for same consumer is set as well. Valid for consumer pipes only.
- * @bearer_ctx_en: Set bit to allow support for deciphering (or ciphering)
- *		and/or integrity-protection (DRBIP) for packets on this consumer pipe.
- *		Deciphering/ciphering/IP-check will never be executed on pipes
- *		with this bit off. Valid for consumer pipes only.
  */
 struct ipa_ep_cfg_mode {
 	enum ipa_mode_type mode;
 	enum ipa_client_type dst;
-	bool drbip_en;
-	bool bearer_ctx_en;
 };
 
 /**
@@ -540,7 +496,6 @@ struct ipa_ep_cfg_cfg {
  * producer.
  * @egress_tc_highest: Highest egress traffic-class index assignes to this
  * producer.
- * @error_qmap_en: Enable IPsec error QMAP header insertion.
  */
 struct ipa_ep_cfg_prod_cfg {
 	u8 tx_instance;
@@ -550,7 +505,6 @@ struct ipa_ep_cfg_prod_cfg {
 	u8 max_output_size;
 	u8 egress_tc_lowest;
 	u8 egress_tc_highest;
-	bool error_qmap_en;
 };
 
 /**
@@ -745,16 +699,12 @@ struct ipa_rx_intf {
  * @excp_pipe:	exception packets should be routed to this pipe
  * @num_props:	number of ext properties
  * @prop:	the ext properties array
- * @vpnum_valid:	is vpnum field valid?
- * @vpnum:	virtual port number tied to the interface
  */
 struct ipa_ext_intf {
 	bool excp_pipe_valid;
 	enum ipa_client_type excp_pipe;
 	u32 num_props;
 	struct ipa_ioc_ext_intf_prop *prop;
-	bool vpnum_valid;
-	u8 vpnum;
 };
 
 /**
@@ -805,9 +755,6 @@ struct ipa_sys_connect_params {
  * struct ipa_tx_meta - metadata for the TX packet
  * @dma_address: dma mapped address of TX packet
  * @dma_address_valid: is above field valid?
- * @sw_classification_cookie: per-packet PACKET_INIT_EX SW classification
- *	cookie value (HW v7.0+ only)
- * @sw_classification_cookie_valid: is above field valid?
  */
 struct ipa_tx_meta {
 	u8 pkt_init_dst_ep;
@@ -815,8 +762,6 @@ struct ipa_tx_meta {
 	bool pkt_init_dst_ep_remote;
 	dma_addr_t dma_address;
 	bool dma_address_valid;
-	u64 sw_classification_cookie;
-	bool sw_classification_cookie_valid;
 };
 
 /**
@@ -855,8 +800,6 @@ enum ipa_voltage_level {
 	IPA_VOLTAGE_SVS,
 	IPA_VOLTAGE_NOMINAL,
 	IPA_VOLTAGE_TURBO,
-	IPA_VOLTAGE_TURBO_L1,
-	IPA_VOLTAGE_TURBO_L3,
 	IPA_VOLTAGE_MAX,
 };
 
@@ -991,7 +934,6 @@ enum ipa_irq_type {
 	IPA_DRBIP_PKT_EXCEED_MAX_SIZE_IRQ,
 	IPA_DRBIP_DATA_SCTR_CFG_ERROR_IRQ,
 	IPA_DRBIP_IMM_CMD_NO_FLSH_HZRD_IRQ,
-	IPA_ERROR_FATAL_IRQ,
 	IPA_IRQ_MAX
 };
 
@@ -1292,14 +1234,12 @@ struct ipa_wdi_db_params {
  * @is_uC_ready: uC loaded or not
  * @priv : callback cookie
  * @notify:	callback
- * @inst_id: instance id of wifi instance
  */
 typedef void (*ipa_uc_ready_cb)(void *priv);
 struct ipa_wdi_uc_ready_params {
 	bool is_uC_ready;
 	void *priv;
 	ipa_uc_ready_cb notify;
-	uint8_t inst_id;
 };
 
 /**
@@ -1376,10 +1316,8 @@ enum ipa_smmu_client_type {
 	IPA_SMMU_AP_CLIENT,
 	IPA_SMMU_WIGIG_CLIENT,
 	IPA_SMMU_WLAN1_CLIENT,
-	IPA_SMMU_WLAN2_CLIENT,
 	IPA_SMMU_ETH_CLIENT,
 	IPA_SMMU_ETH1_CLIENT,
-	IPA_SMMU_ETH2_CLIENT,
 	IPA_SMMU_CLIENT_MAX
 };
 
@@ -1493,14 +1431,6 @@ struct ipa_ipv6_nat_uc_tmpl {
 	uint64_t rsv12;
 } __packed;
 
-struct ipa_ipsec_skb_cb {
-	u32 magic	:24;
-	u32 sa_dir      :2;
-	u32 sa_idx	:6;
-};
-#define IPA_IPSEC_SKB_MAGIC 0xFF10AD
-#define IPA_IPSEC_SKB_CB(__skb) ((struct ipa_ipsec_skb_cb *)&((__skb)->cb[44]))
-
 #if IS_ENABLED(CONFIG_IPA3)
 /*
  * Configuration
@@ -1545,8 +1475,7 @@ int ipa_put_rt_tbl(u32 rt_tbl_hdl);
  */
 int ipa_register_intf(const char *name,
 	const struct ipa_tx_intf *tx,
-	const struct ipa_rx_intf *rx,
-	int intf_idx);
+	const struct ipa_rx_intf *rx);
 int ipa_deregister_intf(const char *name);
 
 /*
@@ -1881,12 +1810,6 @@ bool ipa_is_ready(void);
 void ipa_proxy_clk_vote(void);
 void ipa_proxy_clk_unvote(void);
 
-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
-int ipa_fmwk_deepsleep_entry_ipa(void);
-
-int ipa_fmwk_deepsleep_exit_ipa(void);
-#endif
-
 enum ipa_hw_type ipa_get_hw_type(void);
 
 const struct ipa_gsi_ep_config *ipa_get_gsi_ep_info(
@@ -2040,16 +1963,6 @@ int ipa_del_socksv5_conn(uint32_t handle);
 
 int ipa_mhi_handle_ipa_config_req(struct ipa_config_req_msg_v01 *config_req);
 int ipa_wigig_save_regs(void);
-
-/*
- * this function needs to be removed, but wlan driver is checking return value
- * to see if IPA is present, so we can't return -EPERM
- */
-static inline int ipa_uc_reg_rdyCB(
-	struct ipa_wdi_uc_ready_params *inout)
-{
-	return -EFAULT;
-}
 
 #else /* IS_ENABLED(CONFIG_IPA3) */
 
@@ -2290,16 +2203,6 @@ static inline bool ipa_is_ready(void)
 	return false;
 }
 
-static inline int ipa_fmwk_deepsleep_entry_ipa(void)
-{
-	return -EPERM;
-}
-
-static inline int ipa_fmwk_deepsleep_exit_ipa(void)
-{
-	return -EPERM;
-}
-
 static inline enum ipa_hw_type ipa_get_hw_type(void)
 {
 	return IPA_HW_None;
@@ -2359,7 +2262,7 @@ static inline int ipa_unregister_rmnet_ctl_cb(void)
 	return -EPERM;
 }
 
-static inline int ipa_uc_reg_rdyCB(
+static inline int ipa3_uc_reg_rdyCB(
 	struct ipa_wdi_uc_ready_params *inout)
 {
 	return -EPERM;
@@ -2540,11 +2443,6 @@ static inline struct iommu_domain *ipa_get_smmu_domain(void)
 
 static inline int ipa_disable_apps_wan_cons_deaggr(
 	uint32_t agg_size, uint32_t agg_count)
-{
-	return -EPERM;
-}
-
-static inline int ipa_uc_dereg_rdyCB(void)
 {
 	return -EPERM;
 }

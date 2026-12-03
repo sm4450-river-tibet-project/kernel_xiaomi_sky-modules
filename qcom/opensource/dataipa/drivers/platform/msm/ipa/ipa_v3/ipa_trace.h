@@ -1,22 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.​
  */
 
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM ipa
 #define TRACE_INCLUDE_FILE ipa_trace
-#include <linux/timekeeping.h>
 
 #if !defined(_IPA_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _IPA_TRACE_H
 
 #include <linux/tracepoint.h>
-#include <linux/string.h>
 
 TRACE_EVENT(
-	ipa_intr_to_poll3,
+	intr_to_poll3,
 
 	TP_PROTO(unsigned long client),
 
@@ -24,19 +22,17 @@ TRACE_EVENT(
 
 	TP_STRUCT__entry(
 		__field(unsigned long,	client)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
 		__entry->client = client;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("client=%lu UTC time %lld", __entry->client, __entry->qtime)
+	TP_printk("client=%lu", __entry->client)
 );
 
 TRACE_EVENT(
-	ipa_poll_to_intr3,
+	poll_to_intr3,
 
 	TP_PROTO(unsigned long client),
 
@@ -44,19 +40,17 @@ TRACE_EVENT(
 
 	TP_STRUCT__entry(
 		__field(unsigned long,	client)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
 		__entry->client = client;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("client=%lu UTC time %lld", __entry->client, __entry->qtime)
+	TP_printk("client=%lu", __entry->client)
 );
 
 TRACE_EVENT(
-	ipa_idle_sleep_enter3,
+	idle_sleep_enter3,
 
 	TP_PROTO(unsigned long client),
 
@@ -64,19 +58,17 @@ TRACE_EVENT(
 
 	TP_STRUCT__entry(
 		__field(unsigned long,	client)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
 		__entry->client = client;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("client=%lu UTC time %lld", __entry->client, __entry->qtime)
+	TP_printk("client=%lu", __entry->client)
 );
 
 TRACE_EVENT(
-	ipa_idle_sleep_exit3,
+	idle_sleep_exit3,
 
 	TP_PROTO(unsigned long client),
 
@@ -84,15 +76,13 @@ TRACE_EVENT(
 
 	TP_STRUCT__entry(
 		__field(unsigned long,	client)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
 		__entry->client = client;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("client=%lu UTC time %lld", __entry->client, __entry->qtime)
+	TP_printk("client=%lu", __entry->client)
 );
 
 TRACE_EVENT(
@@ -104,35 +94,13 @@ TRACE_EVENT(
 
 	TP_STRUCT__entry(
 		__field(unsigned long,	rx_pkt_cnt)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
 		__entry->rx_pkt_cnt = rx_pkt_cnt;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("rx_pkt_cnt=%lu UTC time %lld", __entry->rx_pkt_cnt, __entry->qtime)
-);
-
-TRACE_EVENT(
-	ipa_handle_rx_core,
-
-	TP_PROTO(unsigned long rx_pkt_cnt),
-
-	TP_ARGS(rx_pkt_cnt),
-
-	TP_STRUCT__entry(
-		__field(unsigned long,	rx_pkt_cnt)
-		__field(u64,	qtime)
-	),
-
-	TP_fast_assign(
-		__entry->rx_pkt_cnt = rx_pkt_cnt;
-		__entry->qtime = ktime_get_real();
-	),
-
-	TP_printk("rx_pkt_cnt=%lu UTC time %lld", __entry->rx_pkt_cnt, __entry->qtime)
+	TP_printk("rx_pkt_cnt=%lu", __entry->rx_pkt_cnt)
 );
 
 TRACE_EVENT(
@@ -144,15 +112,13 @@ TRACE_EVENT(
 
 	TP_STRUCT__entry(
 		__field(unsigned long,	rx_pkt_cnt)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
 		__entry->rx_pkt_cnt = rx_pkt_cnt;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("rx_pkt_cnt=%lu UTC time %lld", __entry->rx_pkt_cnt, __entry->qtime)
+	TP_printk("rx_pkt_cnt=%lu", __entry->rx_pkt_cnt)
 );
 
 TRACE_EVENT(
@@ -169,27 +135,24 @@ TRACE_EVENT(
 		__field(unsigned int,	len)
 		__field(unsigned int,	data_len)
 		__field(unsigned long,	rx_pkt_cnt)
-		__field(u64,	qtime)
 	),
 
 	TP_fast_assign(
-		strscpy(__get_str(name), skb->dev->name, sizeof(skb->dev->name));
+		__assign_str(name);
 		__entry->skbaddr = skb;
 		__entry->protocol = ntohs(skb->protocol);
 		__entry->len = skb->len;
 		__entry->data_len = skb->data_len;
 		__entry->rx_pkt_cnt = rx_pkt_cnt;
-		__entry->qtime = ktime_get_real();
 	),
 
-	TP_printk("dev=%s skbaddr=%p protocol=0x%04x len=%u data_len=%u rx_pkt_cnt=%lu UTC time %lld",
+	TP_printk("dev=%s skbaddr=%p protocol=0x%04x len=%u data_len=%u rx_pkt_cnt=%lu",
 		__get_str(name),
 		__entry->skbaddr,
 		__entry->protocol,
 		__entry->len,
 		__entry->data_len,
-		__entry->rx_pkt_cnt,
-		__entry->qtime)
+		__entry->rx_pkt_cnt)
 );
 
 TRACE_EVENT(
@@ -294,12 +257,12 @@ TRACE_EVENT(
 TRACE_EVENT(
 	ipa_tx_dp,
 
-	TP_PROTO(const struct sk_buff *skb, unsigned long client),
+	TP_PROTO(const struct sk_buff *skb, const char *devname, unsigned long client),
 
-	TP_ARGS(skb, client),
+	TP_ARGS(skb, devname, client),
 
 	TP_STRUCT__entry(
-		__string(name,			skb->dev->name)
+		__string(name,			devname)
 		__field(const void *,	skbaddr)
 		__field(u16,			protocol)
 		__field(unsigned int,	len)
@@ -308,11 +271,7 @@ TRACE_EVENT(
 	),
 
 	TP_fast_assign(
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		__assign_str(name);
-#else
-		__assign_str(name);
-#endif
 		__entry->skbaddr = skb;
 		__entry->protocol = ntohs(skb->protocol);
 		__entry->len = skb->len;
@@ -433,10 +392,13 @@ TRACE_EVENT(
 #endif /* _IPA_TRACE_H */
 
 /* This part must be outside protection */
-#undef TRACE_INCLUDE_PATH
+#ifndef IPA_TRACE_INCLUDE_PATH
 #ifdef CONFIG_IPA_VENDOR_DLKM
-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3
+#define IPA_TRACE_INCLUDE_PATH ../../../../sm4450-modules/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3
 #else
-#define TRACE_INCLUDE_PATH ../ipa_v3
+#define IPA_TRACE_INCLUDE_PATH ../../techpack/dataipa/drivers/platform/msm/ipa/ipa_v3
 #endif
+#endif
+
+#define TRACE_INCLUDE_PATH IPA_TRACE_INCLUDE_PATH
 #include <trace/define_trace.h>

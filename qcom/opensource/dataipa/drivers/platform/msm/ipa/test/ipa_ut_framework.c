@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/mutex.h>
@@ -901,7 +900,6 @@ static ssize_t ipa_ut_dbgfs_enable_read(struct file *file, char __user *ubuf,
 		status, strlen(status));
 }
 
-#ifdef CONFIG_IPA_UT
 /**
  * ipa_ut_framework_init() - Unit-tests framework initialization
  *
@@ -1110,4 +1108,4 @@ void ipa_ut_module_exit(void)
 	kfree(ipa_ut_ctx);
 	ipa_ut_ctx = NULL;
 }
-#endif
+

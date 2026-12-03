@@ -1,19 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef MSM_GSI_H
 #define MSM_GSI_H
 #include <linux/types.h>
 #include <linux/interrupt.h>
-
-enum gsi_chan_dir {
-	GSI_CHAN_DIR_FROM_GSI = 0x0,
-	GSI_CHAN_DIR_TO_GSI = 0x1,
-	GSI_CHAN_DIR_MAX
-};
 
 /**
  * @GSI_USE_PREFETCH_BUFS: Channel will use normal prefetch buffers if possible

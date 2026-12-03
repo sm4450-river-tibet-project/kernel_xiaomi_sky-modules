@@ -25,34 +25,20 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- *
  */
 
 #include "ipa_nat_drv.h"
 #include "ipa_nat_drvi.h"
 
-#ifdef CONFIG_ECM_CONVERGENCE
-#include <linux/in.h>
-#include <linux/mutex.h>
-#else
-#include <stdint.h>
 #include <stdio.h>
-#include <netinet/in.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <sys/ioctl.h>
 #include <stdlib.h>
+#include <netinet/in.h>
 #include <errno.h>
 #include <pthread.h>
 #include <unistd.h>
-#include <netinet/in.h>
-#endif
-
-
-
 #include <linux/msm_ipa.h>
 
 #define IPA_NAT_DEBUG_FILE_PATH "/sys/kernel/debug/ipa/ip4_nat"
@@ -82,58 +68,16 @@ static struct ipa_nat_cache *active_nat_cache_ptr = NULL;
 	(active_nat_cache_ptr->nmi == IPA_NAT_MEM_IN_SRAM) : \
 	false
 
-#ifdef CONFIG_ECM_CONVERGENCE
-extern struct mutex nat_mutex;
-#else
 extern pthread_mutex_t nat_mutex;
-#endif
 
 static ipa_nat_pdn_entry pdns[IPA_MAX_PDN_NUM];
-
-/*
- * The number of allocated PDNs is derived on demand from pdns[] rather than
- * tracked in a running counter: a PDN slot is "allocated" iff it holds a
- * non-zero entry. This keeps the count honest regardless of which path
- * populated pdns[] (WAN NAT via modify_pdn / alloc_pdn) and means table
- * creation is completely PDN-agnostic -- a connection-tracking-only table
- * (LAN2LAN) seeds no PDN and therefore reports a count of 0, with no phantom
- * PDN 0. A real WAN PDN always carries a non-zero public IP (a zero public IP
- * is rejected upstream), so a zeroed slot unambiguously means "free".
- */
-static int ipa_nati_calc_pdn_cnt(void)
-{
-	ipa_nat_pdn_entry zero_test;
-	int i, cnt = 0;
-
-	memset(&zero_test, 0, sizeof(zero_test));
-
-	for (i = 0; i < IPA_MAX_PDN_NUM; i++) {
-		if (memcmp(&pdns[i], &zero_test, sizeof(ipa_nat_pdn_entry)))
-			cnt++;
-	}
-
-	return cnt;
-}
-
+static int num_pdns = 0;
+static int Hash_token = 69;
 /*
  * ----------------------------------------------------------------------------
  * Private helpers for manipulating regular tables
  * ----------------------------------------------------------------------------
  */
-static int table_entry_is_valid_v2(
-	void* entry)
-{
-	struct ipa_nat_rule_v2* rule = (struct ipa_nat_rule_v2*) entry;
-
-	IPADBG("In\n");
-
-	IPADBG("enable(%u)\n", rule->enable);
-
-	IPADBG("Out\n");
-
-	return rule->enable;
-}
-
 static int table_entry_is_valid(
 	void* entry)
 {
@@ -148,23 +92,6 @@ static int table_entry_is_valid(
 	return rule->enable;
 }
 
-static uint16_t table_entry_get_next_index_v2(
-	void* entry)
-{
-	uint16_t result;
-	struct ipa_nat_rule_v2* rule = (struct ipa_nat_rule_v2*)entry;
-
-	IPADBG("In\n");
-
-	result = rule->next_index;
-
-	IPADBG("Next entry of %pK is %u\n", entry, result);
-
-	IPADBG("Out\n");
-
-	return result;
-}
-
 static uint16_t table_entry_get_next_index(
 	void* entry)
 {
@@ -176,26 +103,6 @@ static uint16_t table_entry_get_next_index(
 	result = rule->next_index;
 
 	IPADBG("Next entry of %pK is %u\n", entry, result);
-
-	IPADBG("Out\n");
-
-	return result;
-}
-
-static uint16_t table_entry_get_prev_index_v2(
-	void* entry,
-	uint16_t entry_index,
-	void* meta,
-	uint16_t base_table_size)
-{
-	uint16_t result;
-	struct ipa_nat_rule_v2* rule = (struct ipa_nat_rule_v2*)entry;
-
-	IPADBG("In\n");
-
-	result = rule->prev_index;
-
-	IPADBG("Previous entry of %u is %u\n", entry_index, result);
 
 	IPADBG("Out\n");
 
@@ -222,24 +129,6 @@ static uint16_t table_entry_get_prev_index(
 	return result;
 }
 
-static void table_entry_set_prev_index_v2(
-	void*    entry,
-	uint16_t entry_index,
-	uint16_t prev_index,
-	void*    meta,
-	uint16_t base_table_size)
-{
-	struct ipa_nat_rule_v2* rule = (struct ipa_nat_rule_v2*) entry;
-
-	IPADBG("In\n");
-
-	IPADBG("Previous entry of %u is %u\n", entry_index, prev_index);
-
-	rule->prev_index = prev_index;
-
-	IPADBG("Out\n");
-}
-
 static void table_entry_set_prev_index(
 	void*    entry,
 	uint16_t entry_index,
@@ -256,15 +145,6 @@ static void table_entry_set_prev_index(
 	rule->prev_index = prev_index;
 
 	IPADBG("Out\n");
-}
-
-static size_t get_nat_entry_size(enum ipa_hw_type ver)
-{
-    if (ver >= IPA_HW_v7_0) {
-        return sizeof(struct ipa_nat_rule_v2);
-    }
-
-    return sizeof(struct ipa_nat_rule);
 }
 
 /**
@@ -416,99 +296,6 @@ static uint16_t ipa_nati_calc_tcp_udp_cksum(
 	return ret;
 }
 
-static int copy_from_ipa_nat_ipv4_rule_v1_to_v2(
-    ipa_nat_ipv4_rule* nat_rule_v1,
-    ipa_nat_ipv4_rule_v2* nat_rule_v2)
-{
-    IPADBG("In\n");
-
-    nat_rule_v2->enable       = nat_rule_v1->enable;
-    nat_rule_v2->private_ip   = nat_rule_v1->private_ip;
-	nat_rule_v2->private_port = nat_rule_v1->private_port;
-	nat_rule_v2->protocol     = nat_rule_v1->protocol;
-	nat_rule_v2->public_port  = nat_rule_v1->public_port;
-	nat_rule_v2->target_ip    = nat_rule_v1->target_ip;
-	nat_rule_v2->target_port  = nat_rule_v1->target_port;
-	nat_rule_v2->pdn_index    = nat_rule_v1->pdn_index;
-	nat_rule_v2->uc_activation_index = nat_rule_v1->uc_activation_index;
-    nat_rule_v2->time_stamp = nat_rule_v1->time_stamp;
-	nat_rule_v2->s = nat_rule_v1->s;
-	nat_rule_v2->ucp = nat_rule_v1->ucp;
-	nat_rule_v2->dst_only = nat_rule_v1->dst_only;
-	nat_rule_v2->src_only = nat_rule_v1->src_only;
-
-    /* IPAv7 fields*/
-	nat_rule_v2->all_pkts_stats_cnt_index = 0;
-	nat_rule_v2->non_frag_stats_cnt_index = 0;
-	nat_rule_v2->sw_prod_classification_cookie = 0;
-	nat_rule_v2->conn_tracking = 0;
-	
-	/* Reset redirect fields to 0, matching V1 behavior where redirect is reset before adding rule */
-	nat_rule_v2->in_redirect = nat_rule_v2->out_redirect = 0;
-	
-	/* Allow both inbound and outbound traffic by default */
-	nat_rule_v2->out_allowed = nat_rule_v2->in_allowed = 1;
-
-	IPADBG("Out\n");
-
-	return 0;
-}
-
-static int table_entry_copy_from_user_v2(
-	void* entry,
-	void* user_data)
-{
-	uint32_t pub_ip_addr;
-
-	struct ipa_nat_rule_v2*     nat_entry = (struct ipa_nat_rule_v2*) entry;
-	const ipa_nat_ipv4_rule_v2* user_rule = (const ipa_nat_ipv4_rule_v2*) user_data;
-
-	IPADBG("In\n");
-
-	pub_ip_addr = pdns[user_rule->pdn_index].public_ip;
-
-	nat_entry->private_ip   = user_rule->private_ip;
-	nat_entry->private_port = user_rule->private_port;
-	nat_entry->protocol     = user_rule->protocol;
-	nat_entry->public_port  = user_rule->public_port;
-	nat_entry->target_ip    = user_rule->target_ip;
-	nat_entry->target_port  = user_rule->target_port;
-	nat_entry->pdn_index    = user_rule->pdn_index;
-	nat_entry->uc_activation_index = user_rule->uc_activation_index;
-	nat_entry->s = user_rule->s;
-	nat_entry->ucp = user_rule->ucp;
-	nat_entry->dst_only = user_rule->dst_only;
-	nat_entry->src_only = user_rule->src_only;
-
-    /* IPAv7 fields*/
-	nat_entry->all_pkts_stats_cnt_index = user_rule->all_pkts_stats_cnt_index;
-	nat_entry->non_frag_stats_cnt_index = user_rule->non_frag_stats_cnt_index;
-    nat_entry->sw_prod_classification_cookie = user_rule->sw_prod_classification_cookie;
-    nat_entry->in_redirect = user_rule->in_redirect;
-    nat_entry->out_redirect = user_rule->out_redirect;
-    nat_entry->conn_tracking = user_rule->conn_tracking;
-    nat_entry->out_allowed = user_rule->out_allowed;
-    nat_entry->in_allowed = user_rule->in_allowed;
-
-	if (0 == nat_entry->conn_tracking)
-	{
-		nat_entry->ip_chksum = ipa_nati_calc_ip_cksum(pub_ip_addr, user_rule->private_ip);
-
-		if (IPPROTO_TCP == nat_entry->protocol ||
-			IPPROTO_UDP == nat_entry->protocol) {
-			nat_entry->tcp_udp_chksum = ipa_nati_calc_tcp_udp_cksum(
-				pub_ip_addr,
-				user_rule->public_port,
-				user_rule->private_ip,
-				user_rule->private_port);
-		}
-	}
-
-	IPADBG("Out\n");
-
-	return 0;
-}
-
 static int table_entry_copy_from_user(
 	void* entry,
 	void* user_data)
@@ -552,39 +339,6 @@ static int table_entry_copy_from_user(
 	return 0;
 }
 
-static int table_entry_head_insert_v2(
-	void*      entry,
-	void*      user_data,
-	uint16_t*  dma_command_data)
-{
-	int  ret;
-	struct ipa_nat_rule_v2* nat_entry = (struct ipa_nat_rule_v2*) entry;
-
-	IPADBG("In\n");
-
-	IPADBG("entry(%p) user_data(%p) dma_command_data(%p)\n",
-		   entry,
-		   user_data,
-		   dma_command_data);
-
-	ret = table_entry_copy_from_user_v2(entry, user_data);
-
-	if (ret) {
-		IPAERR("unable to copy from user a new entry\n");
-		goto bail;
-	}
-
-	*dma_command_data = 0;
-	((ipa_nat_flags_v2*)dma_command_data)->enable = IPA_NAT_FLAG_ENABLE_BIT;
-	((ipa_nat_flags_v2*)dma_command_data)->uc_activation_index =
-		nat_entry->uc_activation_index;
-
-bail:
-	IPADBG("Out\n");
-
-	return ret;
-}
-
 static int table_entry_head_insert(
 	void*      entry,
 	void*      user_data,
@@ -613,35 +367,6 @@ static int table_entry_head_insert(
 		nat_entry->uc_activation_index;
 	((ipa_nat_flags*)dma_command_data)->s = nat_entry->s;
 ;
-
-bail:
-	IPADBG("Out\n");
-
-	return ret;
-}
-
-static int table_entry_tail_insert_v2(
-	void* entry,
-	void* user_data)
-{
-	struct ipa_nat_rule_v2* nat_entry = (struct ipa_nat_rule_v2*) entry;
-
-	int  ret;
-
-	IPADBG("In\n");
-
-	IPADBG("entry(%p) user_data(%p)\n",
-		   entry,
-		   user_data);
-
-	ret = table_entry_copy_from_user_v2(entry, user_data);
-
-	if (ret) {
-		IPAERR("unable to copy from user a new entry\n");
-		goto bail;
-	}
-
-	nat_entry->enable = IPA_NAT_FLAG_ENABLE_BIT;
 
 bail:
 	IPADBG("Out\n");
@@ -775,10 +500,6 @@ static void index_table_entry_set_prev_index(
 		IPAERR("Base table entry %u can't has prev entry %u, but only %u",
 			   entry_index, prev_index, IPA_TABLE_INVALID_ENTRY);
 	}
-	else
-	{
-		IPAERR("Invalid entry index");
-	}
 
 	IPADBG("Out\n");
 }
@@ -844,16 +565,6 @@ static uint16_t index_table_entry_get_delete_head_dma_command_data(
  * Private data and functions used by this file's API
  * ----------------------------------------------------------------------------
  */
-static ipa_table_entry_interface entry_interface_v2 = {
-	table_entry_is_valid_v2,
-	table_entry_get_next_index_v2,
-	table_entry_get_prev_index_v2,
-	table_entry_set_prev_index_v2,
-	table_entry_head_insert_v2,
-	table_entry_tail_insert_v2,
-	table_entry_get_delete_head_dma_command_data
-};
-
 static ipa_table_entry_interface entry_interface = {
 	table_entry_is_valid,
 	table_entry_get_next_index,
@@ -873,11 +584,6 @@ static ipa_table_entry_interface index_entry_interface = {
 	index_table_entry_tail_insert,
 	index_table_entry_get_delete_head_dma_command_data
 };
-
-#ifdef CONFIG_ECM_CONVERGENCE
-static int  ipa_nat_init_counter_idr(struct ipa_nat_ip4_table_cache *nat_table, uint16_t max_counters);
-static void ipa_nat_destroy_counter_idr(struct ipa_nat_ip4_table_cache *nat_table);
-#endif
 
 /**
  * ipa_nati_create_table_dma_cmd_helpers()
@@ -904,21 +610,21 @@ static void ipa_nati_create_table_dma_cmd_helpers(
 	 * Create helpers for base table
 	 */
 	ipa_table_dma_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_TABLE_FLAGS],
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_TABLE_FLAGS],
 		table_indx,
 		IPA_NAT_BASE_TBL,
 		IPA_NAT_EXPN_TBL,
 		nat_table->mem_desc.addr_offset + IPA_NAT_RULE_FLAG_FIELD_OFFSET);
 
 	ipa_table_dma_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_TABLE_NEXT_INDEX],
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_TABLE_NEXT_INDEX],
 		table_indx,
 		IPA_NAT_BASE_TBL,
 		IPA_NAT_EXPN_TBL,
 		nat_table->mem_desc.addr_offset + IPA_NAT_RULE_NEXT_FIELD_OFFSET);
 
 	ipa_table_dma_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_TABLE_PROTOCOL],
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_TABLE_PROTOCOL],
 		table_indx,
 		IPA_NAT_BASE_TBL,
 		IPA_NAT_EXPN_TBL,
@@ -928,14 +634,14 @@ static void ipa_nati_create_table_dma_cmd_helpers(
 	 * Create helpers for index table
 	 */
 	ipa_table_dma_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY],
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY],
 		table_indx,
 		IPA_NAT_INDX_TBL,
 		IPA_NAT_INDEX_EXPN_TBL,
 		nat_table->mem_desc.addr_offset + IPA_NAT_INDEX_RULE_NAT_INDEX_FIELD_OFFSET);
 
 	ipa_table_dma_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_NEXT_INDEX],
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_NEXT_INDEX],
 		table_indx,
 		IPA_NAT_INDX_TBL,
 		IPA_NAT_INDEX_EXPN_TBL,
@@ -945,187 +651,27 @@ static void ipa_nati_create_table_dma_cmd_helpers(
 	 * Init helpers for base table
 	 */
 	nat_table->table.dma_help[HELP_UPDATE_HEAD] =
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_TABLE_FLAGS];
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_TABLE_FLAGS];
 
 	nat_table->table.dma_help[HELP_UPDATE_ENTRY] =
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_TABLE_NEXT_INDEX];
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_TABLE_NEXT_INDEX];
 
 	nat_table->table.dma_help[HELP_DELETE_HEAD] =
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_TABLE_PROTOCOL];
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_TABLE_PROTOCOL];
 
 	/*
 	 * Init helpers for index table
 	 */
 	nat_table->index_table.dma_help[HELP_UPDATE_HEAD] =
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY];
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY];
 
 	nat_table->index_table.dma_help[HELP_UPDATE_ENTRY] =
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_NEXT_INDEX];
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_NEXT_INDEX];
 
 	nat_table->index_table.dma_help[HELP_DELETE_HEAD] =
-		&nat_table->table_cmd_helpers.table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY];
+		&nat_table->table_dma_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY];
 
 	IPADBG("Out\n");
-}
-
-/**
- * ipa_nati_create_table_write_cmd_helpers()
- *
- *   Creates dma_cmd_helpers for base and index tables in the received
- *   NAT table
- *
- * @nat_table: [in] NAT table
- * @table_indx: [in] The index of the NAT table
- *
- * A DMA command helper helps to generate the DMA command for one
- * specific field change. Each table has 3 different types of field
- * change: update_head, update_entry and delete_head. This function
- * creates the helpers for base and index tables and updates the
- * tables correspondingly.
- */
-static void ipa_nati_create_table_write_cmd_helpers(
-	struct ipa_nat_ip4_table_cache* nat_table,
-	uint8_t table_indx)
-{
-	IPADBG("In\n");
-
-	/*
-	 * Create helpers for base table
-	 */
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_FLAGS],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_BASE_TBL,
-		FALSE,
-		IPA_NAT_RULE_FLAG_FIELD_OFFSET,
-	    FALSE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_NEXT_INDEX],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_BASE_TBL,
-		FALSE,
-		IPA_NAT_RULE_NEXT_FIELD_OFFSET,
-	    FALSE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_PROTOCOL],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_BASE_TBL,
-		TRUE,
-		IPA_NAT_RULE_PROTO_FIELD_OFFSET,
-	    FALSE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_FLAGS_AND_EVICT],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_BASE_TBL,
-		TRUE,
-		IPA_NAT_RULE_FLAG_FIELD_OFFSET,
-		FALSE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_EVICT_ONLY],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_BASE_TBL,
-		TRUE,
-		IPA_NAT_RULE_FLAG_FIELD_OFFSET,
-		TRUE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	/*
-	 * Create helpers for index table
-	 */
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_INDX_TBL,
-		FALSE,
-		IPA_NAT_INDEX_RULE_NAT_INDEX_FIELD_OFFSET,
-		FALSE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	ipa_table_write_cmd_helper_init(
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_INDEX_TABLE_NEXT_INDEX],
-		table_indx,
-		IPA_TABLE_WRITE_NAT_INDX_TBL,
-		FALSE,
-		IPA_NAT_INDEX_RULE_NEXT_FIELD_OFFSET,
-		FALSE,
-		IPA_TABLE_WRITE_BITMASK_ALL);
-
-	/*
-	 * Init helpers for base table
-	 */
-	nat_table->table.dma_help[HELP_UPDATE_HEAD] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_FLAGS];
-
-	nat_table->table.dma_help[HELP_UPDATE_ENTRY] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_NEXT_INDEX];
-
-	nat_table->table.dma_help[HELP_DELETE_HEAD] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_PROTOCOL];
-
-	nat_table->table.dma_help[HELP_UPDATE_HEAD_AND_EVICT] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_TABLE_FLAGS_AND_EVICT];
-
-	nat_table->table.dma_help[HELP_EVICT_ENTRY] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_EVICT_ONLY];
-
-	/*
-	 * Init helpers for index table
-	 */
-	nat_table->index_table.dma_help[HELP_UPDATE_HEAD] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY];
-
-	nat_table->index_table.dma_help[HELP_UPDATE_ENTRY] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_INDEX_TABLE_NEXT_INDEX];
-
-	nat_table->index_table.dma_help[HELP_DELETE_HEAD] =
-		&nat_table->table_cmd_helpers.table_write_cmd_helpers[IPA_NAT_INDEX_TABLE_ENTRY];
-
-	IPADBG("Out\n");
-}
-
-static int ipa_nati_destroy_table(
-	struct ipa_nat_cache*           nat_cache_ptr,
-	struct ipa_nat_ip4_table_cache* nat_table)
-{
-	int ret;
-
-	IPADBG("In\n");
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	ret = ipa_mem_descriptor_delete(
-		&nat_table->mem_desc);
-
-	if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-		ipa_nat_destroy_counter_idr(nat_table);
-	}
-#else
-	ret = ipa_mem_descriptor_delete(
-		&nat_table->mem_desc, nat_cache_ptr->ipa_desc->fd);
-#endif
-
-	if (ret)
-		IPAERR("unable to delete NAT descriptor\n");
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(nat_table->index_expn_table_meta);
-
-#else
-	free(nat_table->index_expn_table_meta);
-#endif
-
-	memset(nat_table, 0, sizeof(*nat_table));
-
-	IPADBG("Out\n");
-
-	return ret;
 }
 
 /**
@@ -1152,7 +698,6 @@ static int ipa_nati_create_table(
 {
 	int ret, size;
 	void* base_addr;
-        size_t nat_entry_size;
 
 #ifdef IPA_ON_R3PC
 	uint32_t nat_mem_offset = 0;
@@ -1162,25 +707,14 @@ static int ipa_nati_create_table(
 
 	nat_table->public_addr = public_ip_addr;
 
-    ipa_table_entry_interface *entry_interface_ptr = &entry_interface;
-	entry_table_cmd_adder entry_table_cmd_adder_func = ipa_table_add_dma_cmd;
-	
-	if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-        entry_interface_ptr = &entry_interface_v2;
-		entry_table_cmd_adder_func = ipa_table_add_write_cmd;
-    }
-
-    nat_entry_size = get_nat_entry_size(nat_cache_ptr->ipa_desc->ver);
-
 	ipa_table_init(
 		&nat_table->table,
 		IPA_NAT_TABLE_NAME,
 		nat_cache_ptr->nmi,
-		nat_entry_size,
+		sizeof(struct ipa_nat_rule),
 		NULL,
 		0,
-		entry_interface_ptr,
-		entry_table_cmd_adder_func);
+		&entry_interface);
 
 	ret = ipa_table_calculate_entries_num(
 		&nat_table->table,
@@ -1199,16 +733,12 @@ static int ipa_nati_create_table(
 	 * Allocate memory for NAT index expansion table meta data
 	 */
 	nat_table->index_expn_table_meta = (struct ipa_nat_indx_tbl_meta_info*)
-	#ifdef CONFIG_ECM_CONVERGENCE
-	kzalloc(nat_table->table.expn_table_entries*sizeof(struct ipa_nat_indx_tbl_meta_info), GFP_KERNEL);
-	#else
-	calloc(nat_table->table.expn_table_entries,
+		calloc(nat_table->table.expn_table_entries,
 			   sizeof(struct ipa_nat_indx_tbl_meta_info));
-	#endif
 
 	if (nat_table->index_expn_table_meta == NULL) {
 		IPAERR(
-			"Fail to allocate ipv4 index expansion table meta with size %zu\n",
+			"Fail to allocate ipv4 index expansion table meta with size %d\n",
 			nat_table->table.expn_table_entries *
 			sizeof(struct ipa_nat_indx_tbl_meta_info));
 		ret = -ENOMEM;
@@ -1222,8 +752,7 @@ static int ipa_nati_create_table(
 		sizeof(struct ipa_nat_indx_tbl_rule),
 		nat_table->index_expn_table_meta,
 		sizeof(struct ipa_nat_indx_tbl_meta_info),
-		&index_entry_interface,
-		entry_table_cmd_adder_func);
+		&index_entry_interface);
 
 	nat_table->index_table.table_entries =
 		nat_table->table.table_entries;
@@ -1248,14 +777,9 @@ static int ipa_nati_create_table(
 		IPA_IOC_DEL_NAT_TABLE,
 		true);  /* true here means do consider using sram */
 
-#ifdef CONFIG_ECM_CONVERGENCE
-	ret = ipa_mem_desc_alloc_memory(
-		&nat_table->mem_desc);
-#else
-	ret = ipa_mem_desc_alloc_memory(
+	ret = ipa_mem_descriptor_allocate_memory(
 		&nat_table->mem_desc,
 		nat_cache_ptr->ipa_desc->fd);
-#endif
 
 	if (ret) {
 		IPAERR("unable to allocate nat memory descriptor Error: %d\n", ret);
@@ -1283,30 +807,9 @@ static int ipa_nati_create_table(
 	ipa_table_reset(&nat_table->table);
 	ipa_table_reset(&nat_table->index_table);
 
-	if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-		ipa_nati_create_table_write_cmd_helpers(nat_table, table_index);
-
-#ifdef CONFIG_ECM_CONVERGENCE
-		ret = ipa_nat_init_counter_idr(nat_table, nat_cache_ptr->ipa_desc->max_stats_counters);
-		if (ret) {
-			IPAERR("Failed to initialize counter tracking\n");
-			goto bail_counter_idr;
-		}
-#endif
-	}
-	else {
-		ipa_nati_create_table_dma_cmd_helpers(nat_table, table_index);
-	}
+	ipa_nati_create_table_dma_cmd_helpers(nat_table, table_index);
 
 	goto done;
-
-#ifdef CONFIG_ECM_CONVERGENCE
-bail_counter_idr:
-	/* destroy_table frees mem_desc, index_expn_table_meta, and zeroes nat_table;
-	 * jump to done directly to avoid double-free of those resources in bail_meta. */
-	ipa_nati_destroy_table(nat_cache_ptr, nat_table);
-	goto done;
-#endif
 
 #ifdef IPA_ON_R3PC
 bail_mem_desc:
@@ -1314,14 +817,33 @@ bail_mem_desc:
 #endif
 
 bail_meta:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(nat_table->index_expn_table_meta);
-#else
 	free(nat_table->index_expn_table_meta);
-#endif
 	memset(nat_table, 0, sizeof(*nat_table));
 
 done:
+	IPADBG("Out\n");
+
+	return ret;
+}
+
+static int ipa_nati_destroy_table(
+	struct ipa_nat_cache*           nat_cache_ptr,
+	struct ipa_nat_ip4_table_cache* nat_table)
+{
+	int ret;
+
+	IPADBG("In\n");
+
+	ret = ipa_mem_descriptor_delete(
+		&nat_table->mem_desc, nat_cache_ptr->ipa_desc->fd);
+
+	if (ret)
+		IPAERR("unable to delete NAT descriptor\n");
+
+	free(nat_table->index_expn_table_meta);
+
+	memset(nat_table, 0, sizeof(*nat_table));
+
 	IPADBG("Out\n");
 
 	return ret;
@@ -1335,21 +857,10 @@ static int ipa_nati_post_ipv4_init_cmd(
 {
 	struct ipa_ioc_v4_nat_init cmd;
 
-	int  ret = 0;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto bail;
-	}
-#else
 	char buf[1024];
-#endif
+	int  ret;
 
 	IPADBG("In\n");
-
-	size_t nat_entry_size = get_nat_entry_size(nat_cache_ptr->ipa_desc->ver);
 
 	IPADBG("nat_cache_ptr(%p) nat_table(%p) tbl_index(%u) focus_change(%u)\n",
 		   nat_cache_ptr, nat_table, tbl_index, focus_change);
@@ -1366,11 +877,11 @@ static int ipa_nati_post_ipv4_init_cmd(
 
 	cmd.expn_rules_offset =
 		cmd.ipv4_rules_offset +
-		(nat_table->table.table_entries * nat_entry_size);
+		(nat_table->table.table_entries * sizeof(struct ipa_nat_rule));
 
 	cmd.index_offset =
 		cmd.expn_rules_offset +
-		(nat_table->table.expn_table_entries * nat_entry_size);
+		(nat_table->table.expn_table_entries * sizeof(struct ipa_nat_rule));
 
 	cmd.index_expn_offset =
 		cmd.index_offset +
@@ -1387,74 +898,22 @@ static int ipa_nati_post_ipv4_init_cmd(
 
 	cmd.ip_addr = nat_table->public_addr;
 
-	IPADBG("%s\n", ipa_ioc_v4_nat_init_as_str(&cmd, buf, 1024));
+	IPADBG("%s\n", ipa_ioc_v4_nat_init_as_str(&cmd, buf, sizeof(buf)));
 
-	#ifdef CONFIG_ECM_CONVERGENCE
-	if (ipa3_nat_init_cmd(&cmd)) {
-			ret = -EFAULT;
-	}
-	if (ret) {
-		IPAERR("unable to post init cmd Error: %d\n",
-			   ret);
-		goto bail;
-	}
-	#else
 	ret = ioctl(nat_cache_ptr->ipa_desc->fd, IPA_IOC_V4_INIT_NAT, &cmd);
+
 	if (ret) {
 		IPAERR("unable to post init cmd Error: %d IPA fd %d\n",
-				ret, nat_cache_ptr->ipa_desc->fd);
+			   ret, nat_cache_ptr->ipa_desc->fd);
 		goto bail;
 	}
-	#endif
 
 	IPADBG("Posted IPA_IOC_V4_INIT_NAT to kernel successfully\n");
 
 bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
 	IPADBG("Out\n");
 
 	return ret;
-}
-
-static void ipa_nati_copy_second_index_entry_to_head_v2(
-	struct ipa_nat_ip4_table_cache* nat_table,
-	ipa_table_iterator* index_table_iterator,
-	struct ipa_ioc_table_write_cmd* cmd)
-{
-	uint16_t idx;
-	struct ipa_nat_rule_v2* table;
-	struct ipa_nat_indx_tbl_rule* index_table_rule =
-		(struct ipa_nat_indx_tbl_rule*)index_table_iterator->next_entry;
-
-	IPADBG("In\n");
-
-	/*
-	 * The DMA command for field tbl_entry already added by the
-	 * index_table.ipa_table_create_delete_command()
-	 */
-	nat_table->table.entry_add_cmd(
-		&nat_table->index_table,
-		HELP_UPDATE_ENTRY,
-		index_table_iterator->curr_entry,
-		index_table_iterator->curr_index,
-		index_table_iterator->curr_index,
-		index_table_rule->next_index,
-		cmd);
-
-	/* Change the indx_tbl_entry field in the related table rule */
-	if (index_table_rule->tbl_entry < nat_table->table.table_entries) {
-		idx = index_table_rule->tbl_entry;
-		table = (struct ipa_nat_rule_v2*)nat_table->table.table_addr;
-	} else {
-		idx = index_table_rule->tbl_entry - nat_table->table.table_entries;
-		table = (struct ipa_nat_rule_v2*)nat_table->table.expn_table_addr;
-	}
-
-	table[idx].indx_tbl_entry = index_table_iterator->curr_index;
-
-	IPADBG("Out\n");
 }
 
 static void ipa_nati_copy_second_index_entry_to_head(
@@ -1462,7 +921,7 @@ static void ipa_nati_copy_second_index_entry_to_head(
 	ipa_table_iterator* index_table_iterator,
 	struct ipa_ioc_nat_dma_cmd* cmd)
 {
-	uint16_t idx;
+	uint16_t index;
 	struct ipa_nat_rule* table;
 	struct ipa_nat_indx_tbl_rule* index_table_rule =
 		(struct ipa_nat_indx_tbl_rule*)index_table_iterator->next_entry;
@@ -1473,25 +932,24 @@ static void ipa_nati_copy_second_index_entry_to_head(
 	 * The DMA command for field tbl_entry already added by the
 	 * index_table.ipa_table_create_delete_command()
 	 */
-	nat_table->table.entry_add_cmd(
+	ipa_table_add_dma_cmd(
 		&nat_table->index_table,
 		HELP_UPDATE_ENTRY,
 		index_table_iterator->curr_entry,
 		index_table_iterator->curr_index,
-		0,
 		index_table_rule->next_index,
 		cmd);
 
 	/* Change the indx_tbl_entry field in the related table rule */
 	if (index_table_rule->tbl_entry < nat_table->table.table_entries) {
-		idx = index_table_rule->tbl_entry;
+		index = index_table_rule->tbl_entry;
 		table = (struct ipa_nat_rule*)nat_table->table.table_addr;
 	} else {
-		idx = index_table_rule->tbl_entry - nat_table->table.table_entries;
+		index = index_table_rule->tbl_entry - nat_table->table.table_entries;
 		table = (struct ipa_nat_rule*)nat_table->table.expn_table_addr;
 	}
 
-	table[idx].indx_tbl_entry = index_table_iterator->curr_index;
+	table[index].indx_tbl_entry = index_table_iterator->curr_index;
 
 	IPADBG("Out\n");
 }
@@ -1620,96 +1078,29 @@ static uint16_t src_hash(
 	return hash;
 }
 
-static int ipa_nati_post_ipv4_dma_cmd_v2(
-	struct ipa_nat_cache*       nat_cache_ptr,
-	struct ipa_ioc_table_write_cmd* cmd)
-{
-	int  ret = 0;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(4096, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto bail;
-	}
-#else
-	char buf[4096];
-#endif
-
-	IPADBG("In\n");
-
-	cmd->mem_type = nat_cache_ptr->nmi;
-
-	IPADBG("%s\n", prep_ioc_table_write_cmd_4print(cmd, buf, 4096));
-
-	#ifdef CONFIG_ECM_CONVERGENCE
-	if (ipa3_table_write_cmd(cmd)) {
-		IPAERR("ioctl (IPA_IOC_TABLE_WRITE_CMD) on fd has failed\n");
-		ret = -EIO;
-		goto bail;
-	}
-	#else
-	if (ioctl(nat_cache_ptr->ipa_desc->fd, IPA_IOC_TABLE_WRITE_CMD, cmd)) {
-		IPAERR("ioctl (IPA_IOC_TABLE_WRITE_CMD) on fd %d has failed\n",
-			   nat_cache_ptr->ipa_desc->fd);
-		ret = -EIO;
-		goto bail;
-	}
-	#endif
-	IPADBG("Posted IPA_IOC_TABLE_WRITE_CMD to kernel successfully\n");
-
-bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
-	IPADBG("Out\n");
-
-	return ret;
-}
-
 static int ipa_nati_post_ipv4_dma_cmd(
 	struct ipa_nat_cache*       nat_cache_ptr,
 	struct ipa_ioc_nat_dma_cmd* cmd)
 {
-
-	int  ret = 0;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(4096, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto bail;
-	}
-#else
 	char buf[4096];
-#endif
+	int  ret = 0;
 
 	IPADBG("In\n");
 
 	cmd->mem_type = nat_cache_ptr->nmi;
 
-	IPADBG("%s\n", prep_ioc_nat_dma_cmd_4print(cmd, buf, 4096));
+	IPADBG("%s\n", prep_ioc_nat_dma_cmd_4print(cmd, buf, sizeof(buf)));
 
-	#ifdef CONFIG_ECM_CONVERGENCE
-	if (ipa3_table_dma_cmd(cmd)) {
-		ret = -EFAULT;
-		goto bail;
-	}
-	#else
 	if (ioctl(nat_cache_ptr->ipa_desc->fd, IPA_IOC_TABLE_DMA_CMD, cmd)) {
 		IPAERR("ioctl (IPA_IOC_TABLE_DMA_CMD) on fd %d has failed\n",
 			   nat_cache_ptr->ipa_desc->fd);
 		ret = -EIO;
 		goto bail;
 	}
-	#endif
 
 	IPADBG("Posted IPA_IOC_TABLE_DMA_CMD to kernel successfully\n");
 
 bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
 	IPADBG("Out\n");
 
 	return ret;
@@ -1743,29 +1134,15 @@ int ipa_nati_modify_pdn(
 	if (entry->public_ip == 0)
 		IPADBG("PDN %d public ip will be set  to 0\n", entry->pdn_index);
 
-	#ifdef CONFIG_ECM_CONVERGENCE
-	if (ipa3_nat_mdfy_pdn(entry))
-		ret = -EFAULT;
-	#else
 	ret = ioctl(nat_cache_ptr->ipa_desc->fd, IPA_IOC_NAT_MODIFY_PDN, entry);
-	#endif
 
 	if ( ret ) {
-		#ifdef CONFIG_ECM_CONVERGENCE
-		IPAERR("unable to call modify pdn icotl\nindex %d, ip 0x%X, src_metdata 0x%X, dst_metadata 0x%X\n",
-			   entry->pdn_index,
-			   entry->public_ip,
-			   entry->src_metadata,
-			   entry->dst_metadata);
-		#else
 		IPAERR("unable to call modify pdn icotl\nindex %d, ip 0x%X, src_metdata 0x%X, dst_metadata 0x%X IPA fd %d\n",
 			   entry->pdn_index,
 			   entry->public_ip,
 			   entry->src_metadata,
 			   entry->dst_metadata,
 			   nat_cache_ptr->ipa_desc->fd);
-		#endif
-
 		goto done;
 	}
 
@@ -1784,28 +1161,13 @@ done:
 	return ret;
 }
 
-int ipa_nati_get_pdn_public_ip(
-	uint8_t pdn_index,
-	uint32_t *public_ip)
-{
-	if (pdn_index >= IPA_MAX_PDN_NUM || public_ip == NULL) {
-		IPAERR("Invalid parameters pdn_index=%d public_ip=%pK\n",
-			   pdn_index, public_ip);
-		return -EINVAL;
-	}
-
-	*public_ip = pdns[pdn_index].public_ip;
-
-	return 0;
-}
-
 int ipa_nati_get_pdn_index(
 	uint32_t public_ip,
 	uint8_t *pdn_index)
 {
 	int i = 0;
 
-	for(i = 0; i < IPA_MAX_PDN_NUM; i++) {
+	for(i = 0; i < (IPA_MAX_PDN_NUM - 1); i++) {
 		if(pdns[i].public_ip == public_ip) {
 			IPADBG("ip 0x%X matches PDN index %d\n", public_ip, i);
 			*pdn_index = i;
@@ -1813,7 +1175,7 @@ int ipa_nati_get_pdn_index(
 		}
 	}
 
-	IPADBG("ip 0x%X does not match any PDN\n", public_ip);
+	IPAERR("ip 0x%X does not match any PDN\n", public_ip);
 
 	return -EIO;
 }
@@ -1824,19 +1186,18 @@ int ipa_nati_alloc_pdn(
 {
 	ipa_nat_pdn_entry zero_test;
 	struct ipa_ioc_nat_pdn_entry pdn_data;
-	int i, ret, pdn_cnt;
+	int i, ret;
 
 	IPADBG("alloc PDN  for ip 0x%x\n", pdn_info->public_ip);
 
 	memset(&zero_test, 0, sizeof(zero_test));
 
-	pdn_cnt = ipa_nati_calc_pdn_cnt();
-	if(pdn_cnt >= IPA_MAX_PDN_NUM) {
-		IPAERR("exceeded max num of PDNs, num_pdns %d\n", pdn_cnt);
+	if(num_pdns >= (IPA_MAX_PDN_NUM - 1)) {
+		IPAERR("exceeded max num of PDNs, num_pdns %d\n", num_pdns);
 		return -EIO;
 	}
 
-	for(i = 0; i < IPA_MAX_PDN_NUM; i++) {
+	for(i = 0; i < (IPA_MAX_PDN_NUM - 1); i++) {
 		if(pdns[i].public_ip == pdn_info->public_ip)
 		{
 			IPADBG("found the same pdn in index %d\n", i);
@@ -1853,15 +1214,15 @@ int ipa_nati_alloc_pdn(
 
 		if(!memcmp((pdns + i), &zero_test, sizeof(ipa_nat_pdn_entry)))
 		{
-			IPADBG("found an empty pdn in index %d PDN IP: %x is_sta: %d\n", i, pdn_info->public_ip, pdn_info->is_sta);
+			IPADBG("found an empty pdn in index %d\n", i);
 			break;
 		}
 	}
 
-	if(i >= IPA_MAX_PDN_NUM)
+	if(i >= (IPA_MAX_PDN_NUM - 1))
 	{
 		IPAERR("couldn't find an empty entry while num is %d\n",
-			   ipa_nati_calc_pdn_cnt());
+			   num_pdns);
 		return -EIO;
 	}
 
@@ -1873,8 +1234,9 @@ int ipa_nati_alloc_pdn(
 	ret = ipa_nati_modify_pdn(&pdn_data);
 	if(!ret)
 	{
+		num_pdns++;
 		*pdn_index = i;
-		IPADBG("modify num_pdns (%d)\n", ipa_nati_calc_pdn_cnt());
+		IPADBG("modify num_pdns (%d)\n", num_pdns);
 	}
 
 	return ret;
@@ -1882,10 +1244,7 @@ int ipa_nati_alloc_pdn(
 
 int ipa_nati_get_pdn_cnt(void)
 {
-	int cnt = ipa_nati_calc_pdn_cnt();
-
-	IPADBG("No of pdn count is %d\n", cnt);
-	return cnt;
+	return num_pdns;
 }
 
 int ipa_nati_dealloc_pdn(
@@ -1897,7 +1256,7 @@ int ipa_nati_dealloc_pdn(
 
 	IPADBG(" trying to deallocate PDN index %d\n", pdn_index);
 
-	if(!ipa_nati_calc_pdn_cnt())
+	if(!num_pdns)
 	{
 		IPAERR("pdn table is already empty\n");
 		return -EIO;
@@ -1905,7 +1264,7 @@ int ipa_nati_dealloc_pdn(
 
 	memset(&zero_test, 0, sizeof(zero_test));
 
-	if(!memcmp((pdns + pdn_index), &zero_test, sizeof(pdns[pdn_index])))
+	if(!memcmp((pdns + pdn_index), &zero_test, sizeof(ipa_nat_pdn_entry)))
 	{
 		IPAERR("pdn entry is a zero entry\n");
 		return -EIO;
@@ -1927,8 +1286,9 @@ int ipa_nati_dealloc_pdn(
 
 	memset((pdns + pdn_index), 0, sizeof(ipa_nat_pdn_entry));
 
-	IPADBG("successfully removed pdn from index %d num_pdns %d\n",
-		   pdn_index, ipa_nati_calc_pdn_cnt());
+	num_pdns--;
+
+	IPADBG("successfully removed pdn from index %d num_pdns %d\n", pdn_index, num_pdns);
 
 	return 0;
 }
@@ -1962,7 +1322,11 @@ int ipa_NATI_post_ipv4_init_cmd(
 
 	nat_cache_ptr = &ipv4_nat_cache[nmi];
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
 	if ( ! nat_cache_ptr->table_cnt ) {
 		IPAERR("No initialized table in NAT cache\n");
@@ -1986,7 +1350,10 @@ int ipa_NATI_post_ipv4_init_cmd(
 	active_nat_cache_ptr = nat_cache_ptr;
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 bail:
 	IPADBG("Out\n");
@@ -2014,7 +1381,6 @@ int ipa_NATI_add_ipv4_tbl(
 	struct ipa_nat_cache*           nat_cache_ptr;
 	struct ipa_nat_ip4_table_cache* nat_table;
 	int ret = 0;
-	uint32_t _nmi;
 
 	IPADBG("In\n");
 
@@ -2030,7 +1396,11 @@ int ipa_NATI_add_ipv4_tbl(
 
 	nat_cache_ptr = &ipv4_nat_cache[nmi];
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
 	nat_cache_ptr->nmi = nmi;
 
@@ -2053,15 +1423,6 @@ int ipa_NATI_add_ipv4_tbl(
 
 	nat_table = &nat_cache_ptr->ip4_tbl[nat_cache_ptr->table_cnt];
 
-	if(!nat_table)
-	{
-		IPAERR("Nat table pointer is NULL\n");
-		ret = -EINVAL;
-		goto unlock;
-	}
-
-	IPADBG("Creating NAT table\n");
-
 	ret = ipa_nati_create_table(
 		nat_cache_ptr,
 		nat_table,
@@ -2077,7 +1438,6 @@ int ipa_NATI_add_ipv4_tbl(
 	/*
 	 * Initialize the ipa hw with nat table dimensions
 	 */
-	IPADBG("post nati ipv4 init cmd\n");
 	ret = ipa_nati_post_ipv4_init_cmd(
 		nat_cache_ptr,
 		nat_table,
@@ -2092,32 +1452,21 @@ int ipa_NATI_add_ipv4_tbl(
 	active_nat_cache_ptr = nat_cache_ptr;
 
 	/*
-	 * Store the initial public ip address in the cached pdn table.
-	 *
-	 * This is the backward-compatible pre-IPAv4 single-PDN model, where the
-	 * table's public IP *is* the one and only PDN address and no explicit
-	 * modify_pdn/alloc_pdn call ever follows table creation.
-	 *
-	 * The condition is on the data, not on the caller's intent: a table
-	 * created without a public IP (public_ip_addr == 0) seeds nothing. That
-	 * covers connection-tracking-only tables (LAN2LAN), whose entries carry
-	 * conn_tracking=1 -- the HW performs no address translation and never
-	 * dereferences a PDN entry -- so no PDN is claimed and the PDN count
-	 * stays 0 (no phantom PDN 0).
+	 * Store the initial public ip address in the cached pdn table
+	 * this is backward compatible for pre IPAv4 versions, we will
+	 * always use this ip as the single PDN address
 	 */
-	if (public_ip_addr)
-		pdns[0].public_ip = public_ip_addr;
+	pdns[0].public_ip = public_ip_addr;
+	num_pdns = 1;
 
 	nat_cache_ptr->table_cnt++;
 
 	/*
 	 * Return table handle
 	 */
-	_nmi = nmi;
-	*tbl_hdl = MAKE_TBL_HDL(nat_cache_ptr->table_cnt, _nmi);
+	*tbl_hdl = MAKE_TBL_HDL(nat_cache_ptr->table_cnt, nmi);
 
-	IPADBG("tbl_hdl value(0x%08X) num_pdns (%d)\n",
-		   *tbl_hdl, ipa_nati_calc_pdn_cnt());
+	IPADBG("tbl_hdl value(0x%08X) num_pdns (%d)\n", *tbl_hdl, num_pdns);
 
 	goto unlock;
 
@@ -2125,15 +1474,17 @@ failed_post_init_cmd:
 	ipa_nati_destroy_table(nat_cache_ptr, nat_table);
 
 failed_create_table:
-	#ifndef CONFIG_ECM_CONVERGENCE
 	if (!nat_cache_ptr->table_cnt) {
 		ipa_descriptor_close(nat_cache_ptr->ipa_desc);
 		nat_cache_ptr->ipa_desc = NULL;
 	}
-	#endif
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = -EPERM;
+		goto bail;
+	}
 
 bail:
 	IPADBG("Out\n");
@@ -2150,13 +1501,7 @@ int ipa_NATI_del_ipv4_table(
 
 	int ret;
 
-	IPADBG("handle %u\n", tbl_hdl);
-	if (!VALID_TBL_HDL(tbl_hdl))
-	{
-		IPAERR("Got invalid table handle %u\n", tbl_hdl);
-		ret = -EINVAL;
-		goto bail;
-	}
+	IPADBG("In\n");
 
 	BREAK_TBL_HDL(tbl_hdl, nmi, tbl_hdl);
 
@@ -2168,22 +1513,15 @@ int ipa_NATI_del_ipv4_table(
 
 	IPADBG("nmi(%s)\n", ipa3_nat_mem_in_as_str(nmi));
 
-	IPADBG("nmi %d\n", nmi);
-
 	nat_cache_ptr = &ipv4_nat_cache[nmi];
+
 	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
 
-	if(!nat_table)
-	{
-		IPAERR("Nat table is NULL\n");
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
 		ret = -EINVAL;
 		goto bail;
 	}
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
-
-	IPA_NAT_MUTEX_LOCK(bail);
 
 	if (! nat_table->mem_desc.valid) {
 		IPAERR("invalid table handle %d\n", tbl_hdl);
@@ -2197,17 +1535,16 @@ int ipa_NATI_del_ipv4_table(
 		goto unlock;
 	}
 
-	#ifdef CONFIG_ECM_CONVERGENCE
-	nat_cache_ptr->table_cnt--;
-	#else
 	if (! --nat_cache_ptr->table_cnt) {
 		ipa_descriptor_close(nat_cache_ptr->ipa_desc);
 		nat_cache_ptr->ipa_desc = NULL;
 	}
-	#endif
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 bail:
 	IPADBG("Out\n");
@@ -2215,7 +1552,7 @@ bail:
 	return ret;
 }
 
-int ipa_NATI_query_timestamp_v2(
+int ipa_NATI_query_timestamp(
 	uint32_t  tbl_hdl,
 	uint32_t  rule_hdl,
 	uint32_t* time_stamp )
@@ -2223,96 +1560,10 @@ int ipa_NATI_query_timestamp_v2(
 	enum ipa3_nat_mem_in            nmi;
 	struct ipa_nat_cache*           nat_cache_ptr;
 	struct ipa_nat_ip4_table_cache* nat_table;
-	struct ipa_nat_rule_v2*         rule_ptr;
-
-	int  ret;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto bail;
-	}
-#else
-	char buf[1024];
-#endif
-
-	IPADBG("In\n");
-
-	BREAK_TBL_HDL(tbl_hdl, nmi, tbl_hdl);
-
-	if ( ! IPA_VALID_NAT_MEM_IN(nmi) ) {
-		IPAERR("Bad cache type argument passed\n");
-		ret = -EINVAL;
-		goto bail;
-	}
-
-	IPADBG("nmi(%s)\n", ipa3_nat_mem_in_as_str(nmi));
-
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
-
-	IPA_NAT_MUTEX_LOCK(bail);
-	if ( ! nat_table->mem_desc.valid ) {
-		IPAERR("invalid table handle %d\n", tbl_hdl);
-		ret = -EINVAL;
-		goto unlock;
-	}
-
-	ret = ipa_table_get_entry(
-		&nat_table->table,
-		rule_hdl,
-		(void**) &rule_ptr,
-		NULL);
-
-	if (ret) {
-		IPAERR("Unable to retrive the entry with "
-			   "handle=%u in NAT table with handle=0x%08X\n",
-			   rule_hdl, tbl_hdl);
-		goto unlock;
-	}
-
-	IPADBG("rule_hdl(0x%08X) -> %s\n",
-		   rule_hdl,
-		   prep_nat_rule_4print_v2(rule_ptr, buf, 1024));
-
-	*time_stamp = rule_ptr->time_stamp;
-
-
-unlock:
-	IPA_NAT_MUTEX_UNLOCK();
-bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
-	IPADBG("Out\n");
-
-	return ret;
-}
-
-int ipa_NATI_query_timestamp_redirect(
-	uint32_t  tbl_hdl,
-	uint32_t  rule_hdl,
-	uint32_t* time_stamp,
-	uint32_t* redirect)
-{
-	enum ipa3_nat_mem_in            nmi;
-	struct ipa_nat_cache*           nat_cache_ptr;
-	struct ipa_nat_ip4_table_cache* nat_table;
 	struct ipa_nat_rule*            rule_ptr;
 
-	int  ret;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto bail;
-	}
-#else
 	char buf[1024];
-#endif
+	int  ret;
 
 	IPADBG("In\n");
 
@@ -2328,19 +1579,13 @@ int ipa_NATI_query_timestamp_redirect(
 
 	nat_cache_ptr = &ipv4_nat_cache[nmi];
 
-    if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-
-        ret = ipa_NATI_query_timestamp_v2(tbl_hdl, rule_hdl, time_stamp);
-        if ( ret != 0 ) {
-            IPAERR("ipa_NATI_query_timestamp_v2() fail\n");
-        }
-
-        goto bail;
-    }
-
 	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
 	if ( ! nat_table->mem_desc.valid ) {
 		IPAERR("invalid table handle %d\n", tbl_hdl);
@@ -2363,18 +1608,17 @@ int ipa_NATI_query_timestamp_redirect(
 
 	IPADBG("rule_hdl(0x%08X) -> %s\n",
 		   rule_hdl,
-		   prep_nat_rule_4print(rule_ptr, buf, 1024));
+		   prep_nat_rule_4print(rule_ptr, buf, sizeof(buf)));
 
 	*time_stamp = rule_ptr->time_stamp;
-	*redirect = rule_ptr->redirect;
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
 	IPADBG("Out\n");
 
 	return ret;
@@ -2385,16 +1629,10 @@ int ipa_NATI_add_ipv4_rule(
 	const ipa_nat_ipv4_rule* clnt_rule,
 	uint32_t*                rule_hdl)
 {
-	int ret = 0;
-	const uint32_t cmd_sz =
+	uint32_t cmd_sz =
 		sizeof(struct ipa_ioc_nat_dma_cmd) +
 		(MAX_DMA_ENTRIES_FOR_ADD * sizeof(struct ipa_ioc_nat_dma_one));
-#ifdef CONFIG_ECM_CONVERGENCE
-	char* cmd_buf = NULL;
-	cmd_buf = kzalloc(cmd_sz*sizeof(char), GFP_KERNEL);
-#else
 	char cmd_buf[cmd_sz];
-#endif
 	struct ipa_ioc_nat_dma_cmd* cmd =
 		(struct ipa_ioc_nat_dma_cmd*) cmd_buf;
 
@@ -2402,34 +1640,17 @@ int ipa_NATI_add_ipv4_rule(
 	struct ipa_nat_cache*           nat_cache_ptr;
 	struct ipa_nat_ip4_table_cache* nat_table;
 	struct ipa_nat_rule*            rule;
-	static int Hash_token = 69;
 
 	uint16_t new_entry_index;
 	uint16_t new_index_tbl_entry_index;
 	uint32_t new_entry_handle;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-#else
-	char buf[1024];
-#endif
+	char     buf[1024];
+
+	int ret = 0;
 
 	IPADBG("In\n");
 
-	#ifdef CONFIG_ECM_CONVERGENCE
-	if(!cmd_buf)
-	{
-		IPAERR("Failed to allocate cmd_buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-	#else
 	memset(cmd_buf, 0, sizeof(cmd_buf));
-	#endif
 
 	if ( ! VALID_TBL_HDL(tbl_hdl) ||
 		 ! clnt_rule ||
@@ -2442,38 +1663,6 @@ int ipa_NATI_add_ipv4_rule(
 	}
 
 	*rule_hdl = 0;
-
-    BREAK_TBL_HDL(tbl_hdl, nmi, tbl_hdl);
-
-    if ( ! IPA_VALID_NAT_MEM_IN(nmi) ) {
-        IPAERR("Bad cache type argument passed\n");
-        ret = -EINVAL;
-        goto done;
-    }
-
-    IPADBG("nmi(%s)\n", ipa3_nat_mem_in_as_str(nmi));
-	
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-	
-	if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-        ipa_nat_ipv4_rule_v2 clnt_rule_v2;
-
-        memset(&clnt_rule_v2, 0, sizeof(clnt_rule_v2));
-
-	    ret = copy_from_ipa_nat_ipv4_rule_v1_to_v2(clnt_rule, &clnt_rule_v2);
-	    if (ret) {
-	        IPAERR("unable to copy from ipa_nat_ipv4_rule_v1 to ipa_nat_ipv4_rule_v2\n");
-	        goto done;
-	    }
-
-	    ret = ipa_NATI_add_ipv4_rule_v2(tbl_hdl, &clnt_rule_v2, rule_hdl);
-	    if ( ret != 0 ) {
-	        IPAERR("ipa_NATI_add_ipv4_rule_v2() fail\n");
-		    goto done;
-	    }
-
-	    goto done;
-    }
 
 	IPADBG("tbl_hdl(0x%08X)\n", tbl_hdl);
 
@@ -2488,7 +1677,9 @@ int ipa_NATI_add_ipv4_rule(
 	IPADBG("tbl_hdl(0x%08X) nmi(%s) %s\n",
 		   tbl_hdl,
 		   ipa3_nat_mem_in_as_str(nmi),
-		   prep_nat_ipv4_rule_4print(clnt_rule, buf, 1024));
+		   prep_nat_ipv4_rule_4print(clnt_rule, buf, sizeof(buf)));
+
+	nat_cache_ptr = &ipv4_nat_cache[nmi];
 
 	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
 
@@ -2509,7 +1700,11 @@ int ipa_NATI_add_ipv4_rule(
 		goto done;
 	}
 
-	IPA_NAT_MUTEX_LOCK(done);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto done;
+	}
 
 	if (! nat_table->mem_desc.valid) {
 		IPAERR("invalid table handle %d\n", tbl_hdl);
@@ -2548,7 +1743,7 @@ int ipa_NATI_add_ipv4_rule(
 		(void*) clnt_rule,
 		&new_entry_index,
 		&new_entry_handle,
-		(void*)cmd);
+		cmd);
 
 	if (ret) {
 		IPAERR("Failed to add a new NAT entry\n");
@@ -2583,7 +1778,7 @@ int ipa_NATI_add_ipv4_rule(
 		(void*) &new_entry_index,
 		&new_index_tbl_entry_index,
 		NULL,
-		(void*)cmd);
+		cmd);
 
 	if (ret) {
 		IPAERR("failed to add a new NAT index entry\n");
@@ -2612,7 +1807,7 @@ int ipa_NATI_add_ipv4_rule(
 
 	IPADBG("rule_hdl(0x%08X) -> %s\n",
 		   new_entry_handle,
-		   prep_nat_rule_4print(rule, buf, 1024));
+		   prep_nat_rule_4print(rule, buf, sizeof(buf)));
 
 	ret = ipa_nati_post_ipv4_dma_cmd(nat_cache_ptr, cmd);
 
@@ -2621,7 +1816,11 @@ int ipa_NATI_add_ipv4_rule(
 		goto bail;
 	}
 
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = -EPERM;
+		goto done;
+	}
 
 	*rule_hdl = new_entry_handle;
 
@@ -2636,494 +1835,9 @@ fail_add_index_entry:
 	ipa_table_erase_entry(&nat_table->table, new_entry_index);
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex))
+		IPAERR("unable to unlock the nat mutex\n");
 done:
-	#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(cmd_buf);
-	#endif
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
-	IPADBG("Out\n");
-
-	return ret;
-}
-
-int ipa_NATI_add_ipv4_rule_v2(
-	uint32_t                 tbl_hdl,
-	const ipa_nat_ipv4_rule_v2* clnt_rule,
-	uint32_t*                rule_hdl)
-{
-	const uint32_t cmd_sz =
-		sizeof(struct ipa_ioc_table_write_cmd) +
-		(MAX_DMA_ENTRIES_FOR_ADD * sizeof(struct ipa_ioc_table_write_one));
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *cmd_buf = kzalloc(cmd_sz, GFP_KERNEL);
-#else
-	char cmd_buf[cmd_sz];
-#endif
-	struct ipa_ioc_table_write_cmd* cmd =
-		(struct ipa_ioc_table_write_cmd*) cmd_buf;
-
-	enum ipa3_nat_mem_in            nmi;
-	struct ipa_nat_cache*           nat_cache_ptr;
-	struct ipa_nat_ip4_table_cache* nat_table;
-	struct ipa_nat_rule_v2*         rule;
-	static int Hash_token = 69;
-
-	uint16_t new_entry_index;
-	uint16_t new_index_tbl_entry_index;
-	uint32_t new_entry_handle;
-	int ret = 0;
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-#else
-	char buf[1024];
-#endif
-
-	IPADBG("In\n");
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	if (!cmd_buf) {
-		IPAERR("Failed to allocate cmd_buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-#endif
-	memset(cmd_buf, 0, cmd_sz);
-
-	if ( ! VALID_TBL_HDL(tbl_hdl) ||
-		 ! clnt_rule ||
-		 ! rule_hdl )
-	{
-		IPAERR("Bad arg: tbl_hdl(0x%08X) and/or clnt_rule(%p) and/or rule_hdl(%p)\n",
-			   tbl_hdl, clnt_rule, rule_hdl);
-		ret = -EINVAL;
-		goto done;
-	}
-
-	*rule_hdl = 0;
-
-	IPADBG("tbl_hdl(0x%08X)\n", tbl_hdl);
-
-	BREAK_TBL_HDL(tbl_hdl, nmi, tbl_hdl);
-
-	if ( ! IPA_VALID_NAT_MEM_IN(nmi) ) {
-		IPAERR("Bad cache type argument passed\n");
-		ret = -EINVAL;
-		goto done;
-	}
-
-	IPADBG("tbl_hdl(0x%08X) nmi(%s) %s\n",
-		   tbl_hdl,
-		   ipa3_nat_mem_in_as_str(nmi),
-		   prep_nat_ipv4_rule_4print_v2(clnt_rule, buf, 1024));
-
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
-
-	if (clnt_rule->protocol == IPAHAL_NAT_INVALID_PROTOCOL) {
-		IPAERR("invalid parameter protocol=%d\n", clnt_rule->protocol);
-		ret = -EINVAL;
-		goto done;
-	}
-
-	/*
-	 * Verify that the rule's PDN is valid.
-	 *
-	 * Conntrack-only entries (LAN2LAN) on IPA v7+ intentionally use PDN
-	 * index 0 without any seeded PDN (their table is created with a zero
-	 * public IP, which seeds no PDN entry). Such entries carry
-	 * conn_tracking=1: the HW performs no address translation and never
-	 * dereferences a PDN entry, so a zero public_ip is allowed.
-	 */
-	if (clnt_rule->pdn_index >= IPA_MAX_PDN_NUM ||
-		(!clnt_rule->conn_tracking &&
-		 pdns[clnt_rule->pdn_index].public_ip == 0)) {
-		IPAERR("invalid parameters, pdn index %d, public ip = 0x%X conn_tracking=%u\n",
-			   clnt_rule->pdn_index,
-			   pdns[clnt_rule->pdn_index].public_ip,
-			   clnt_rule->conn_tracking);
-		ret = -EINVAL;
-		goto done;
-	}
-
-	IPA_NAT_MUTEX_LOCK(done);
-
-	if (! nat_table->mem_desc.valid) {
-		IPAERR("invalid table handle %d\n", tbl_hdl);
-		ret = -EINVAL;
-		goto unlock;
-	}
-
-	if (clnt_rule->conn_tracking) {
-		/* src_only */
-		if (clnt_rule->src_only) {
-			new_entry_index = src_hash(clnt_rule->private_ip,
-				clnt_rule->private_port,
-				clnt_rule->target_ip,
-				clnt_rule->target_port,
-				clnt_rule->protocol,
-				nat_table->table.table_entries - 1) + Hash_token;
-			new_entry_index = (new_entry_index & (nat_table->table.table_entries - 1));
-			if (new_entry_index == 0) {
-				new_entry_index = nat_table->table.table_entries - 1;
-			}
-			Hash_token++;
-		} else {
-			new_entry_index = src_hash(clnt_rule->private_ip,
-				clnt_rule->private_port,
-				clnt_rule->target_ip,
-				clnt_rule->target_port,
-				clnt_rule->protocol,
-				nat_table->table.table_entries - 1);
-			}
-	}
-	else {
-		/* src_only */
-		if (clnt_rule->src_only) {
-			new_entry_index = dst_hash(
-				nat_cache_ptr,
-				pdns[clnt_rule->pdn_index].public_ip,
-				clnt_rule->target_ip,
-				clnt_rule->target_port,
-				clnt_rule->public_port,
-				clnt_rule->protocol,
-				nat_table->table.table_entries - 1) + Hash_token;
-			new_entry_index = (new_entry_index & (nat_table->table.table_entries - 1));
-			if (new_entry_index == 0) {
-				new_entry_index = nat_table->table.table_entries - 1;
-			}
-			Hash_token++;
-		} else {
-			new_entry_index = dst_hash(
-				nat_cache_ptr,
-				pdns[clnt_rule->pdn_index].public_ip,
-				clnt_rule->target_ip,
-				clnt_rule->target_port,
-				clnt_rule->public_port,
-				clnt_rule->protocol,
-				nat_table->table.table_entries - 1);
-		}
-	}
-
-	ret = ipa_table_add_entry(
-		&nat_table->table,
-		(void*) clnt_rule,
-		&new_entry_index,
-		&new_entry_handle,
-		(void*)cmd);
-
-	if (ret) {
-		IPAERR("Failed to add a new NAT entry\n");
-		goto unlock;
-	}
-
-	/* dst_only */
-	if (clnt_rule->dst_only) {
-		new_index_tbl_entry_index =
-			src_hash(clnt_rule->private_ip,
-				 clnt_rule->private_port,
-				 clnt_rule->target_ip,
-				 clnt_rule->target_port,
-				 clnt_rule->protocol,
-				 nat_table->table.table_entries - 1) + Hash_token;
-		new_index_tbl_entry_index = (new_index_tbl_entry_index & (nat_table->table.table_entries - 1));
-		if (new_index_tbl_entry_index == 0) {
-			new_index_tbl_entry_index = nat_table->table.table_entries - 1;
-		}
-		Hash_token++;
-	} else {
-	new_index_tbl_entry_index =
-		src_hash(clnt_rule->private_ip,
-				 clnt_rule->private_port,
-				 clnt_rule->target_ip,
-				 clnt_rule->target_port,
-				 clnt_rule->protocol,
-				 nat_table->table.table_entries - 1);
-	}
-	ret = ipa_table_add_entry(
-		&nat_table->index_table,
-		(void*) &new_entry_index,
-		&new_index_tbl_entry_index,
-		NULL,
-		(void*)cmd);
-
-	if (ret) {
-		IPAERR("failed to add a new NAT index entry\n");
-		goto fail_add_index_entry;
-	}
-
-	rule = ipa_table_get_entry_by_index(
-		&nat_table->table,
-		new_entry_index);
-
-	if (rule == NULL) {
-		IPAERR("Failed to retrieve the entry in index %d for NAT table with handle=%d\n",
-			   new_entry_index, tbl_hdl);
-		ret = -EPERM;
-		goto bail;
-	}
-
-	rule->indx_tbl_entry = new_index_tbl_entry_index;
-
-	rule->in_redirect = clnt_rule->in_redirect;
-	rule->out_redirect = clnt_rule->out_redirect;
-	rule->enable      = clnt_rule->enable;
-	rule->time_stamp  = clnt_rule->time_stamp;
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	/* Use pre-allocated counter indices from caller */
-	rule->all_pkts_stats_cnt_index = clnt_rule->all_pkts_stats_cnt_index;
-	rule->non_frag_stats_cnt_index = clnt_rule->non_frag_stats_cnt_index;
-	
-	IPADBG("Using pre-allocated counters: all_pkts=%u, non_frag=%u\n",
-		rule->all_pkts_stats_cnt_index,
-		rule->non_frag_stats_cnt_index);
-#endif
-
-	IPADBG("new entry:%d, new index entry: %d\n",
-		   new_entry_index, new_index_tbl_entry_index);
-
-	IPADBG("rule_hdl(0x%08X) -> %s\n",
-		   new_entry_handle,
-		   prep_nat_rule_4print_v2(rule, buf, 1024));
-
-	ret = ipa_nati_post_ipv4_dma_cmd_v2(nat_cache_ptr, cmd);
-
-	if (ret) {
-		IPAERR("unable to post dma command\n");
-		goto bail;
-	}
-
-	IPADBG("rule_hdl(0x%08X) -> %s\n",
-		   new_entry_handle,
-		   prep_nat_rule_4print_v2(rule, buf, 1024));
-
-	IPA_NAT_MUTEX_UNLOCK();
-	*rule_hdl = new_entry_handle;
-
-	IPADBG("rule_hdl value(%u)\n", *rule_hdl);
-
-	goto done;
-
-bail:
-	ipa_table_erase_entry(&nat_table->index_table, new_index_tbl_entry_index);
-
-fail_add_index_entry:
-	ipa_table_erase_entry(&nat_table->table, new_entry_index);
-
-unlock:
-	IPA_NAT_MUTEX_UNLOCK();
-done:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-	kfree(cmd_buf);
-#endif
-	IPADBG("Out\n");
-
-	return ret;
-}
-
-int ipa_NATI_del_ipv4_rule_v2(
-	uint32_t tbl_hdl,
-	uint32_t rule_hdl )
-{
-	const uint32_t cmd_sz =
-		sizeof(struct ipa_ioc_table_write_cmd) +
-		(MAX_DMA_ENTRIES_FOR_DEL * sizeof(struct ipa_ioc_table_write_one));
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *cmd_buf = kzalloc(cmd_sz, GFP_KERNEL);
-#else
-	char cmd_buf[cmd_sz];
-#endif
-	struct ipa_ioc_table_write_cmd* cmd =
-		(struct ipa_ioc_table_write_cmd*) cmd_buf;
-
-	enum ipa3_nat_mem_in            nmi;
-	struct ipa_nat_cache*           nat_cache_ptr;
-	struct ipa_nat_ip4_table_cache* nat_table;
-	struct ipa_nat_rule_v2*         table_rule;
-	struct ipa_nat_indx_tbl_rule*   index_table_rule;
-
-	ipa_table_iterator table_iterator;
-	ipa_table_iterator index_table_iterator;
-
-	uint16_t idx;
-	int      ret = 0;
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-#else
-	char buf[1024];
-#endif
-
-	IPADBG("In\n");
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	if (!cmd_buf) {
-		IPAERR("Failed to allocate cmd_buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-#endif
-	memset(cmd_buf, 0, cmd_sz);
-
-	IPADBG("tbl_hdl(0x%08X) rule_hdl(%u)\n", tbl_hdl, rule_hdl);
-
-	BREAK_TBL_HDL(tbl_hdl, nmi, tbl_hdl);
-
-	if ( ! IPA_VALID_NAT_MEM_IN(nmi) ) {
-		IPAERR("Bad cache type argument passed\n");
-		ret = -EINVAL;
-		goto done;
-	}
-
-	IPADBG("nmi(%s)\n", ipa3_nat_mem_in_as_str(nmi));
-
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
-
-	IPA_NAT_MUTEX_LOCK(done);
-
-	if (! nat_table->mem_desc.valid) {
-		IPAERR("Invalid table handle 0x%08X\n", tbl_hdl);
-		ret = -EINVAL;
-		goto unlock;
-	}
-
-	ret = ipa_table_get_entry(
-		&nat_table->table,
-		rule_hdl,
-		(void**) &table_rule,
-		&idx);
-
-	if (ret) {
-		IPAERR("Unable to retrive the entry with rule_hdl=%u\n", rule_hdl);
-		goto unlock;
-	}
-
-	IPADBG("rule_hdl(0x%08X) -> %s\n",
-		   rule_hdl,
-		   prep_nat_rule_4print_v2(table_rule, buf, 1024));
-
-	ret = ipa_table_iterator_init(
-		&table_iterator,
-		&nat_table->table,
-		table_rule,
-		idx);
-
-	if (ret) {
-		IPAERR("Unable to create iterator which points to the "
-			   "entry %u in NAT table with handle=0x%08X\n",
-			   idx, tbl_hdl);
-		goto unlock;
-	}
-
-	idx = table_rule->indx_tbl_entry;
-
-	index_table_rule = (struct ipa_nat_indx_tbl_rule*)
-		ipa_table_get_entry_by_index(&nat_table->index_table, idx);
-
-	if (index_table_rule == NULL) {
-		IPAERR("Unable to retrieve the entry in index %u "
-			   "in NAT index table with handle=0x%08X\n",
-			   idx, tbl_hdl);
-		ret = -EPERM;
-		goto unlock;
-	}
-
-	ret = ipa_table_iterator_init(
-		&index_table_iterator,
-		&nat_table->index_table,
-		index_table_rule,
-		idx);
-
-	if (ret) {
-		IPAERR("Unable to create iterator which points to the "
-			   "entry %u in NAT index table with handle=0x%08X\n",
-			   idx, tbl_hdl);
-		goto unlock;
-	}
-
-	ipa_table_create_delete_command(
-		&nat_table->index_table,
-		(void*)cmd,
-		&index_table_iterator,
-		false);
-
-	if (ipa_table_itr_valid_check(&index_table_iterator)) {
-
-		ipa_nati_copy_second_index_entry_to_head_v2(
-			nat_table, &index_table_iterator, cmd);
-		/*
-		 * Iterate to the next entry which should be deleted
-		 */
-		ret = ipa_table_iterator_next(
-			&index_table_iterator, &nat_table->index_table);
-
-		if (ret) {
-			IPAERR("Unable to move the iterator to the next entry "
-				   "(points to the entry %u in NAT index table)\n",
-				   idx);
-			goto unlock;
-		}
-	}
-
-	ipa_table_create_delete_command(
-		&nat_table->table,
-		(void*)cmd,
-		&table_iterator,
-		true);
-
-	ret = ipa_nati_post_ipv4_dma_cmd_v2(nat_cache_ptr, cmd);
-
-	if (ret) {
-		IPAERR("Unable to post dma command\n");
-		goto unlock;
-	}
-
-	if (! ipa_table_itr_valid_check(&table_iterator)) {
-		/* The entry can be deleted */
-		uint8_t is_prev_empty =
-			(table_iterator.prev_entry != NULL &&
-			 ((struct ipa_nat_rule_v2*)table_iterator.prev_entry)->protocol ==
-			 IPAHAL_NAT_INVALID_PROTOCOL);
-
-		ipa_table_delete_entry(
-			&nat_table->table, &table_iterator, is_prev_empty);
-	}
-
-	ipa_table_delete_entry(
-		&nat_table->index_table,
-		&index_table_iterator,
-		FALSE);
-
-	if (index_table_iterator.curr_index >= nat_table->index_table.table_entries)
-		nat_table->index_expn_table_meta[
-			index_table_iterator.curr_index - nat_table->index_table.table_entries].
-			prev_index = IPA_TABLE_INVALID_ENTRY;
-
-unlock:
-	IPA_NAT_MUTEX_UNLOCK();
-
-done:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-	kfree(cmd_buf);
-#endif
 	IPADBG("Out\n");
 
 	return ret;
@@ -3133,22 +1847,10 @@ int ipa_NATI_del_ipv4_rule(
 	uint32_t tbl_hdl,
 	uint32_t rule_hdl )
 {
-	int      ret = 0;
-	const uint32_t cmd_sz =
+	uint32_t cmd_sz =
 		sizeof(struct ipa_ioc_nat_dma_cmd) +
 		(MAX_DMA_ENTRIES_FOR_DEL * sizeof(struct ipa_ioc_nat_dma_one));
-	#ifdef CONFIG_ECM_CONVERGENCE
-	char* cmd_buf = NULL;
-	cmd_buf = kzalloc(cmd_sz*sizeof(char), GFP_KERNEL);
-	if(!cmd_buf)
-	{
-		IPAERR("Failed to allocate cmd_bf\n");
-		ret = -ENOMEM;
-		goto end;
-	}
-	#else
 	char cmd_buf[cmd_sz];
-	#endif
 	struct ipa_ioc_nat_dma_cmd* cmd =
 		(struct ipa_ioc_nat_dma_cmd*) cmd_buf;
 
@@ -3161,24 +1863,13 @@ int ipa_NATI_del_ipv4_rule(
 	ipa_table_iterator table_iterator;
 	ipa_table_iterator index_table_iterator;
 
-	uint16_t idx;
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		ret = -ENOMEM;
-		goto done;
-	}
-#else
-	char buf[1024];
-#endif
+	uint16_t index;
+	char     buf[1024];
+	int      ret = 0;
 
 	IPADBG("In\n");
 
-	#ifndef CONFIG_ECM_CONVERGENCE
 	memset(cmd_buf, 0, sizeof(cmd_buf));
-	#endif
 
 	IPADBG("tbl_hdl(0x%08X) rule_hdl(%u)\n", tbl_hdl, rule_hdl);
 
@@ -3194,20 +1885,13 @@ int ipa_NATI_del_ipv4_rule(
 
 	nat_cache_ptr = &ipv4_nat_cache[nmi];
 
-    if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-
-        ret = ipa_NATI_del_ipv4_rule_v2(tbl_hdl, rule_hdl);
-        if ( ret != 0 ) {
-            IPAERR("ipa_NATI_del_ipv4_rule_v2() fail\n");
-        }
-
-        goto done;
-    }
-
 	nat_table = &nat_cache_ptr->ip4_tbl[tbl_hdl - 1];
 
-
-	IPA_NAT_MUTEX_LOCK(done);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("Unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto done;
+	}
 
 	if (! nat_table->mem_desc.valid) {
 		IPAERR("Invalid table handle 0x%08X\n", tbl_hdl);
@@ -3219,7 +1903,7 @@ int ipa_NATI_del_ipv4_rule(
 		&nat_table->table,
 		rule_hdl,
 		(void**) &table_rule,
-		&idx);
+		&index);
 
 	if (ret) {
 		IPAERR("Unable to retrive the entry with rule_hdl=%u\n", rule_hdl);
@@ -3228,30 +1912,30 @@ int ipa_NATI_del_ipv4_rule(
 
 	IPADBG("rule_hdl(0x%08X) -> %s\n",
 		   rule_hdl,
-		   prep_nat_rule_4print(table_rule, buf, 1024));
+		   prep_nat_rule_4print(table_rule, buf, sizeof(buf)));
 
 	ret = ipa_table_iterator_init(
 		&table_iterator,
 		&nat_table->table,
 		table_rule,
-		idx);
+		index);
 
 	if (ret) {
 		IPAERR("Unable to create iterator which points to the "
 			   "entry %u in NAT table with handle=0x%08X\n",
-			   idx, tbl_hdl);
+			   index, tbl_hdl);
 		goto unlock;
 	}
 
-	idx = table_rule->indx_tbl_entry;
+	index = table_rule->indx_tbl_entry;
 
 	index_table_rule = (struct ipa_nat_indx_tbl_rule*)
-		ipa_table_get_entry_by_index(&nat_table->index_table, idx);
+		ipa_table_get_entry_by_index(&nat_table->index_table, index);
 
 	if (index_table_rule == NULL) {
 		IPAERR("Unable to retrieve the entry in index %u "
 			   "in NAT index table with handle=0x%08X\n",
-			   idx, tbl_hdl);
+			   index, tbl_hdl);
 		ret = -EPERM;
 		goto unlock;
 	}
@@ -3260,22 +1944,21 @@ int ipa_NATI_del_ipv4_rule(
 		&index_table_iterator,
 		&nat_table->index_table,
 		index_table_rule,
-		idx);
+		index);
 
 	if (ret) {
 		IPAERR("Unable to create iterator which points to the "
 			   "entry %u in NAT index table with handle=0x%08X\n",
-			   idx, tbl_hdl);
+			   index, tbl_hdl);
 		goto unlock;
 	}
 
 	ipa_table_create_delete_command(
 		&nat_table->index_table,
-		(void*)cmd,
-		&index_table_iterator,
-		false);
+		cmd,
+		&index_table_iterator);
 
-	if (ipa_table_itr_valid_check(&index_table_iterator)) {
+	if (ipa_table_iterator_is_head_with_tail(&index_table_iterator)) {
 
 		ipa_nati_copy_second_index_entry_to_head(
 			nat_table, &index_table_iterator, cmd);
@@ -3288,16 +1971,15 @@ int ipa_NATI_del_ipv4_rule(
 		if (ret) {
 			IPAERR("Unable to move the iterator to the next entry "
 				   "(points to the entry %u in NAT index table)\n",
-				   idx);
+				   index);
 			goto unlock;
 		}
 	}
 
 	ipa_table_create_delete_command(
 		&nat_table->table,
-		(void*)cmd,
-		&table_iterator,
-		false);
+		cmd,
+		&table_iterator);
 
 	ret = ipa_nati_post_ipv4_dma_cmd(nat_cache_ptr, cmd);
 
@@ -3306,7 +1988,7 @@ int ipa_NATI_del_ipv4_rule(
 		goto unlock;
 	}
 
-	if (! ipa_table_itr_valid_check(&table_iterator)) {
+	if (! ipa_table_iterator_is_head_with_tail(&table_iterator)) {
 		/* The entry can be deleted */
 		uint8_t is_prev_empty =
 			(table_iterator.prev_entry != NULL &&
@@ -3328,15 +2010,12 @@ int ipa_NATI_del_ipv4_rule(
 			prev_index = IPA_TABLE_INVALID_ENTRY;
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("Unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 done:
-	#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(cmd_buf);
-	kfree(buf);
-	#endif
-
-end:
 	IPADBG("Out\n");
 
 	return ret;
@@ -3350,18 +2029,19 @@ end:
 int ipa_nati_get_sram_size(
 	uint32_t* size_ptr)
 {
-	#ifndef CONFIG_ECM_CONVERGENCE
 	struct ipa_nat_cache* nat_cache_ptr =
 		&ipv4_nat_cache[IPA_NAT_MEM_IN_SRAM];
-	#endif
 	struct ipa_nat_in_sram_info nat_sram_info;
-	int ret = 0;
+	int ret;
 
 	IPADBG("In\n");
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
-	#ifndef CONFIG_ECM_CONVERGENCE
 	if ( ! nat_cache_ptr->ipa_desc ) {
 		nat_cache_ptr->ipa_desc = ipa_descriptor_open();
 		if ( nat_cache_ptr->ipa_desc == NULL ) {
@@ -3370,27 +2050,16 @@ int ipa_nati_get_sram_size(
 			goto unlock;
 		}
 	}
-	#endif
 
 	memset(&nat_sram_info, 0, sizeof(nat_sram_info));
 
-	#ifdef CONFIG_ECM_CONVERGENCE
-	if(ipa3_nat_get_sram_info(&nat_sram_info))
-		ret = -EFAULT;
-	#else
 	ret = ioctl(nat_cache_ptr->ipa_desc->fd,
 				IPA_IOC_GET_NAT_IN_SRAM_INFO,
 				&nat_sram_info);
-	#endif
 
 	if (ret) {
-		#ifdef CONFIG_ECM_CONVERGENCE
-		IPAERR("NAT_IN_SRAM_INFO ioctl failure %d on IPA\n",
-			   ret);
-		#else
 		IPAERR("NAT_IN_SRAM_INFO ioctl failure %d on IPA fd %d\n",
 			   ret, nat_cache_ptr->ipa_desc->fd);
-		#endif
 		goto unlock;
 	}
 
@@ -3402,7 +2071,11 @@ int ipa_nati_get_sram_size(
 	}
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
+
 bail:
 	IPADBG("Out\n");
 
@@ -3414,57 +2087,6 @@ bail:
  * Utility functions
  * ----------------------------------------------------------------------------
  */
-static int print_nat_rule_v2(
-	ipa_table*      table_ptr,
-	uint32_t        rule_hdl,
-	void*           record_ptr,
-	uint16_t        record_index,
-	void*           meta_record_ptr,
-	uint16_t        meta_record_index,
-	void*           arb_data_ptr )
-{
-	uint8_t              is_expn_tbl;
-	uint16_t             rule_index;
-
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		goto bail;
-	}
-#else
-	char buf[1024];
-#endif
-
-	struct ipa_nat_rule_v2* rule_ptr =
-		(struct ipa_nat_rule_v2*) record_ptr;
-
-	if ( rule_ptr->protocol == IPA_NAT_INVALID_PROTO_FIELD_VALUE_IN_RULE )
-	{
-		goto bail;
-	}
-
-	BREAK_RULE_HDL(table_ptr, rule_hdl, is_expn_tbl, rule_index);
-
-	IPADBG("  %s %s (0x%04X) (0x%08X) -> %s\n",
-		   (table_ptr->nmi == IPA_NAT_MEM_IN_DDR) ? "DDR" : "SRAM",
-		   (is_expn_tbl) ? "EXP " : "BASE",
-		   record_index,
-		   rule_hdl,
-		   prep_nat_rule_4print_v2(rule_ptr, buf, 1024));
-	#ifndef CONFIG_ECM_CONVERGENCE
-	fflush(stdout);
-	#endif
-
-	*((bool*) arb_data_ptr) = false;
-
-bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
-	return 0;
-}
-
 static int print_nat_rule(
 	ipa_table*      table_ptr,
 	uint32_t        rule_hdl,
@@ -3474,18 +2096,11 @@ static int print_nat_rule(
 	uint16_t        meta_record_index,
 	void*           arb_data_ptr )
 {
+	enum ipa3_nat_mem_in nmi;
 	uint8_t              is_expn_tbl;
 	uint16_t             rule_index;
 
-#ifdef CONFIG_ECM_CONVERGENCE
-	char *buf = kzalloc(1024, GFP_KERNEL);
-	if (!buf) {
-		IPAERR("Failed to allocate buf\n");
-		goto bail;
-	}
-#else
 	char buf[1024];
-#endif
 
 	struct ipa_nat_rule* rule_ptr =
 		(struct ipa_nat_rule*) record_ptr;
@@ -3495,24 +2110,20 @@ static int print_nat_rule(
 		goto bail;
 	}
 
-	BREAK_RULE_HDL(table_ptr, rule_hdl, is_expn_tbl, rule_index);
+	BREAK_RULE_HDL(table_ptr, rule_hdl, nmi, is_expn_tbl, rule_index);
 
-	IPADBG("  %s %s (0x%04X) (0x%08X) -> %s\n",
+	printf("  %s %s (0x%04X) (0x%08X) -> %s\n",
 		   (table_ptr->nmi == IPA_NAT_MEM_IN_DDR) ? "DDR" : "SRAM",
 		   (is_expn_tbl) ? "EXP " : "BASE",
 		   record_index,
 		   rule_hdl,
-		   prep_nat_rule_4print(rule_ptr, buf, 1024));
-	#ifndef CONFIG_ECM_CONVERGENCE
+		   prep_nat_rule_4print(rule_ptr, buf, sizeof(buf)));
+
 	fflush(stdout);
-	#endif
 
 	*((bool*) arb_data_ptr) = false;
 
 bail:
-#ifdef CONFIG_ECM_CONVERGENCE
-	kfree(buf);
-#endif
 	return 0;
 }
 
@@ -3531,14 +2142,15 @@ static int print_meta_data(
 	struct ipa_nat_indx_tbl_meta_info* mi_ptr =
 		(struct ipa_nat_indx_tbl_meta_info*) meta_record_ptr;
 
+	enum ipa3_nat_mem_in nmi;
 	uint8_t              is_expn_tbl;
 	uint16_t             rule_index;
 
-	BREAK_RULE_HDL(table_ptr, rule_hdl, is_expn_tbl, rule_index);
+	BREAK_RULE_HDL(table_ptr, rule_hdl, nmi, is_expn_tbl, rule_index);
 
 	if ( mi_ptr )
 	{
-		IPADBG("  %s %s Entry_Index=0x%04X Table_Entry=0x%04X -> "
+		printf("  %s %s Entry_Index=0x%04X Table_Entry=0x%04X -> "
 			   "Prev_Index=0x%04X Next_Index=0x%04X\n",
 			   (table_ptr->nmi == IPA_NAT_MEM_IN_DDR) ? "DDR" : "SRAM",
 			   (is_expn_tbl) ? "EXP " : "BASE",
@@ -3549,7 +2161,7 @@ static int print_meta_data(
 	}
 	else
 	{
-		IPADBG("  %s %s Entry_Index=0x%04X Table_Entry=0x%04X -> "
+		printf("  %s %s Entry_Index=0x%04X Table_Entry=0x%04X -> "
 			   "Prev_Index=0xXXXX Next_Index=0x%04X\n",
 			   (table_ptr->nmi == IPA_NAT_MEM_IN_DDR) ? "DDR" : "SRAM",
 			   (is_expn_tbl) ? "EXP " : "BASE",
@@ -3557,9 +2169,8 @@ static int print_meta_data(
 			   index_entry->tbl_entry,
 			   index_entry->next_index);
 	}
-	#ifndef CONFIG_ECM_CONVERGENCE
+
 	fflush(stdout);
-	#endif
 
 	*((bool*) arb_data_ptr) = false;
 
@@ -3570,47 +2181,24 @@ void ipa_nat_dump_ipv4_table(
 	uint32_t tbl_hdl )
 {
 	bool empty;
-	enum ipa3_nat_mem_in  nmi;
-	struct ipa_nat_cache* nat_cache_ptr;
-	int ret = 0;
 
-	BREAK_TBL_HDL(tbl_hdl, nmi, tbl_hdl);
-
-	if (tbl_hdl == 0)
-	{
-		IPAERR("tbl_hdl = 0\n");
-		tbl_hdl = 0;
-	}
-
-	if ( ! IPA_VALID_NAT_MEM_IN(nmi) ) {
-		IPAERR("Bad cache type argument passed\n");
-		ret = -EINVAL;
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
 		return;
 	}
 
-	IPADBG("nmi(%s)\n", ipa3_nat_mem_in_as_str(nmi));
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	IPA_NAT_MUTEX_LOCK(bail);
+	printf("\nIPv4 active rules:\n");
 
 	empty = true;
 
-    if (nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0) {
-        ipa_nati_walk_ipv4_tbl(tbl_hdl, USE_NAT_TABLE_V2, print_nat_rule_v2, &empty);
-    }
-    else {
-        ipa_nati_walk_ipv4_tbl(tbl_hdl, USE_NAT_TABLE, print_nat_rule, &empty);
-    }
+	ipa_nati_walk_ipv4_tbl(tbl_hdl, USE_NAT_TABLE, print_nat_rule, &empty);
 
-
-	#ifndef CONFIG_ECM_CONVERGENCE
 	if ( empty )
 	{
 		printf("  Empty\n");
 	}
 
 	printf("\nExpansion Index Table Meta Data:\n");
-	#endif
 
 	empty = true;
 
@@ -3618,13 +2206,14 @@ void ipa_nat_dump_ipv4_table(
 
 	if ( empty )
 	{
-		IPADBG("  Empty\n");
+		printf("  Empty\n");
 	}
 
-	IPA_NAT_MUTEX_UNLOCK();
+	printf("\n");
 
-bail:
-	IPADBG("Out\n");
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+	}
 }
 
 int ipa_NATI_clear_ipv4_tbl(
@@ -3649,7 +2238,11 @@ int ipa_NATI_clear_ipv4_tbl(
 
 	nat_cache_ptr = &ipv4_nat_cache[nmi];
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if (pthread_mutex_lock(&nat_mutex)) {
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
 	if ( ! nat_cache_ptr->table_cnt ) {
 		IPAERR("No initialized table in NAT cache\n");
@@ -3668,7 +2261,10 @@ int ipa_NATI_clear_ipv4_tbl(
 		nat_table->index_table.cur_expn_tbl_cnt = 0;
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex)) {
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 bail:
 	IPADBG("Out\n");
@@ -3682,9 +2278,6 @@ int ipa_nati_copy_ipv4_tbl(
 	ipa_table_walk_cb copy_cb )
 {
 	int ret = 0;
-	enum ipa3_nat_mem_in            nmi;
-	struct ipa_nat_cache*           nat_cache_ptr;
-    WhichTbl2Use                    which;
 
 	IPADBG("In\n");
 
@@ -3695,14 +2288,12 @@ int ipa_nati_copy_ipv4_tbl(
 		goto bail;
 	}
 
-    BREAK_TBL_HDL(src_tbl_hdl, nmi, src_tbl_hdl);
-
-    if ( ! IPA_VALID_NAT_MEM_IN(nmi) ) {
-		IPAERR("Bad cache type argument passed\n");
+	if (pthread_mutex_lock(&nat_mutex))
+	{
+		IPAERR("unable to lock the nat mutex\n");
 		ret = -EINVAL;
 		goto bail;
 	}
-	IPA_NAT_MUTEX_LOCK(bail);
 
 	/*
 	 * Clear the destination table...
@@ -3715,12 +2306,8 @@ int ipa_nati_copy_ipv4_tbl(
 		 * Now walk the source table and pass the valid records to the
 		 * user's copy callback...
 		 */
-        nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-        which = nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0 ? USE_NAT_TABLE_V2 : USE_NAT_TABLE;
-
-        ret = ipa_NATI_walk_ipv4_tbl(
-			src_tbl_hdl, which, copy_cb, &dst_tbl_hdl);
+		ret = ipa_NATI_walk_ipv4_tbl(
+			src_tbl_hdl, USE_NAT_TABLE, copy_cb, dst_tbl_hdl);
 
 		if ( ret != 0 )
 		{
@@ -3730,7 +2317,11 @@ int ipa_nati_copy_ipv4_tbl(
 	}
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if (pthread_mutex_unlock(&nat_mutex))
+	{
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 bail:
 	IPADBG("Out\n");
@@ -3764,7 +2355,12 @@ int ipa_NATI_walk_ipv4_tbl(
 		goto bail;
 	}
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if ( pthread_mutex_lock(&nat_mutex) )
+	{
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
 	/*
 	 * Now walk the table and pass the valid records to the user's
@@ -3791,7 +2387,7 @@ int ipa_NATI_walk_ipv4_tbl(
 	nat_table = &nat_cache_ptr->ip4_tbl[broken_tbl_hdl - 1];
 
 	ipa_tbl_ptr =
-		(which == USE_NAT_TABLE || which == USE_NAT_TABLE_V2) ?
+		(which == USE_NAT_TABLE) ?
 		&nat_table->table     :
 		&nat_table->index_table;
 
@@ -3804,7 +2400,11 @@ int ipa_NATI_walk_ipv4_tbl(
 	}
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
+	if ( pthread_mutex_unlock(&nat_mutex) )
+	{
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
+	}
 
 bail:
 	IPADBG("Out\n");
@@ -3830,12 +2430,13 @@ static int gen_chain_stats(
 {
 	chain_stat_help* csh_ptr = (chain_stat_help*) arb_data_ptr;
 
+	enum ipa3_nat_mem_in nmi;
 	uint8_t              is_expn_tbl;
 	uint16_t             rule_index;
 
 	uint32_t             chain_len = 0;
 
-	BREAK_RULE_HDL(table_ptr, rule_hdl, is_expn_tbl, rule_index);
+	BREAK_RULE_HDL(table_ptr, rule_hdl, nmi, is_expn_tbl, rule_index);
 
 	if ( is_expn_tbl )
 	{
@@ -3855,24 +2456,12 @@ static int gen_chain_stats(
 			{
 				chain_len++;
 
-				list_elem_ptr = (struct ipa_nat_rule*)GOTO_REC(table_ptr, list_elem_ptr->next_index);
+				list_elem_ptr = GOTO_REC(table_ptr, list_elem_ptr->next_index);
 			}
 		}
-	} else if ( csh_ptr->which == USE_NAT_TABLE_V2 ) {
-		struct ipa_nat_rule_v2 *list_elem_ptr =
-			(struct ipa_nat_rule_v2 *)record_ptr;
-
-		if (list_elem_ptr->next_index) {
-			chain_len = 1;
-
-			while (list_elem_ptr->next_index) {
-				chain_len++;
-
-				list_elem_ptr = (struct ipa_nat_rule_v2*)GOTO_REC(
-					table_ptr, list_elem_ptr->next_index);
-			}
-		}
-    } else {
+	}
+	else
+	{
 		struct ipa_nat_indx_tbl_rule* list_elem_ptr =
 			(struct ipa_nat_indx_tbl_rule*) record_ptr;
 
@@ -3884,7 +2473,7 @@ static int gen_chain_stats(
 			{
 				chain_len++;
 
-				list_elem_ptr = (struct  ipa_nat_indx_tbl_rule*)GOTO_REC(table_ptr, list_elem_ptr->next_index);
+				list_elem_ptr = GOTO_REC(table_ptr, list_elem_ptr->next_index);
 			}
 		}
 	}
@@ -3944,7 +2533,12 @@ int ipa_NATI_ipv4_tbl_stats(
 		goto bail;
 	}
 
-	IPA_NAT_MUTEX_LOCK(bail);
+	if ( pthread_mutex_lock(&nat_mutex) )
+	{
+		IPAERR("unable to lock the nat mutex\n");
+		ret = -EINVAL;
+		goto bail;
+	}
 
 	memset(nat_stats_ptr, 0, sizeof(ipa_nati_tbl_stats));
 	memset(idx_stats_ptr, 0, sizeof(ipa_nati_tbl_stats));
@@ -3986,7 +2580,7 @@ int ipa_NATI_ipv4_tbl_stats(
 
 	memset(&csh, 0, sizeof(chain_stat_help));
 
-	csh.which     = nat_cache_ptr->ipa_desc->ver >= IPA_HW_v7_0 ? USE_NAT_TABLE_V2 : USE_NAT_TABLE;
+	csh.which     = USE_NAT_TABLE;
 	csh.stats_ptr = nat_stats_ptr;
 
 	ret = ipa_table_walk(
@@ -3999,13 +2593,11 @@ int ipa_NATI_ipv4_tbl_stats(
 		goto unlock;
 	}
 
-	/*
 	if ( csh.tot_for_avg && nat_stats_ptr->tot_chains )
 	{
 		nat_stats_ptr->avg_chain_len =
-			csh.tot_for_avg / nat_stats_ptr->tot_chains;
+			(float) csh.tot_for_avg / (float) nat_stats_ptr->tot_chains;
 	}
-	*/
 
 	/*
 	 * Now lets gather index table stats...
@@ -4037,55 +2629,21 @@ int ipa_NATI_ipv4_tbl_stats(
 		goto unlock;
 	}
 
-	/*if ( csh.tot_for_avg && idx_stats_ptr->tot_chains )
+	if ( csh.tot_for_avg && idx_stats_ptr->tot_chains )
 	{
 		idx_stats_ptr->avg_chain_len =
-			csh.tot_for_avg / idx_stats_ptr->tot_chains;
-	}*/
+			(float) csh.tot_for_avg / (float) idx_stats_ptr->tot_chains;
+	}
 
 	ret = 0;
 
 unlock:
-	IPA_NAT_MUTEX_UNLOCK();
-bail:
-	IPADBG("Out\n");
-
-	return ret;
-}
-
-int ipa_NATI_timestamp_flush(uint32_t  tbl_hdl)
-{
-	struct ipa_nat_cache* nat_cache_ptr = &ipv4_nat_cache[IPA_NAT_MEM_IN_DDR];
-
-	int ret = 0;
-
-	IPADBG("In\n");
-
-	if ( ! nat_cache_ptr->ipa_desc ) {
-		nat_cache_ptr->ipa_desc = ipa_descriptor_open();
-		if ( nat_cache_ptr->ipa_desc == NULL ) {
-			IPAERR("failed to open IPA driver file descriptor\n");
-			ret = -EIO;
-			goto bail;
-		}
-	}
-	#ifdef CONFIG_ECM_CONVERGENCE
-	ret = ipa3_nat_ct_timestamp_flush();
-	if (ret)
+	if ( pthread_mutex_unlock(&nat_mutex) )
 	{
-		IPAERR("IPA_IOC_NAT_CT_TIMESTAMP_FLUSH ioctl failure %d on IPA fd\n",ret);
-		goto bail;
+		IPAERR("unable to unlock the nat mutex\n");
+		ret = (ret) ? ret : -EPERM;
 	}
-	#else
-	ret = ioctl(nat_cache_ptr->ipa_desc->fd, IPA_IOC_NAT_CT_TIMESTAMP_FLUSH);
 
-	if (ret)
-	{
-		IPAERR("IPA_IOC_NAT_CT_TIMESTAMP_FLUSH ioctl failure %d on IPA fd %d\n",
-			   ret, nat_cache_ptr->ipa_desc->fd);
-		goto bail;
-	}
-	#endif
 bail:
 	IPADBG("Out\n");
 
@@ -4111,22 +2669,13 @@ int ipa_nati_vote_clock(
 		}
 	}
 
-#ifdef CONFIG_ECM_CONVERGENCE
-	ret = ipa3_app_clk_vote(vote_type);
-#else
 	ret = ioctl(nat_cache_ptr->ipa_desc->fd,
 				IPA_IOC_APP_CLOCK_VOTE,
 				vote_type);
-#endif
 
 	if (ret) {
-#ifdef CONFIG_ECM_CONVERGENCE
-		IPAERR("APP_CLOCK_VOTE ioctl failure %d on IPA\n",
-			   ret);
-#else
 		IPAERR("APP_CLOCK_VOTE ioctl failure %d on IPA fd %d\n",
 			   ret, nat_cache_ptr->ipa_desc->fd);
-#endif
 		goto bail;
 	}
 
@@ -4135,452 +2684,3 @@ bail:
 
 	return ret;
 }
-
-#ifdef CONFIG_ECM_CONVERGENCE
-/**
- * ipa_nat_init_counter_idr() - Initialize per-client counter tracking for NAT table
- * @nat_table: Pointer to NAT table cache
- * @max_counters: Maximum number of IPv4 counters
- *
- * Returns: 0 on success, negative on failure
- */
-static int ipa_nat_init_counter_idr(
-	struct ipa_nat_ip4_table_cache *nat_table,
-	uint16_t max_counters)
-{
-	if (!nat_table) {
-		IPAERR("Invalid nat_table pointer\n");
-		return -EINVAL;
-	}
-
-	spin_lock_init(&nat_table->counter_lock);
-
-	ipa_nat_stats_init(max_counters);
-
-	memset(nat_table->client_counters, 0, sizeof(nat_table->client_counters));
-	nat_table->num_client_counters = 0;
-
-	IPADBG("Initialized counter tracking for IPv4 NAT (max_counters=%u)\n", max_counters);
-	return 0;
-}
-
-/**
- * ipa_nat_destroy_counter_idr() - Cleanup per-client counter tracking for NAT table
- * @nat_table: Pointer to NAT table cache
- */
-static void ipa_nat_destroy_counter_idr(struct ipa_nat_ip4_table_cache *nat_table)
-{
-	if (!nat_table)
-		return;
-
-	/* Safe to call even if ipa_nat_stats_init() never ran: ipa_nat_stats_destroy()
-	 * is ref-counted and is a no-op when ref_cnt == 0. */
-	ipa_nat_stats_destroy();
-
-	nat_table->num_client_counters = 0;
-}
-
-/**
- * ipa_nat_alloc_counter() - Allocate a stats counter for an IPv4 NAT entry
- * @counter_id: Output parameter for allocated counter ID (1-based)
- *
- * Returns: 0 on success, negative on failure
- */
-static int ipa_nat_alloc_counter(
-	uint16_t *counter_id)
-{
-	int ret;
-
-	ret = ipa_nat_stats_pre_alloc_v4();
-	if (ret) {
-		IPAERR("v4 counter INI cap reached\n");
-		return ret;
-	}
-
-	ret = ipa_nat_stats_alloc_id(counter_id);
-	if (ret) {
-		ipa_nat_stats_post_free_v4();
-		return ret;
-	}
-
-	return 0;
-}
-
-/**
- * ipa_nat_free_counter() - Release a stats counter for an IPv4 NAT entry
- * @counter_id: Counter ID to free (1-based)
- */
-static void ipa_nat_free_counter(uint16_t counter_id)
-{
-	ipa_nat_stats_free_id(counter_id);
-	ipa_nat_stats_post_free_v4();
-}
-
-/**
- * ipa_nat_find_client_v4() - Find client in client_counters array
- * @nat_table: NAT table cache
- * @private_ip: Client's private IP
- *
- * Returns: Pointer to client info, or NULL if not found
- */
-static struct ipv4_client_counter_info *ipa_nat_find_client_v4(
-	struct ipa_nat_ip4_table_cache *nat_table,
-	uint32_t private_ip)
-{
-	uint32_t i;
-
-	for (i = 0; i < nat_table->num_client_counters; i++) {
-		if (nat_table->client_counters[i].private_ip == private_ip)
-			return &nat_table->client_counters[i];
-	}
-
-	return NULL;
-}
-
-/**
- * ipa_nat_get_client_counter_v4() - Get or allocate counter for IPv4 client
- * @nat_table: NAT table cache
- * @private_ip: Client's private IP
- * @is_all_pkts: true for all_pkts counter, false for non_frag counter
- * @counter_id: Output parameter for counter ID
- *
- * Returns: 0 on success, negative on failure
- */
-static int ipa_nat_get_client_counter_v4(
-	struct ipa_nat_ip4_table_cache *nat_table,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t *counter_id)
-{
-	struct ipv4_client_counter_info *client;
-	unsigned long flags;
-	int ret = 0;
-
-	spin_lock_irqsave(&nat_table->counter_lock, flags);
-
-	client = ipa_nat_find_client_v4(nat_table, private_ip);
-
-	if (client) {
-		if (is_all_pkts) {
-			if (client->all_pkts_counter_id != 0) {
-				client->all_pkts_ref_count++;
-				*counter_id = client->all_pkts_counter_id;
-				IPADBG("Reusing all_pkts counter %u for client 0x%08X (ref=%u)\n",
-					*counter_id, private_ip, client->all_pkts_ref_count);
-				goto out;
-			}
-			ret = ipa_nat_alloc_counter(counter_id);
-			if (ret)
-				goto out;
-			client->all_pkts_counter_id = *counter_id;
-			client->all_pkts_ref_count = 1;
-			IPADBG("Allocated all_pkts counter %u for existing client 0x%08X\n",
-				*counter_id, private_ip);
-		} else {
-			if (client->non_frag_counter_id != 0) {
-				client->non_frag_ref_count++;
-				*counter_id = client->non_frag_counter_id;
-				IPADBG("Reusing non_frag counter %u for client 0x%08X (ref=%u)\n",
-					*counter_id, private_ip, client->non_frag_ref_count);
-				goto out;
-			}
-			ret = ipa_nat_alloc_counter(counter_id);
-			if (ret)
-				goto out;
-			client->non_frag_counter_id = *counter_id;
-			client->non_frag_ref_count = 1;
-			IPADBG("Allocated non_frag counter %u for existing client 0x%08X\n",
-				*counter_id, private_ip);
-		}
-		goto out;
-	}
-
-	if (nat_table->num_client_counters >= IPA_NAT_CT_STATS_MAX_CLIENTS) {
-		IPAERR("Client counter table full (max=%d)\n", IPA_NAT_CT_STATS_MAX_CLIENTS);
-		ret = -ENOSPC;
-		goto out;
-	}
-
-	ret = ipa_nat_alloc_counter(counter_id);
-	if (ret)
-		goto out;
-
-	client = &nat_table->client_counters[nat_table->num_client_counters];
-	memset(client, 0, sizeof(*client));
-	client->private_ip = private_ip;
-
-	if (is_all_pkts) {
-		client->all_pkts_counter_id = *counter_id;
-		client->all_pkts_ref_count = 1;
-	} else {
-		client->non_frag_counter_id = *counter_id;
-		client->non_frag_ref_count = 1;
-	}
-
-	nat_table->num_client_counters++;
-	IPADBG("Added new client 0x%08X with %s counter %u (total clients=%u)\n",
-		private_ip, is_all_pkts ? "all_pkts" : "non_frag",
-		*counter_id, nat_table->num_client_counters);
-
-out:
-	spin_unlock_irqrestore(&nat_table->counter_lock, flags);
-	return ret;
-}
-
-/**
- * ipa_nat_release_client_counter_v4() - Release counter for IPv4 client
- * @nat_table: NAT table cache
- * @private_ip: Client's private IP
- * @is_all_pkts: true for all_pkts counter, false for non_frag counter
- *
- * Returns: 0 on success, negative on failure
- */
-static int ipa_nat_release_client_counter_v4(
-	struct ipa_nat_ip4_table_cache *nat_table,
-	uint32_t private_ip,
-	bool is_all_pkts)
-{
-	struct ipv4_client_counter_info *client;
-	uint16_t counter_id;
-	bool remove_client = false;
-	unsigned long flags;
-	int ret = 0;
-
-	spin_lock_irqsave(&nat_table->counter_lock, flags);
-
-	client = ipa_nat_find_client_v4(nat_table, private_ip);
-	if (!client) {
-		IPAERR("Client 0x%08X not found\n", private_ip);
-		ret = -ENOENT;
-		goto out;
-	}
-
-	if (is_all_pkts) {
-		if (client->all_pkts_counter_id == 0) {
-			IPAERR("Client 0x%08X has no all_pkts counter\n", private_ip);
-			ret = -EINVAL;
-			goto out;
-		}
-		if (client->all_pkts_ref_count == 0) {
-			IPAERR("Client 0x%08X all_pkts ref count already 0\n", private_ip);
-			ret = -EINVAL;
-			goto out;
-		}
-		client->all_pkts_ref_count--;
-		if (client->all_pkts_ref_count == 0) {
-			counter_id = client->all_pkts_counter_id;
-			ipa_nat_free_counter(counter_id);
-			client->all_pkts_counter_id = 0;
-			IPADBG("Freed all_pkts counter %u for client 0x%08X\n",
-				counter_id, private_ip);
-			if (client->non_frag_counter_id == 0)
-				remove_client = true;
-		} else {
-			IPADBG("Decremented all_pkts ref count for client 0x%08X (ref=%u)\n",
-				private_ip, client->all_pkts_ref_count);
-		}
-	} else {
-		if (client->non_frag_counter_id == 0) {
-			IPAERR("Client 0x%08X has no non_frag counter\n", private_ip);
-			ret = -EINVAL;
-			goto out;
-		}
-		if (client->non_frag_ref_count == 0) {
-			IPAERR("Client 0x%08X non_frag ref count already 0\n", private_ip);
-			ret = -EINVAL;
-			goto out;
-		}
-		client->non_frag_ref_count--;
-		if (client->non_frag_ref_count == 0) {
-			counter_id = client->non_frag_counter_id;
-			ipa_nat_free_counter(counter_id);
-			client->non_frag_counter_id = 0;
-			IPADBG("Freed non_frag counter %u for client 0x%08X\n",
-				counter_id, private_ip);
-			if (client->all_pkts_counter_id == 0)
-				remove_client = true;
-		} else {
-			IPADBG("Decremented non_frag ref count for client 0x%08X (ref=%u)\n",
-				private_ip, client->non_frag_ref_count);
-		}
-	}
-
-	if (remove_client) {
-		uint32_t idx = client - nat_table->client_counters;
-		uint32_t last_idx = nat_table->num_client_counters - 1;
-
-		if (idx < last_idx)
-			nat_table->client_counters[idx] = nat_table->client_counters[last_idx];
-		nat_table->num_client_counters--;
-		IPADBG("Removed client 0x%08X (total clients=%u)\n",
-			private_ip, nat_table->num_client_counters);
-	}
-
-out:
-	spin_unlock_irqrestore(&nat_table->counter_lock, flags);
-	return ret;
-}
-
-/**
- * ipa_nati_alloc_counter_v4() - Internal implementation for counter allocation
- * @table_handle: [in] NAT table handle
- * @private_ip: [in] Client's private IP address (for per-client mode)
- * @is_all_pkts: [in] true for all_pkts counter, false for non_frag counter
- * @counter_id: [out] Allocated counter index (1-based, 0 = no counter)
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa_nati_alloc_counter_v4(
-	uint32_t table_handle,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t *counter_id)
-{
-	enum ipa3_nat_mem_in nmi;
-	uint32_t tbl_index;
-	struct ipa_nat_cache *nat_cache_ptr;
-	struct ipa_nat_ip4_table_cache *nat_table;
-	int ret = 0;
-
-	IPADBG("Entry: table_handle=0x%x, private_ip=0x%08X, is_all_pkts=%d\n",
-		table_handle, private_ip, is_all_pkts);
-
-	*counter_id = 0;
-
-	BREAK_TBL_HDL(table_handle, nmi, tbl_index);
-
-	if (!IPA_VALID_NAT_MEM_IN(nmi)) {
-		IPAERR("Bad cache type argument passed\n");
-		return -EINVAL;
-	}
-
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	/* Check IPA version */
-	if (nat_cache_ptr->ipa_desc->ver < IPA_HW_v7_0) {
-		IPADBG("Counter allocation not supported on IPA version < 7.0\n");
-		return 0;  /* Success but no counter allocated */
-	}
-
-	if (ipa_nat_stats_is_disabled())
-		return 0;  /* Success but no counter allocated */
-
-	if (tbl_index == 0 || tbl_index > IPA_NAT_MAX_IP4_TBLS) {
-		IPAERR("Invalid table handle: 0x%x (index=%u)\n", table_handle, tbl_index);
-		return -EINVAL;
-	}
-
-	nat_table = &nat_cache_ptr->ip4_tbl[tbl_index - 1];
-
-	/* Check if table is initialized */
-	if (!nat_table->table.table_addr) {
-		IPAERR("NAT table not initialized (index=%u)\n", tbl_index);
-		return -EINVAL;
-	}
-
-	/* Allocate counter based on mode */
-	if (nat_cache_ptr->ipa_desc->nat_stats_mode == IPA_NAT_STATS_MODE_PER_FLOW) {
-		/* Per-flow mode: allocate unique counter */
-		ret = ipa_nat_alloc_counter(counter_id);
-		if (ret)
-			IPAERR("Failed to allocate per-flow counter: %d\n", ret);
-		else
-			IPADBG("Allocated per-flow counter: %u\n", *counter_id);
-	} else {
-		/* Per-client mode: share counter among client's flows */
-		ret = ipa_nat_get_client_counter_v4(
-			nat_table,
-			private_ip,
-			is_all_pkts,
-			counter_id);
-		if (ret)
-			IPAERR("Failed to get per-client counter: %d\n", ret);
-		else
-			IPADBG("Allocated/reused per-client counter: %u for IP 0x%08X\n",
-				*counter_id, private_ip);
-	}
-
-	IPADBG("Exit: counter_id=%u\n", *counter_id);
-	return ret;
-}
-
-/**
- * ipa_nati_free_counter_v4() - Internal implementation for counter deallocation
- * @table_handle: [in] NAT table handle
- * @private_ip: [in] Client's private IP address (for per-client mode)
- * @is_all_pkts: [in] true for all_pkts counter, false for non_frag counter
- * @counter_id: [in] Counter ID to free (0 = skip, returns success)
- *
- * Returns: 0 on success, negative on failure
- */
-int ipa_nati_free_counter_v4(
-	uint32_t table_handle,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t counter_id)
-{
-	enum ipa3_nat_mem_in nmi;
-	uint32_t tbl_index;
-	struct ipa_nat_cache *nat_cache_ptr;
-	struct ipa_nat_ip4_table_cache *nat_table;
-	int ret = 0;
-
-	IPADBG("Entry: table_handle=0x%x, private_ip=0x%08X, is_all_pkts=%d, counter_id=%u\n",
-		table_handle, private_ip, is_all_pkts, counter_id);
-
-	/* Handle counter_id == 0 (no counter to free) */
-	if (counter_id == 0) {
-		IPADBG("No counter to free (counter_id=0)\n");
-		return 0;
-	}
-
-	BREAK_TBL_HDL(table_handle, nmi, tbl_index);
-
-	if (!IPA_VALID_NAT_MEM_IN(nmi)) {
-		IPAERR("Bad cache type argument passed\n");
-		return -EINVAL;
-	}
-
-	nat_cache_ptr = &ipv4_nat_cache[nmi];
-
-	/* Check IPA version */
-	if (nat_cache_ptr->ipa_desc->ver < IPA_HW_v7_0) {
-		IPADBG("Counter deallocation not needed on IPA version < 7.0\n");
-		return 0;
-	}
-
-	if (tbl_index == 0 || tbl_index > IPA_NAT_MAX_IP4_TBLS) {
-		IPAERR("Invalid table handle: 0x%x (index=%u)\n", table_handle, tbl_index);
-		return -EINVAL;
-	}
-
-	nat_table = &nat_cache_ptr->ip4_tbl[tbl_index - 1];
-
-	/* Check if table is initialized */
-	if (!nat_table->table.table_addr) {
-		IPAERR("NAT table not initialized (index=%u)\n", tbl_index);
-		return -EINVAL;
-	}
-
-	/* Free counter based on mode */
-	if (nat_cache_ptr->ipa_desc->nat_stats_mode == IPA_NAT_STATS_MODE_PER_FLOW) {
-		/* Per-flow mode: free counter directly */
-		ipa_nat_free_counter(counter_id);
-		IPADBG("Freed per-flow counter: %u\n", counter_id);
-	} else {
-		/* Per-client mode: decrement reference count */
-		ret = ipa_nat_release_client_counter_v4(
-			nat_table,
-			private_ip,
-			is_all_pkts);
-		if (ret)
-			IPAERR("Failed to release per-client counter: %d\n", ret);
-		else
-			IPADBG("Released per-client counter: %u for IP 0x%08X\n",
-				counter_id, private_ip);
-	}
-
-	IPADBG("Exit\n");
-	return ret;
-}
-#endif /* CONFIG_ECM_CONVERGENCE */

@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/debugfs.h>
-#include "ipa_i.h"
-#include <linux/if_ether.h>
 #include "ipahal.h"
 #include "ipahal_i.h"
 #include "ipahal_reg_i.h"
 #include "ipahal_fltrt_i.h"
 #include "ipahal_hw_stats_i.h"
 #include "ipahal_nat_i.h"
-
-#define ULSO_LEADING_HEADER_SIZE (8) /* 8 bytes */
 
 #define CHECK_SET_PARAM(member, p_cmd_data, p_params, p_params_mask) \
 	if ((p_params_mask)->member) {\
@@ -41,8 +37,6 @@ static const char *ipahal_imm_cmd_name_to_str[IPA_IMM_CMD_MAX] = {
 	__stringify(IPA_IMM_CMD_TABLE_DMA),
 	__stringify(IPA_IMM_CMD_IP_V6_CT_INIT),
 	__stringify(IPA_IMM_CMD_IP_PACKET_INIT_EX),
-	__stringify(IPA_IMM_CMD_SHAPING_CONTROL),
-	__stringify(IPA_IMM_CMD_TABLE_WRITE),
 };
 
 static const char *ipahal_pkt_status_exception_to_str
@@ -54,21 +48,13 @@ static const char *ipahal_pkt_status_exception_to_str
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_PACKET_THRESHOLD),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_TTL),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_FRAG_RULE_MISS),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_IPV4_CHECKSUM),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_SW_FILT),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_NAT),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_IPV6CT),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_MTU),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_UCP),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_INVALID_PIPE),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_RQOS),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_DECAPS),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_EXCEED_MTU),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_HDRI),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_FRAG_PKT_IPSEC_TRSPT_MODE),
 	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_CSUM),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_DROP_UL),
-	__stringify(IPAHAL_PKT_STATUS_EXCEPTION_DROP_DL),
 };
 
 /*
@@ -219,61 +205,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_dma_shared_mem_v_4_0(
 	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
 	pyld->len = sizeof(*data);
 	data = (struct ipa_imm_cmd_hw_dma_shared_mem_v_4_0 *)pyld->data;
-
-	data->direction = mem_params->is_read ? 1 : 0;
-	data->clear_after_read = mem_params->clear_after_read;
-	data->size = mem_params->size;
-	data->local_addr = mem_params->local_addr;
-	data->system_addr = mem_params->system_addr;
-	pyld->opcode |= (mem_params->skip_pipeline_clear ? 1 : 0) << 8;
-	switch (mem_params->pipeline_clear_options) {
-	case IPAHAL_HPS_CLEAR:
-		break;
-	case IPAHAL_SRC_GRP_CLEAR:
-		pyld->opcode |= (1 << 9);
-		break;
-	case IPAHAL_FULL_PIPELINE_CLEAR:
-		pyld->opcode |= (2 << 9);
-		break;
-	default:
-		IPAHAL_ERR("unsupported pipline clear option %d\n",
-			mem_params->pipeline_clear_options);
-		WARN_ON(1);
-	}
-
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_dma_shared_mem_v_6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_dma_shared_mem_v_6_0 *data;
-	struct ipahal_imm_cmd_dma_shared_mem *mem_params =
-		(struct ipahal_imm_cmd_dma_shared_mem *)params;
-
-	if (unlikely(mem_params->size & ~0xFFFF)) {
-		IPAHAL_ERR("Size is bigger than 16bit width 0x%x\n",
-			mem_params->size);
-		WARN_ON(1);
-		return NULL;
-	}
-	if (unlikely(mem_params->local_addr & ~0xFFFFF)) {
-		IPAHAL_ERR("Local addr is bigger than 20bit width 0x%x\n",
-			mem_params->local_addr);
-		WARN_ON(1);
-		return NULL;
-	}
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		WARN_ON(1);
-		return pyld;
-	}
-
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_dma_shared_mem_v_6_0 *)pyld->data;
 
 	data->direction = mem_params->is_read ? 1 : 0;
 	data->clear_after_read = mem_params->clear_after_read;
@@ -609,140 +540,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_packet_init_ex_v5_5(
 	return pyld;
 }
 
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_packet_init_ex_v6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_packet_init_ex_v6_0 *data;
-	struct ipahal_imm_cmd_ip_packet_init_ex *packet_init_ex_params =
-		(struct ipahal_imm_cmd_ip_packet_init_ex *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_packet_init_ex_v6_0 *)pyld->data;
-
-	data->frag_disable = packet_init_ex_params->frag_disable;
-	data->filter_disable = packet_init_ex_params->filter_disable;
-	data->nat_disable = packet_init_ex_params->nat_disable;
-	data->route_disable = packet_init_ex_params->route_disable;
-	data->hdr_removal_insertion_disable =
-	packet_init_ex_params->hdr_removal_insertion_disable;
-	data->cs_disable = packet_init_ex_params->cs_disable;
-	data->quota_tethering_stats_disable =
-	packet_init_ex_params->quota_tethering_stats_disable;
-	data->dpl_disable = packet_init_ex_params->dpl_disable;
-	data->flt_rt_tbl_idx = packet_init_ex_params->flt_rt_tbl_idx;
-	data->flt_stats_cnt_idx = packet_init_ex_params->flt_stats_cnt_idx;
-	data->flt_priority = packet_init_ex_params->flt_priority;
-	data->flt_ext_hdr = packet_init_ex_params->flt_ext_hdr;
-	data->flt_close_aggr_irq_mod =
-	packet_init_ex_params->flt_close_aggr_irq_mod;
-	/* rule id value of 0x3FF is required */
-	/*  (if not set correctly, filtering stats may be updated) */
-	data->flt_rule_id = 0x3FF;
-	data->flt_action = packet_init_ex_params->flt_action;
-	data->flt_pdn_idx = packet_init_ex_params->flt_pdn_idx;
-	data->flt_set_metadata = packet_init_ex_params->flt_set_metadata;
-	data->flt_retain_hdr = packet_init_ex_params->flt_retain_hdr;
-	data->flt_ttl = packet_init_ex_params->flt_ttl;
-	data->flt_qos_class = packet_init_ex_params->flt_qos_class;
-	data->flt_esp_after_udp = packet_init_ex_params->flt_esp_after_udp;
-	data->rt_pipe_dest_idx = packet_init_ex_params->rt_pipe_dest_idx;
-	data->rt_stats_cnt_idx = packet_init_ex_params->rt_stats_cnt_idx;
-	data->rt_priority = packet_init_ex_params->rt_priority;
-	data->rt_ext_hdr = packet_init_ex_params->rt_ext_hdr;
-	data->rt_close_aggr_irq_mod =
-		packet_init_ex_params->rt_close_aggr_irq_mod;
-	/* rule id value of 0x3FF is required */
-	/*  (if not set correctly, filtering stats may be updated) */
-	data->rt_rule_id = 0x3FF;
-	data->rt_hdr_offset = packet_init_ex_params->rt_hdr_offset;
-	data->rt_proc_ctx = packet_init_ex_params->rt_proc_ctx;
-	data->rt_retain_hdr = packet_init_ex_params->rt_retain_hdr;
-	data->rt_system = packet_init_ex_params->rt_system;
-	data->rt_ttl = packet_init_ex_params->rt_ttl;
-	data->rt_qos_class = packet_init_ex_params->rt_qos_class;
-	data->rt_skip_ingress = packet_init_ex_params->rt_skip_ingress;
-	data->rt_esp_after_udp = packet_init_ex_params->rt_esp_after_udp;
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_packet_init_ex_v7_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *data;
-	struct ipahal_imm_cmd_ip_packet_init_ex *packet_init_ex_params =
-		(struct ipahal_imm_cmd_ip_packet_init_ex *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *)pyld->data;
-
-	data->traffic_mode = packet_init_ex_params->traffic_mode;
-	data->frag_disable = packet_init_ex_params->frag_disable;
-	data->filter_disable = packet_init_ex_params->filter_disable;
-	data->nat_disable = packet_init_ex_params->nat_disable;
-	data->route_disable = packet_init_ex_params->route_disable;
-	data->hdr_removal_insertion_disable = packet_init_ex_params->hdr_removal_insertion_disable;
-	data->cs_disable = packet_init_ex_params->cs_disable;
-	data->quota_tethering_stats_disable =
-	packet_init_ex_params->quota_tethering_stats_disable;
-	data->dpl_disable = packet_init_ex_params->dpl_disable;
-	data->leading_header_size = packet_init_ex_params->leading_header_size;
-	data->conn_track_nat_stats_counter_idx =
-		packet_init_ex_params->conn_track_nat_stats_counter_idx;
-	data->rt_pipe_dest_idx = packet_init_ex_params->rt_pipe_dest_idx;
-	data->rt_skip_ingress = packet_init_ex_params->rt_skip_ingress;
-	data->rt_close_aggr_irq_mod = packet_init_ex_params->rt_close_aggr_irq_mod;
-	data->rt_ttl = packet_init_ex_params->rt_ttl;
-	data->rt_esp_after_udp = packet_init_ex_params->rt_esp_after_udp;
-	data->rt_rule_type = packet_init_ex_params->rt_rule_type;
-	data->rt_retain_hdr = packet_init_ex_params->rt_retain_hdr;
-	data->rt_priority = packet_init_ex_params->rt_priority;
-	data->rt_qos_class = packet_init_ex_params->rt_qos_class;
-	data->rt_stats_cnt_idx = packet_init_ex_params->rt_stats_cnt_idx;
-	/**
-	 * rule id value of 0x3FF is required (if not set correctly,
-	 * filtering stats may be updated)
-	 */
-	data->rt_rule_id = 0x3FF;
-	data->rt_system = packet_init_ex_params->rt_system;
-	data->rt_proc_ctx = packet_init_ex_params->rt_proc_ctx;
-	data->rt_hpc_fetch_len = packet_init_ex_params->rt_hpc_fetch_len;
-	data->rt_hdr_offset = packet_init_ex_params->rt_hdr_offset;
-	data->flt_rt_tbl_idx = packet_init_ex_params->flt_rt_tbl_idx;
-	data->flt_close_aggr_irq_mod = packet_init_ex_params->flt_close_aggr_irq_mod;
-	data->flt_ttl = packet_init_ex_params->flt_ttl;
-	data->flt_esp_after_udp = packet_init_ex_params->flt_esp_after_udp;
-	data->flt_rule_type = packet_init_ex_params->flt_rule_type;
-	data->flt_retain_hdr = packet_init_ex_params->flt_retain_hdr;
-	data->flt_priority = packet_init_ex_params->flt_priority;
-	data->flt_qos_class = packet_init_ex_params->flt_qos_class;
-	data->flt_stats_cnt_idx = packet_init_ex_params->flt_stats_cnt_idx;
-	/**
-	 * rule id value of 0x3FF is required (if not set correctly,
-	 * filtering stats may be updated)
-	 */
-	data->flt_rule_id = 0x3FF;
-	data->flt_action = packet_init_ex_params->flt_action;
-	data->flt_pdn_idx = packet_init_ex_params->flt_pdn_idx;
-	data->flt_set_metadata = packet_init_ex_params->flt_set_metadata;
-	data->sw_classification_cookie = packet_init_ex_params->sw_classification_cookie;
-
-	return pyld;
-}
-
 int ipa_imm_cmd_modify_ip_packet_init_ex(
 	enum ipahal_imm_cmd_name cmd,
 	const void *cmd_data,
@@ -830,118 +627,6 @@ static int ipa_imm_cmd_modify_ip_packet_init_ex_v5_5(
 	return 0;
 }
 
-static int ipa_imm_cmd_modify_ip_packet_init_ex_v6_0(
-	enum ipahal_imm_cmd_name cmd,
-	const void *cmd_data,
-	const void *params,
-	const void *params_mask)
-{
-	struct ipa_imm_cmd_hw_ip_packet_init_ex_v6_0 *data =
-		(struct ipa_imm_cmd_hw_ip_packet_init_ex_v6_0 *)cmd_data;
-	struct ipahal_imm_cmd_ip_packet_init_ex *mask =
-		(struct ipahal_imm_cmd_ip_packet_init_ex *)params_mask;
-	struct ipahal_imm_cmd_ip_packet_init_ex *prms =
-		(struct ipahal_imm_cmd_ip_packet_init_ex *)params;
-
-	CHECK_SET_PARAM(frag_disable, data, prms, mask);
-	CHECK_SET_PARAM(filter_disable, data, prms, mask);
-	CHECK_SET_PARAM(nat_disable, data, prms, mask);
-	CHECK_SET_PARAM(route_disable, data, prms, mask);
-	CHECK_SET_PARAM(hdr_removal_insertion_disable, data, prms, mask);
-	CHECK_SET_PARAM(cs_disable, data, prms, mask);
-	CHECK_SET_PARAM(quota_tethering_stats_disable, data, prms, mask);
-	CHECK_SET_PARAM(dpl_disable, data, prms, mask);
-	CHECK_SET_PARAM(flt_rt_tbl_idx, data, prms, mask);
-	CHECK_SET_PARAM(flt_stats_cnt_idx, data, prms, mask);
-	CHECK_SET_PARAM(flt_priority, data, prms, mask);
-	CHECK_SET_PARAM(flt_close_aggr_irq_mod, data, prms, mask);
-	CHECK_SET_PARAM(flt_action, data, prms, mask);
-	CHECK_SET_PARAM(flt_pdn_idx, data, prms, mask);
-	CHECK_SET_PARAM(flt_set_metadata, data, prms, mask);
-	CHECK_SET_PARAM(flt_retain_hdr, data, prms, mask);
-	CHECK_SET_PARAM(rt_pipe_dest_idx, data, prms, mask);
-	CHECK_SET_PARAM(rt_stats_cnt_idx, data, prms, mask);
-	CHECK_SET_PARAM(rt_priority, data, prms, mask);
-	CHECK_SET_PARAM(rt_close_aggr_irq_mod, data, prms, mask);
-	CHECK_SET_PARAM(rt_hdr_offset, data, prms, mask);
-	CHECK_SET_PARAM(rt_proc_ctx, data, prms, mask);
-	CHECK_SET_PARAM(rt_retain_hdr, data, prms, mask);
-	CHECK_SET_PARAM(rt_system, data, prms, mask);
-	CHECK_SET_PARAM(flt_ext_hdr, data, prms, mask);
-	CHECK_SET_PARAM(flt_ttl, data, prms, mask);
-	CHECK_SET_PARAM(flt_qos_class, data, prms, mask);
-	CHECK_SET_PARAM(rt_ext_hdr, data, prms, mask);
-	CHECK_SET_PARAM(rt_ttl, data, prms, mask);
-	CHECK_SET_PARAM(rt_qos_class, data, prms, mask);
-	CHECK_SET_PARAM(rt_skip_ingress, data, prms, mask);
-	CHECK_SET_PARAM(flt_esp_after_udp, data, prms, mask);
-	CHECK_SET_PARAM(rt_esp_after_udp, data, prms, mask);
-	return 0;
-}
-
-static int ipa_imm_cmd_modify_ip_packet_init_ex_v7_0(
-	enum ipahal_imm_cmd_name cmd,
-	const void *cmd_data,
-	const void *params,
-	const void *params_mask)
-{
-	struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *data =
-		(struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *)cmd_data;
-	struct ipahal_imm_cmd_ip_packet_init_ex *mask =
-		(struct ipahal_imm_cmd_ip_packet_init_ex *)params_mask;
-	struct ipahal_imm_cmd_ip_packet_init_ex *prms =
-		(struct ipahal_imm_cmd_ip_packet_init_ex *)params;
-
-	CHECK_SET_PARAM(traffic_mode, data, prms, mask);
-	CHECK_SET_PARAM(frag_disable, data, prms, mask);
-	CHECK_SET_PARAM(filter_disable, data, prms, mask);
-	CHECK_SET_PARAM(nat_disable, data, prms, mask);
-	CHECK_SET_PARAM(route_disable, data, prms, mask);
-	CHECK_SET_PARAM(hdr_removal_insertion_disable, data, prms, mask);
-	CHECK_SET_PARAM(cs_disable, data, prms, mask);
-	CHECK_SET_PARAM(quota_tethering_stats_disable, data, prms, mask);
-	CHECK_SET_PARAM(dpl_disable, data, prms, mask);
-	CHECK_SET_PARAM(leading_header_size, data, prms, mask);
-	CHECK_SET_PARAM(conn_track_nat_stats_counter_idx, data, prms, mask);
-	CHECK_SET_PARAM(rt_pipe_dest_idx, data, prms, mask);
-	CHECK_SET_PARAM(rt_skip_ingress, data, prms, mask);
-	CHECK_SET_PARAM(rt_close_aggr_irq_mod, data, prms, mask);
-	CHECK_SET_PARAM(rt_ttl, data, prms, mask);
-	CHECK_SET_PARAM(rt_esp_after_udp, data, prms, mask);
-	CHECK_SET_PARAM(rt_rule_type, data, prms, mask);
-	CHECK_SET_PARAM(rt_retain_hdr, data, prms, mask);
-	CHECK_SET_PARAM(rt_priority, data, prms, mask);
-	CHECK_SET_PARAM(rt_qos_class, data, prms, mask);
-	CHECK_SET_PARAM(rt_stats_cnt_idx, data, prms, mask);
-	CHECK_SET_PARAM(rt_system, data, prms, mask);
-	CHECK_SET_PARAM(rt_proc_ctx, data, prms, mask);
-	CHECK_SET_PARAM(rt_hpc_fetch_len, data, prms, mask);
-	CHECK_SET_PARAM(rt_hdr_offset, data, prms, mask);
-	CHECK_SET_PARAM(flt_rt_tbl_idx, data, prms, mask);
-	CHECK_SET_PARAM(flt_close_aggr_irq_mod, data, prms, mask);
-	CHECK_SET_PARAM(flt_ttl, data, prms, mask);
-	CHECK_SET_PARAM(flt_esp_after_udp, data, prms, mask);
-	CHECK_SET_PARAM(flt_rule_type, data, prms, mask);
-	CHECK_SET_PARAM(flt_retain_hdr, data, prms, mask);
-	CHECK_SET_PARAM(flt_priority, data, prms, mask);
-	CHECK_SET_PARAM(flt_qos_class, data, prms, mask);
-	CHECK_SET_PARAM(flt_stats_cnt_idx, data, prms, mask);
-	CHECK_SET_PARAM(flt_action, data, prms, mask);
-	CHECK_SET_PARAM(flt_pdn_idx, data, prms, mask);
-	CHECK_SET_PARAM(flt_set_metadata, data, prms, mask);
-	CHECK_SET_PARAM(sw_classification_cookie, data, prms, mask);
-
-	return 0;
-}
-
-inline void ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe_v7_0(
-	const void *cmd_data,
-	u64 pipe_dest_idx)
-{
-	((struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *)cmd_data)->rt_pipe_dest_idx
-		= pipe_dest_idx;
-}
-
 inline void ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe_v5_5(
 	const void *cmd_data,
 	u64 pipe_dest_idx)
@@ -954,51 +639,12 @@ inline void ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe(
 	const void *cmd_data,
 	u64 pipe_dest_idx)
 {
-	if (ipahal_ctx->hw_type >= IPA_HW_v7_0)
-		return ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe_v7_0(cmd_data,
-			pipe_dest_idx);
-	else if (ipahal_ctx->hw_type >= IPA_HW_v5_5)
+	if (ipahal_ctx->hw_type >= IPA_HW_v5_5)
 		return ipa_imm_cmd_modify_ip_packet_init_ex_dest_pipe_v5_5(cmd_data,
 			pipe_dest_idx);
 	else
 		((struct ipa_imm_cmd_hw_ip_packet_init_ex *)cmd_data)->rt_pipe_dest_idx
 			= pipe_dest_idx;
-}
-
-void ipa_imm_cmd_modify_ip_packet_init_ex_cookie(
-	const void *cmd_data,
-	u64 cookie)
-{
-	if (ipahal_ctx->hw_type < IPA_HW_v7_0)
-		return;
-
-	((struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *)cmd_data)->
-		sw_classification_cookie = cookie;
-}
-
-void ipa_imm_cmd_modify_ip_packet_init_ex_ulso(u32 ep)
-{
-	struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *cmd
-		= (struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *)(ipa3_ctx->pkt_init_ex_imm[ep].base);
-
-	cmd->rt_pipe_dest_idx = (u64)ep;
-	cmd->traffic_mode = IPA_NON_DMA_ETHERNET;
-	cmd->leading_header_size = ULSO_LEADING_HEADER_SIZE;
-	/*
-	 * Header removal/insertion must stay ENABLED (disable=false) so HW
-	 * strips the leading QMAP header (leading_header_size bytes) on the
-	 * ULSO path; otherwise the 8B QMAP is left on the egress frame.
-	 */
-	cmd->hdr_removal_insertion_disable = 0;
-}
-
-void ipa_imm_cmd_modify_ip_packet_init_ex_eth(u32 ep)
-{
-	struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *cmd
-		= (struct ipa_imm_cmd_hw_ip_packet_init_ex_v7_0 *)(ipa3_ctx->pkt_init_ex_imm[ep].base);
-
-	cmd->traffic_mode = IPA_NON_DMA_ETHERNET;
-	cmd->leading_header_size = 0;
 }
 
 static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_nat_dma(
@@ -1047,36 +693,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_table_dma_ipav4(
 	data->base_addr = nat_params->base_addr;
 	data->offset = nat_params->offset;
 	data->data = nat_params->data;
-
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_table_dma_v7_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_table_dma_v7_0 *data;
-	struct ipahal_imm_cmd_table_dma_v7_0 *typed_params =
-		(struct ipahal_imm_cmd_table_dma_v7_0 *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_table_dma_v7_0 *)pyld->data;
-
-	data->table_index = typed_params->table_index;
-	data->table_Select = typed_params->table_Select;
-	data->offset_within_entry = typed_params->offset_within_entry;
-	data->entry_index = typed_params->entry_index;
-	data->data = typed_params->data;
-	data->cache_entry_evict = typed_params->cache_entry_evict;
-	data->no_write = typed_params->no_write;
-	data->cache_entry_hash_value = typed_params->cache_entry_hash_value;
-	data->write_bitmask = typed_params->write_bitmask;
 
 	return pyld;
 }
@@ -1132,35 +748,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_hdr_init_local(
 	return pyld;
 }
 
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_hdr_init_local_v6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_hdr_init_local *data;
-	struct ipahal_imm_cmd_hdr_init_local *lclhdr_params =
-		(struct ipahal_imm_cmd_hdr_init_local *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_hdr_init_local *)pyld->data;
-
-	if (unlikely(lclhdr_params->size_hdr_table & ~0xFFF)) {
-		IPAHAL_ERR("Hdr tble size is bigger than 12bit width 0x%x\n",
-			lclhdr_params->size_hdr_table);
-		WARN_ON(1);
-	}
-	data->hdr_table_addr = lclhdr_params->hdr_table_addr;
-	data->size_hdr_table = lclhdr_params->size_hdr_table;
-	data->hdr_addr = lclhdr_params->hdr_addr >> 3;
-
-	return pyld;
-}
-
 static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_routing_init(
 	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
 {
@@ -1188,33 +775,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_routing_init(
 	return pyld;
 }
 
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_routing_init_v6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_v6_routing_init *data;
-	struct ipahal_imm_cmd_ip_v6_routing_init *rt6_params =
-		(struct ipahal_imm_cmd_ip_v6_routing_init *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_v6_routing_init *)pyld->data;
-
-	data->hash_rules_addr = rt6_params->hash_rules_addr;
-	data->hash_rules_size = rt6_params->hash_rules_size;
-	data->hash_local_addr = rt6_params->hash_local_addr >> 3;
-	data->nhash_rules_addr = rt6_params->nhash_rules_addr;
-	data->nhash_rules_size = rt6_params->nhash_rules_size;
-	data->nhash_local_addr = rt6_params->nhash_local_addr >> 3;
-
-	return pyld;
-}
-
 static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_routing_init(
 	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
 {
@@ -1238,33 +798,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_routing_init(
 	data->nhash_rules_addr = rt4_params->nhash_rules_addr;
 	data->nhash_rules_size = rt4_params->nhash_rules_size;
 	data->nhash_local_addr = rt4_params->nhash_local_addr;
-
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_routing_init_v6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_v4_routing_init *data;
-	struct ipahal_imm_cmd_ip_v4_routing_init *rt4_params =
-		(struct ipahal_imm_cmd_ip_v4_routing_init *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_v4_routing_init *)pyld->data;
-
-	data->hash_rules_addr = rt4_params->hash_rules_addr;
-	data->hash_rules_size = rt4_params->hash_rules_size;
-	data->hash_local_addr = rt4_params->hash_local_addr >> 3;
-	data->nhash_rules_addr = rt4_params->nhash_rules_addr;
-	data->nhash_rules_size = rt4_params->nhash_rules_size;
-	data->nhash_local_addr = rt4_params->nhash_local_addr >> 3;
 
 	return pyld;
 }
@@ -1309,43 +842,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_nat_init(
 	return pyld;
 }
 
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_nat_init_v7_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_v4_nat_init_v7_0 *data;
-	struct ipahal_imm_cmd_ip_v4_nat_init *nat4_params =
-		(struct ipahal_imm_cmd_ip_v4_nat_init *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_v4_nat_init_v7_0 *)pyld->data;
-
-	data->ipv4_rules_addr = nat4_params->table_init.base_table_addr;
-	data->ipv4_expansion_rules_addr =
-		nat4_params->table_init.expansion_table_addr;
-	data->index_table_addr = nat4_params->index_table_addr;
-	data->index_table_expansion_addr =
-		nat4_params->index_table_expansion_addr;
-	data->table_index = nat4_params->table_init.table_index;
-	data->ipv4_rules_addr_type =
-		nat4_params->table_init.base_table_addr_shared;
-	data->ipv4_expansion_rules_addr_type =
-		nat4_params->table_init.expansion_table_addr_shared;
-	data->index_table_addr_type = nat4_params->index_table_addr_shared;
-	data->index_table_expansion_addr_type =
-		nat4_params->index_table_expansion_addr_shared;
-	data->size_base_tables = nat4_params->table_init.size_base_table & (0xF);
-	data->pdn_config_base_addr = nat4_params->public_addr_info;
-
-	return pyld;
-}
-
 static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_ct_init(
 	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
 {
@@ -1355,10 +851,8 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_ct_init(
 		(struct ipahal_imm_cmd_ip_v6_ct_init *)params;
 
 	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
+	if (unlikely(!pyld))
 		return pyld;
-	}
 	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
 	pyld->len = sizeof(*data);
 	data = (struct ipa_imm_cmd_hw_ip_v6_ct_init *)pyld->data;
@@ -1374,33 +868,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_ct_init(
 	data->size_base_table = ipv6ct_params->table_init.size_base_table;
 	data->size_expansion_table =
 		ipv6ct_params->table_init.size_expansion_table;
-
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_ct_init_v7_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_v6_ct_init_v7_0 *data;
-	struct ipahal_imm_cmd_ip_v6_ct_init *typed_params =
-		(struct ipahal_imm_cmd_ip_v6_ct_init *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_v6_ct_init_v7_0 *)pyld->data;
-
-	data->table_addr = typed_params->table_init.base_table_addr;
-	data->expansion_table_addr = typed_params->table_init.expansion_table_addr;
-	data->table_index = typed_params->table_init.table_index;
-	data->table_addr_type = typed_params->table_init.base_table_addr_shared ? 1 : 0;
-	data->expansion_table_addr_type = typed_params->table_init.expansion_table_addr_shared ? 1 : 0;
-	data->size_base_table = typed_params->table_init.size_base_table;
 
 	return pyld;
 }
@@ -1432,33 +899,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_filter_init(
 	return pyld;
 }
 
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v6_filter_init_v6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_v6_filter_init *data;
-	struct ipahal_imm_cmd_ip_v6_filter_init *flt6_params =
-		(struct ipahal_imm_cmd_ip_v6_filter_init *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_v6_filter_init *)pyld->data;
-
-	data->hash_rules_addr = flt6_params->hash_rules_addr;
-	data->hash_rules_size = flt6_params->hash_rules_size;
-	data->hash_local_addr = flt6_params->hash_local_addr >> 3;
-	data->nhash_rules_addr = flt6_params->nhash_rules_addr;
-	data->nhash_rules_size = flt6_params->nhash_rules_size;
-	data->nhash_local_addr = flt6_params->nhash_local_addr >> 3;
-
-	return pyld;
-}
-
 static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_filter_init(
 	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
 {
@@ -1482,59 +922,6 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_filter_init(
 	data->nhash_rules_addr = flt4_params->nhash_rules_addr;
 	data->nhash_rules_size = flt4_params->nhash_rules_size;
 	data->nhash_local_addr = flt4_params->nhash_local_addr;
-
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_v4_filter_init_v6_0(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_ip_v4_filter_init *data;
-	struct ipahal_imm_cmd_ip_v4_filter_init *flt4_params =
-		(struct ipahal_imm_cmd_ip_v4_filter_init *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_ip_v4_filter_init *)pyld->data;
-
-	data->hash_rules_addr = flt4_params->hash_rules_addr;
-	data->hash_rules_size = flt4_params->hash_rules_size;
-	data->hash_local_addr = flt4_params->hash_local_addr >> 3;
-	data->nhash_rules_addr = flt4_params->nhash_rules_addr;
-	data->nhash_rules_size = flt4_params->nhash_rules_size;
-	data->nhash_local_addr = flt4_params->nhash_local_addr >> 3;
-
-	return pyld;
-}
-
-static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_shaping_control(
-	enum ipahal_imm_cmd_name cmd, const void *params, bool is_atomic_ctx)
-{
-	struct ipahal_imm_cmd_pyld *pyld;
-	struct ipa_imm_cmd_hw_shaping_control *data;
-	struct ipahal_imm_cmd_shaping_control *typed_params =
-		(struct ipahal_imm_cmd_shaping_control *)params;
-
-	pyld = IPAHAL_MEM_ALLOC(sizeof(*pyld) + sizeof(*data), is_atomic_ctx);
-	if (unlikely(!pyld)) {
-		IPAHAL_ERR("kzalloc err\n");
-		return pyld;
-	}
-	pyld->opcode = ipahal_imm_cmd_get_opcode(cmd);
-	pyld->len = sizeof(*data);
-	data = (struct ipa_imm_cmd_hw_shaping_control *)pyld->data;
-
-	data->traffic_class_bitmap1 = typed_params->traffic_class_bitmap[0];
-	data->traffic_class_bitmap2 = typed_params->traffic_class_bitmap[1];
-	data->shaped_prod_token_bucket_reinit_bitmap =
-		typed_params->shaped_prod_token_bucket_reinit_bitmap;
-	data->traffic_class_operation = typed_params->traffic_class_operation;
 
 	return pyld;
 }
@@ -1687,65 +1074,6 @@ static struct ipahal_imm_cmd_obj
 		ipa_imm_cmd_construct_ip_packet_init_ex_v5_5,
 		ipa_imm_cmd_modify_ip_packet_init_ex_v5_5,
 		18},
-
-	/* IPAv6_0 */
-	[IPA_HW_v6_0][IPA_IMM_CMD_IP_PACKET_INIT_EX] = {
-		ipa_imm_cmd_construct_ip_packet_init_ex_v6_0,
-		ipa_imm_cmd_modify_ip_packet_init_ex_v6_0,
-		18},
-	[IPA_HW_v6_0][IPA_IMM_CMD_IP_V4_FILTER_INIT] = {
-		ipa_imm_cmd_construct_ip_v4_filter_init_v6_0,
-		ipa_imm_cmd_modify_dummy,
-		3},
-	[IPA_HW_v6_0][IPA_IMM_CMD_IP_V6_FILTER_INIT] = {
-		ipa_imm_cmd_construct_ip_v6_filter_init_v6_0,
-		ipa_imm_cmd_modify_dummy,
-		4},
-	[IPA_HW_v6_0][IPA_IMM_CMD_IP_V4_ROUTING_INIT] = {
-		ipa_imm_cmd_construct_ip_v4_routing_init_v6_0,
-		ipa_imm_cmd_modify_dummy,
-		7},
-	[IPA_HW_v6_0][IPA_IMM_CMD_IP_V6_ROUTING_INIT] = {
-		ipa_imm_cmd_construct_ip_v6_routing_init_v6_0,
-		ipa_imm_cmd_modify_dummy,
-		8},
-	[IPA_HW_v6_0][IPA_IMM_CMD_HDR_INIT_LOCAL] = {
-		ipa_imm_cmd_construct_hdr_init_local_v6_0,
-		ipa_imm_cmd_modify_dummy,
-		9},
-	[IPA_HW_v6_0][IPA_IMM_CMD_DMA_SHARED_MEM] = {
-		ipa_imm_cmd_construct_dma_shared_mem_v_6_0,
-		ipa_imm_cmd_modify_dummy,
-		19},
-	/* IPAv7_0 */
-	[IPA_HW_v7_0][IPA_IMM_CMD_IP_PACKET_INIT_EX] = {
-		ipa_imm_cmd_construct_ip_packet_init_ex_v7_0,
-		ipa_imm_cmd_modify_ip_packet_init_ex_v7_0,
-		18},
-	[IPA_HW_v7_0][IPA_IMM_CMD_IP_V4_NAT_INIT] = {
-		ipa_imm_cmd_construct_ip_v4_nat_init_v7_0,
-		ipa_imm_cmd_modify_dummy,
-		5},
-	[IPA_HW_v7_0][IPA_IMM_CMD_NAT_DMA] = {
-		ipa_imm_cmd_construct_dummy,
-		ipa_imm_cmd_modify_dummy,
-		-1},
-	[IPA_HW_v7_0][IPA_IMM_CMD_TABLE_DMA] = {
-		ipa_imm_cmd_construct_dummy,
-		ipa_imm_cmd_modify_dummy,
-		-1},
-	[IPA_HW_v7_0][IPA_IMM_CMD_TABLE_WRITE] = {
-		ipa_imm_cmd_construct_table_dma_v7_0,
-		ipa_imm_cmd_modify_dummy,
-		14},
-	[IPA_HW_v7_0][IPA_IMM_CMD_IP_V6_CT_INIT] = {
-		ipa_imm_cmd_construct_ip_v6_ct_init_v7_0,
-		ipa_imm_cmd_modify_dummy,
-		23},
-	[IPA_HW_v7_0][IPA_IMM_CMD_SHAPING_CONTROL] = {
-		ipa_imm_cmd_construct_shaping_control,
-		ipa_imm_cmd_modify_dummy,
-		15},
 };
 
 /*
@@ -1937,78 +1265,6 @@ struct ipahal_imm_cmd_pyld *ipahal_construct_nop_imm_cmd(
 	(status->status_mask |= \
 		((hw_status_mask) & (__hw_bit_msk) ? 1 : 0) << (__shft))
 
-static enum ipahal_pkt_status_exception pkt_status_parse_exception_v7_0(
-	u64 exception)
-{
-	enum ipahal_pkt_status_exception exception_type = 0;
-
-	switch (exception) {
-	case 0:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_NONE;
-		break;
-	case 1:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_DEAGGR;
-		break;
-	case 4:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_IPTYPE;
-		break;
-	case 8:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_PACKET_LENGTH;
-		break;
-	case 9:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_PACKET_THRESHOLD;
-		break;
-	case 10:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_TTL;
-		break;
-	case 16:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_FRAG_RULE_MISS;
-		break;
-	case 28:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_IPV4_CHECKSUM;
-		break;
-	case 32:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_SW_FILT;
-		break;
-	case 64:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_NAT;
-		break;
-	case 66:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_MTU;
-		break;
-	case 128:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_UCP;
-		break;
-	case 129:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_INVALID_PIPE;
-		break;
-	case 131:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_RQOS;
-		break;
-	case 134:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_DECAPS;
-		break;
-	case 135:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_EXCEED_MTU;
-		break;
-	case 136:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_HDRI;
-		break;
-	case 137:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_FRAG_PKT_IPSEC_TRSPT_MODE;
-		break;
-	case 229:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_CSUM;
-		break;
-	default:
-		IPAHAL_ERR("unsupported Status Exception type 0x%x\n",
-			exception);
-		//WARN_ON(1);
-	}
-
-	return exception_type;
-}
-
 static enum ipahal_pkt_status_exception pkt_status_parse_exception(
 	bool is_ipv6, u64 exception)
 {
@@ -2027,17 +1283,11 @@ static enum ipahal_pkt_status_exception pkt_status_parse_exception(
 	case 8:
 		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_PACKET_LENGTH;
 		break;
-	case 9:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_PACKET_THRESHOLD;
-		break;
 	case 10:
 		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_TTL;
 		break;
 	case 16:
 		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_FRAG_RULE_MISS;
-		break;
-	case 28:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_IPV4_CHECKSUM;
 		break;
 	case 32:
 		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_SW_FILT;
@@ -2056,12 +1306,6 @@ static enum ipahal_pkt_status_exception pkt_status_parse_exception(
 		break;
 	case 131:
 		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_RQOS;
-		break;
-	case 134:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_DECAPS;
-		break;
-	case 135:
-		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_EXCEED_MTU;
 		break;
 	case 136:
 		exception_type = IPAHAL_PKT_STATUS_EXCEPTION_HDRI;
@@ -2284,133 +1528,6 @@ static void __ipa_parse_frag_pkt_v5_5(struct ipahal_pkt_status *status,
 	status->pd = hw_status->frag_pkt.pd;
 }
 
-static void ipa_parse_frag_pkt_v7_0(struct ipahal_pkt_status *status, const void *unparsed_status)
-{
-	union ipa_pkt_status_hw_v7_0 *hw_status = (union ipa_pkt_status_hw_v7_0 *)unparsed_status;
-
-	status->frag_rule_idx = hw_status->frag_pkt.frag_rule_idx;
-	status->tbl_idx = hw_status->frag_pkt.tbl_idx;
-	status->src_ip_addr = hw_status->frag_pkt.src_ip_addr;
-	status->dest_ip_addr = hw_status->frag_pkt.dest_ip_addr;
-	/* TODO: Complete the additional fields in sturct */
-}
-
-static void __ipa_parse_gen_pkt_v6_0(struct ipahal_pkt_status *status,
-				const void *unparsed_status)
-{
-	bool is_ipv6;
-	union ipa_pkt_status_hw_v6_0 *hw_status =
-		(union ipa_pkt_status_hw_v6_0 *)unparsed_status;
-
-	is_ipv6 = (hw_status->ipa_pkt.status_mask & 0x80) ? false : true;
-
-	status->pkt_len = hw_status->ipa_pkt.pkt_len;
-	status->endp_src_idx = hw_status->ipa_pkt.endp_src_idx;
-	status->pure_ack = hw_status->ipa_pkt.pure_ack;
-	status->syn = hw_status->ipa_pkt.syn;
-	status->fin_rst = hw_status->ipa_pkt.fin_rst;
-	status->rt_local = hw_status->ipa_pkt.rt_local;
-	status->rt_hash = hw_status->ipa_pkt.rt_hash;
-	status->protocol_encoding = hw_status->ipa_pkt.protocol_encoding;
-	status->metadata = hw_status->ipa_pkt.metadata;
-	status->flt_local = hw_status->ipa_pkt.flt_local;
-	status->flt_hash = hw_status->ipa_pkt.flt_hash;
-	status->flt_global = hw_status->ipa_pkt.flt_global;
-	status->flt_ret_hdr = hw_status->ipa_pkt.flt_ret_hdr;
-	status->flt_rule_id = hw_status->ipa_pkt.flt_rule_id;
-	status->flt_miss = (hw_status->ipa_pkt.rt_rule_id ==
-			IPAHAL_PKT_STATUS_FLTRT_RULE_MISS_ID);
-	status->rt_tbl_idx = hw_status->ipa_pkt.rt_tbl_idx;
-	status->rt_rule_id = hw_status->ipa_pkt.rt_rule_id;
-	status->rt_miss = (hw_status->ipa_pkt.rt_rule_id ==
-			IPAHAL_PKT_STATUS_FLTRT_RULE_MISS_ID);
-	status->nat_hit = hw_status->ipa_pkt.nat_hit;
-	status->nat_entry_idx = hw_status->ipa_pkt.nat_entry_idx;
-	status->nat_type = hw_status->ipa_pkt.nat_type;
-	status->tag_info = hw_status->ipa_pkt.tag_info;
-	status->seq_num = hw_status->ipa_pkt.seq_num;
-	status->time_of_day_ctr = hw_status->ipa_pkt.time_of_day_ctr;
-	status->hdr_local = hw_status->ipa_pkt.hdr_local;
-	status->hdr_offset = hw_status->ipa_pkt.hdr_offset;
-	status->frag_hit = hw_status->ipa_pkt.frag_hit;
-	status->frag_rule = hw_status->ipa_pkt.frag_rule;
-	status->endp_dest_idx = hw_status->ipa_pkt.endp_dest_idx;
-	status->nat_exc_suppress = hw_status->ipa_pkt.nat_exc_suppress;
-	status->ttl_dec = hw_status->ipa_pkt.ttl_dec;
-	status->ucp = hw_status->ipa_pkt.ucp;
-
-	/* @tag_msb_indicator: Indicate MSB of TAG allocation.
-	   00: legacy for TAG
-	   01: Traffic Shaping/Policing traffic class
-	   10: Filter Table Index
-	   11: Reserved
-	*/
-	switch (hw_status->ipa_pkt.tag_msb_indicator) {
-	case 1:
-		/* ingress_tc 6bit & egress_tc 6bit placed at the end 12 bits of the tag info*/
-		status->egress_tc = hw_status->ipa_pkt.tag_info & 0x3F000000000;
-		status->ingress_tc = hw_status->ipa_pkt.tag_info & 0xFC0000000000;
-		break;
-	case 2:
-		/* Filtering table index 8bit placed at the end of the tag info*/
-		status->flt_tbl_idx = hw_status->ipa_pkt.tag_info & 0xFF0000000000;
-		break;
-	}
-
-	status->exception = pkt_status_parse_exception(is_ipv6,
-			hw_status->ipa_pkt.exception);
-}
-
-static void ipa_parse_gen_pkt_v7_0(struct ipahal_pkt_status *status, const void *unparsed_status)
-{
-	union ipa_pkt_status_hw_v7_0 *hw_status = (union ipa_pkt_status_hw_v7_0 *)unparsed_status;
-
-	status->pkt_len = hw_status->ipa_pkt.pkt_len;
-	status->endp_src_idx = hw_status->ipa_pkt.endp_src_idx;
-	status->pure_ack = hw_status->ipa_pkt.pure_ack;
-	status->syn = hw_status->ipa_pkt.syn;
-	status->fin_rst = hw_status->ipa_pkt.fin_rst;
-	status->rt_local = hw_status->ipa_pkt.rt_local;
-	status->rt_hash = hw_status->ipa_pkt.rt_cache_hit;
-	status->protocol_encoding = hw_status->ipa_pkt.protocol_encoding;
-	status->metadata = hw_status->ipa_pkt.metadata;
-	status->flt_local = hw_status->ipa_pkt.flt_local;
-	status->flt_hash = hw_status->ipa_pkt.flt_cache_hit;
-	status->ucp = hw_status->ipa_pkt.ucp;
-	status->flt_ret_hdr = hw_status->ipa_pkt.flt_ret_hdr;
-	status->flt_rule_id = hw_status->ipa_pkt.flt_rule_id;
-	status->rt_tbl_idx = hw_status->ipa_pkt.rt_tbl_idx;
-	status->rt_rule_id = hw_status->ipa_pkt.rt_rule_id;
-	status->nat_entry_idx = hw_status->ipa_pkt.nat_entry_idx;
-	status->tag_info = hw_status->ipa_pkt.tag_info;
-	status->seq_num = hw_status->ipa_pkt.seq_num;
-	status->time_of_day_ctr = hw_status->ipa_pkt.time_of_day_ctr;
-	status->hdr_offset = hw_status->ipa_pkt.hdr_offset;
-	status->hdr_local = hw_status->ipa_pkt.hdr_in_sys;
-	status->hpc = hw_status->ipa_pkt.hpc;
-	status->ttl_dec = hw_status->ipa_pkt.ttl_dec;
-	status->frag_hit = hw_status->ipa_pkt.frag_hit;
-	status->packet_type.non_dma = IPAHAL_PKT_STATUS_PACKET_TYPE_NON_DMA(hw_status->ipa_pkt.packet_type);
-	status->packet_type.no_eth = IPAHAL_PKT_STATUS_PACKET_TYPE_NO_ETH(hw_status->ipa_pkt.packet_type);
-	status->packet_type.ip_type = IPAHAL_PKT_STATUS_PACKET_TYPE_IP_TYPE(hw_status->ipa_pkt.packet_type);
-	status->endp_dest_idx = hw_status->ipa_pkt.endp_dest_idx;
-	status->egress_tc = hw_status->ipa_pkt.ergress_traffic_class;
-	status->ingress_tc = hw_status->ipa_pkt.ingress_traffic_class;
-	status->nat_hit = hw_status->ipa_pkt.nat_hit;
-	status->nat_type = hw_status->ipa_pkt.nat_type;
-	status->nat_cache_hit = hw_status->ipa_pkt.nat_cache_hit;
-	status->nat_or_ct = hw_status->ipa_pkt.nat_or_ct;
-	status->nat_exc_suppress = hw_status->ipa_pkt.nat_exc_suppress;
-	status->num_vlan_tags = hw_status->ipa_pkt.num_vlan_tags;
-	status->flt_tbl_idx = hw_status->ipa_pkt.flt_table_idx;
-	status->frag_rule = hw_status->ipa_pkt.frag_rule;
-	status->metadata_origin = hw_status->ipa_pkt.metadata_origin;
-
-	status->flt_miss = (hw_status->ipa_pkt.flt_rule_id == IPAHAL_PKT_STATUS_FLTRT_RULE_MISS_ID);
-	status->rt_miss = (hw_status->ipa_pkt.rt_rule_id == IPAHAL_PKT_STATUS_FLTRT_RULE_MISS_ID);
-
-	status->exception = pkt_status_parse_exception_v7_0(hw_status->ipa_pkt.exception);
-}
 
 static void ipa_pkt_status_parse(
 	const void *unparsed_status, struct ipahal_pkt_status *status);
@@ -2420,20 +1537,12 @@ static void ipa_pkt_status_parse_thin_v5_0(const void *unparsed_status,
 	struct ipahal_pkt_status_thin *status);
 static void ipa_pkt_status_parse_thin_v5_5(const void *unparsed_status,
 	struct ipahal_pkt_status_thin *status);
-static void ipa_pkt_status_parse_thin_v6_0(const void *unparsed_status,
-	struct ipahal_pkt_status_thin *status);
-static void ipa_pkt_status_parse_thin_v7_0(const void *unparsed_status,
-	struct ipahal_pkt_status_thin *status);
 static void ipa_pkt_status_parse(
 	const void *unparsed_status, struct ipahal_pkt_status *status);
 static void ipa_pkt_status_parse_v5_0(
 	const void *unparsed_status, struct ipahal_pkt_status *status);
 static void ipa_pkt_status_parse_v5_5(
 	const void *unparsed_status, struct ipahal_pkt_status *status);
-static void ipa_pkt_status_parse_v6_0(
-	const void *unparsed_status, struct ipahal_pkt_status *status);
-static void ipa_pkt_status_parse_v7_0(const void *unparsed_status,
-	struct ipahal_pkt_status *status);
 /*
  * struct ipahal_pkt_status_obj - Pakcet Status H/W information for
  *  specific IPA version
@@ -2487,22 +1596,6 @@ static struct ipahal_pkt_status_obj ipahal_pkt_status_objs[IPA_HW_MAX] = {
 		__ipa_parse_gen_pkt_v5_5,
 		__ipa_parse_frag_pkt_v5_5,
 		},
-	/* IPAv6.0 */
-	[IPA_HW_v6_0] = {
-		IPA3_0_PKT_STATUS_SIZE,
-		ipa_pkt_status_parse_v6_0,
-		ipa_pkt_status_parse_thin_v6_0,
-		__ipa_parse_gen_pkt_v6_0,
-		__ipa_parse_frag_pkt_v5_5, //frag_pkt_status didn't changed in IPA6.0
-		},
-	/* IPAv7.0 */
-	[IPA_HW_v7_0] = {
-		IPA7_0_PKT_STATUS_SIZE,
-		ipa_pkt_status_parse_v7_0,
-		ipa_pkt_status_parse_thin_v7_0,
-		ipa_parse_gen_pkt_v7_0,
-		ipa_parse_frag_pkt_v7_0,
-		},
 };
 
 static inline enum ipahal_pkt_status_opcode ipa_hw_opcode_to_opcode(
@@ -2531,12 +1624,6 @@ static inline enum ipahal_pkt_status_opcode ipa_hw_opcode_to_opcode(
 		break;
 	case 0x40:
 		opcode = IPAHAL_PKT_STATUS_OPCODE_PACKET_2ND_PASS;
-		break;
-	case 0x60:
-		opcode = IPAHAL_PKT_STATUS_OPCODE_PACKET_3RD_PASS;
-		break;
-	case 0x80:
-		opcode = IPAHAL_PKT_STATUS_OPCODE_PACKET_4TH_PASS;
 		break;
 	default:
 		IPAHAL_ERR_RL("unsupported Status Opcode 0x%x\n", hw_opcode);
@@ -2681,47 +1768,6 @@ static void ipa_pkt_status_parse_v5_5(
 	ipa_set_pkt_status_mask_v5_5((u16)(hw_status->ipa_pkt.status_mask), status);
 }
 
-static void ipa_pkt_status_parse_v6_0(
-	const void *unparsed_status, struct ipahal_pkt_status *status)
-{
-	union ipa_pkt_status_hw_v6_0 *hw_status =
-		(union ipa_pkt_status_hw_v6_0 *)unparsed_status;
-
-	status->status_opcode =
-		ipa_hw_opcode_to_opcode(hw_status->ipa_pkt.status_opcode);
-
-	if (status->status_opcode == IPAHAL_PKT_STATUS_OPCODE_NEW_FRAG_RULE)
-		ipahal_pkt_status_objs[ipahal_ctx->hw_type].\
-			__parse_frag_pkt(status, unparsed_status);
-	else
-		ipahal_pkt_status_objs[ipahal_ctx->hw_type].\
-			__parse_gen_pkt(status, unparsed_status);
-
-	status->nat_type = ipa_hw_nat_type_to_nat_type(status->nat_type);
-
-	/* Status Mask didn't changed in IPA 6.0 */
-	ipa_set_pkt_status_mask_v5_5((u16)(hw_status->ipa_pkt.status_mask), status);
-}
-
-static void ipa_pkt_status_parse_v7_0(const void *unparsed_status, struct ipahal_pkt_status *status)
-{
-	union ipa_pkt_status_hw_v7_0 *hw_status = (union ipa_pkt_status_hw_v7_0 *)unparsed_status;
-
-	status->status_opcode = ipa_hw_opcode_to_opcode(hw_status->ipa_pkt.status_opcode);
-
-	if (status->status_opcode == IPAHAL_PKT_STATUS_OPCODE_NEW_FRAG_RULE)
-		ipahal_pkt_status_objs[ipahal_ctx->hw_type].\
-			__parse_frag_pkt(status, unparsed_status);
-	else
-		ipahal_pkt_status_objs[ipahal_ctx->hw_type].\
-			__parse_gen_pkt(status, unparsed_status);
-
-	status->nat_type = ipa_hw_nat_type_to_nat_type(status->nat_type);
-
-	/* Status Mask didn't changed in IPA 7.0 */
-	ipa_set_pkt_status_mask_v5_5((u16)(hw_status->ipa_pkt.status_mask), status);
-}
-
 /*
  * ipa_pkt_status_parse_thin() - Parse some of the packet status fields
  * for specific usage in the LAN rx data path where parsing needs to be done
@@ -2791,43 +1837,6 @@ static void ipa_pkt_status_parse_thin_v5_5(const void *unparsed_status,
 	status->ucp = hw_status->ipa_pkt.ucp;
 	status->exception = pkt_status_parse_exception(is_ipv6,
 					hw_status->ipa_pkt.exception);
-}
-
-/*
- * ipa_pkt_status_parse_thin_v6_0() - Parse some of the v6.0 packet status
- * fields for specific usage in the LAN rx data path where parsing needs
- * to be done but only for specific fields.
- * @unparsed_status: Pointer to H/W format of the packet status as read from HW
- * @status: Pointer to pre-allocated buffer where the parsed info will be
- * stored
- */
-static void ipa_pkt_status_parse_thin_v6_0(const void *unparsed_status,
-	struct ipahal_pkt_status_thin *status)
-{
-	union ipa_pkt_status_hw_v6_0 *hw_status =
-		(union ipa_pkt_status_hw_v6_0 *)unparsed_status;
-	bool is_ipv6 =
-		(hw_status->ipa_pkt.status_mask & 0x80) ? false : true;
-
-	IPAHAL_DBG_LOW("Parse Thin Status Packet\n");
-	status->metadata = hw_status->ipa_pkt.metadata;
-	status->endp_src_idx = hw_status->ipa_pkt.endp_src_idx;
-	status->ucp = hw_status->ipa_pkt.ucp;
-	status->tag_info = hw_status->ipa_pkt.tag_info;
-	status->exception = pkt_status_parse_exception(is_ipv6,
-					hw_status->ipa_pkt.exception);
-}
-
-static void ipa_pkt_status_parse_thin_v7_0(const void *unparsed_status,
-	struct ipahal_pkt_status_thin *status)
-{
-	union ipa_pkt_status_hw_v7_0 *hw_status = (union ipa_pkt_status_hw_v7_0 *)unparsed_status;
-
-	IPAHAL_DBG_LOW("Parse Thin Status Packet\n");
-	status->metadata = hw_status->ipa_pkt.metadata;
-	status->endp_src_idx = hw_status->ipa_pkt.endp_src_idx;
-	status->ucp = hw_status->ipa_pkt.ucp;
-	status->exception = pkt_status_parse_exception_v7_0(hw_status->ipa_pkt.exception);
 }
 
 /*
@@ -3026,80 +2035,6 @@ static void ipahal_cp_hdr_to_hw_buff_v3(void *const base, u32 offset,
 		hdr_msb = upper_32_bits(addr); \
 	} while (0)
 
-/* Helper functions for generic processing context addition */
-
-static inline void ipa_hw_add_hdr_add_tlv(void **ctx_p, u32 hdr_len, u64 hdr_addr, bool is_64)
-{
-	struct ipa_hw_hdr_proc_ctx_hdr_add *hdr_add = (struct ipa_hw_hdr_proc_ctx_hdr_add *)(*ctx_p);
-	hdr_add->tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
-	hdr_add->tlv.length = 2;
-	hdr_add->tlv.value = hdr_len;
-	IPAHAL_CP_PROC_CTX_HEADER_UPDATE(hdr_add->hdr_addr, hdr_add->hdr_addr_hi, hdr_addr);
-	if (!is_64)
-		hdr_add->hdr_addr_hi = 0;
-	*ctx_p += sizeof(struct ipa_hw_hdr_proc_ctx_hdr_add);
-}
-
-static inline void ipa_hw_add_proc_cmd_tlv(void **ctx_p, u32 value, u32 length, const void *params)
-{
-	struct ipa_hw_hdr_proc_ctx_tlv *cmd = (struct ipa_hw_hdr_proc_ctx_tlv *)(*ctx_p);
-	cmd->type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
-	cmd->length = length;
-	cmd->value = value;
-	*ctx_p += sizeof(struct ipa_hw_hdr_proc_ctx_tlv);
-	if (length > 0 && params) {
-		memcpy(*ctx_p, params, length * 4);
-		*ctx_p += length * 4;
-	}
-}
-
-static inline void ipa_hw_add_crypto_tlv(void **ctx_p, u32 crypto_action, u32 sa_index)
-{
-	struct ipa_hw_hdr_proc_ctx_tlv_crypto *crypto = (struct ipa_hw_hdr_proc_ctx_tlv_crypto *)(*ctx_p);
-	crypto->type = IPA_PROC_CTX_TLV_TYPE_IPSEC;
-	crypto->length = 0;
-	crypto->crypto_action = crypto_action;
-	crypto->sa_index = sa_index;
-	crypto->sa_valid = 1;
-	*ctx_p += sizeof(struct ipa_hw_hdr_proc_ctx_tlv_crypto);
-}
-
-static inline void ipa_hw_add_nxt_rnd_tlv(void **ctx_p, u32 flt_idx)
-{
-	struct ipa_hw_hdr_proc_ctx_tlv_nxt_rnd *nxt_rnd = (struct ipa_hw_hdr_proc_ctx_tlv_nxt_rnd *)(*ctx_p);
-	nxt_rnd->type = IPA_PROC_CTX_TLV_TYPE_NXT_RND;
-	nxt_rnd->length = 0;
-	nxt_rnd->flt_idx = flt_idx;
-	*ctx_p += sizeof(struct ipa_hw_hdr_proc_ctx_tlv_nxt_rnd);
-}
-
-static inline void ipa_hw_add_sw_prod_cookie_tlv(void **ctx_p, struct ipa_producer_cookie_procparams *cookie_params)
-{
-	struct ipa_hw_hdr_proc_ctx_add_producer_cookie *cookie = (struct ipa_hw_hdr_proc_ctx_add_producer_cookie *)(*ctx_p);
-	cookie->tlv.type = IPA_PROC_CTX_TLV_TYPE_SW_PROD_COOKIE;
-	cookie->tlv.length = 2;
-	cookie->tlv.value = 0;
-
-	if (cookie_params) {
-		cookie->params.sw_cookie_low = cookie_params->sw_cookie_low;
-		cookie->params.sw_cookie_high = cookie_params->sw_cookie_high;
-		cookie->params.dscp = cookie_params->dscp;
-		cookie->params.dscp_valid = cookie_params->dscp_valid;
-	} else {
-		memset(&cookie->params, 0, sizeof(cookie->params));
-	}
-	*ctx_p += sizeof(struct ipa_hw_hdr_proc_ctx_add_producer_cookie);
-}
-
-static inline void ipa_hw_add_end_tlv(void **ctx_p)
-{
-	struct ipa_hw_hdr_proc_ctx_tlv *end = (struct ipa_hw_hdr_proc_ctx_tlv *)(*ctx_p);
-	end->type = IPA_PROC_CTX_TLV_TYPE_END;
-	end->length = 0;
-	end->value = 0;
-	*ctx_p += sizeof(struct ipa_hw_hdr_proc_ctx_tlv);
-}
-
 /*
  * ipahal_cp_proc_ctx_to_hw_buff_v3() - copy processing context to
  * base address and offset given.
@@ -3112,199 +2047,289 @@ static inline void ipa_hw_add_end_tlv(void **ctx_p)
  * @offset_entry: offset from hdr_base_addr in table
  * @l2tp_params: l2tp parameters
  * @eogre_params: eogre parameters
- * @ipsec_params: IPsec params
  * @generic_params: generic proc_ctx params
- * @generic_params_v2: generic proc_ctx params for wwan_ethII
- * @cookie_params: producer cookie proc_ctx params
- * @pdn_dscp_params: pdn<->dscp proc_ctx params
  * @is_64: Indicates whether header base address/dma base address is 64 bit.
  */
-static int ipahal_cp_proc_ctx_to_hw_buff_v3(
-	enum ipa_hdr_proc_type type, void *const base, u32 offset, u32 hdr_len,
-	bool is_hdr_proc_ctx, dma_addr_t phys_base, u64 hdr_base_addr,
-	struct ipa_hdr_offset_entry *offset_entry,
-	struct ipa_l2tp_hdr_proc_ctx_params *l2tp_params,
-	struct ipa_eogre_hdr_proc_ctx_params *eogre_params,
-	struct ipa_ipsec_params *ipsec_params,
-	struct ipa_eth_II_to_eth_II_ex_procparams *generic_params,
-	struct ipa_wwan_to_eth_II_ex_procparams *generic_params_v2,
-	struct ipa_producer_cookie_procparams *cookie_params,
-	struct ipa_pdn_dscp_procparams *pdn_dscp_params, bool is_64,
-	bool is_cookie_valid)
+static int ipahal_cp_proc_ctx_to_hw_buff_v3(enum ipa_hdr_proc_type type,
+		void *const base, u32 offset,
+		u32 hdr_len, u64 hdr_base_addr,
+		struct ipa_hdr_offset_entry *offset_entry,
+		struct ipa_l2tp_hdr_proc_ctx_params *l2tp_params,
+		struct ipa_eogre_hdr_proc_ctx_params *eogre_params,
+		struct ipa_eth_II_to_eth_II_ex_procparams *generic_params,
+		bool is_64)
 {
 	u64 hdr_addr;
-	void *ctx_p = base + offset;
-
-	if (is_hdr_proc_ctx)
-		hdr_addr = phys_base;
-	else if (offset_entry)
-		hdr_addr = hdr_base_addr + offset_entry->offset;
-	else
-		hdr_addr = hdr_base_addr;
 
 	if (type == IPA_HDR_PROC_NONE) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		struct ipa_hw_hdr_proc_ctx_add_hdr_seq *ctx;
+
+		ctx = (struct ipa_hw_hdr_proc_ctx_add_hdr_seq *)
+			(base + offset);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%llx\n",
+			hdr_addr);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else if ((type == IPA_HDR_PROC_L2TP_HEADER_ADD) ||
-		   (type == IPA_HDR_PROC_L2TP_UDP_HEADER_ADD)) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		(type == IPA_HDR_PROC_L2TP_UDP_HEADER_ADD)) {
+		struct ipa_hw_hdr_proc_ctx_add_l2tp_hdr_cmd_seq *ctx;
 
-		if (type == IPA_HDR_PROC_L2TP_HEADER_ADD) {
-			ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_L2TP_HEADER_ADD, 1,
-						&l2tp_params->hdr_add_param);
-			IPAHAL_DBG("command id %d\n", IPA_HDR_UCP_L2TP_HEADER_ADD);
-		} else {
-			ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_L2TP_UDP_HEADER_ADD,
-						1, &l2tp_params->hdr_add_param);
-			IPAHAL_DBG("command id %d\n", IPA_HDR_UCP_L2TP_UDP_HEADER_ADD);
-		}
+		ctx = (struct ipa_hw_hdr_proc_ctx_add_l2tp_hdr_cmd_seq *)
+			(base + offset);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%llx\n",
+			hdr_addr);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
+		ctx->l2tp_params.tlv.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->l2tp_params.tlv.length = 1;
+		if (type == IPA_HDR_PROC_L2TP_HEADER_ADD)
+			ctx->l2tp_params.tlv.value =
+					IPA_HDR_UCP_L2TP_HEADER_ADD;
+		else
+			ctx->l2tp_params.tlv.value =
+					IPA_HDR_UCP_L2TP_UDP_HEADER_ADD;
+		ctx->l2tp_params.l2tp_params.second_pass =
+			l2tp_params->hdr_add_param.second_pass;
+		ctx->l2tp_params.l2tp_params.eth_hdr_retained =
+			l2tp_params->hdr_add_param.eth_hdr_retained;
+		ctx->l2tp_params.l2tp_params.input_ip_version =
+			l2tp_params->hdr_add_param.input_ip_version;
+		ctx->l2tp_params.l2tp_params.output_ip_version =
+			l2tp_params->hdr_add_param.output_ip_version;
+
+		IPAHAL_DBG("command id %d\n", ctx->l2tp_params.tlv.value);
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else if (type == IPA_HDR_PROC_L2TP_HEADER_REMOVE) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx length %d\n", hdr_addr, hdr_len);
+		struct ipa_hw_hdr_proc_ctx_remove_l2tp_hdr_cmd_seq *ctx;
 
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_L2TP_HEADER_REMOVE, 1,
-					&l2tp_params->hdr_remove_param);
+		ctx = (struct ipa_hw_hdr_proc_ctx_remove_l2tp_hdr_cmd_seq *)
+			(base + offset);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%llx length %d\n",
+			hdr_addr, ctx->hdr_add.tlv.value);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
+		ctx->l2tp_params.tlv.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->l2tp_params.tlv.length = 1;
+		ctx->l2tp_params.tlv.value =
+					IPA_HDR_UCP_L2TP_HEADER_REMOVE;
+		ctx->l2tp_params.l2tp_params.hdr_len_remove =
+			l2tp_params->hdr_remove_param.hdr_len_remove;
+		ctx->l2tp_params.l2tp_params.eth_hdr_retained =
+			l2tp_params->hdr_remove_param.eth_hdr_retained;
+		ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size_valid =
+			l2tp_params->hdr_remove_param.hdr_ofst_pkt_size_valid;
+		ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size =
+			l2tp_params->hdr_remove_param.hdr_ofst_pkt_size;
+		ctx->l2tp_params.l2tp_params.hdr_endianness =
+			l2tp_params->hdr_remove_param.hdr_endianness;
 		IPAHAL_DBG("hdr ofst valid: %d, hdr ofst pkt size: %d\n",
-			   l2tp_params->hdr_remove_param.hdr_ofst_pkt_size_valid,
-			   l2tp_params->hdr_remove_param.hdr_ofst_pkt_size);
+			ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size_valid,
+			ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size);
 		IPAHAL_DBG("endianness: %d\n",
-			   l2tp_params->hdr_remove_param.hdr_endianness);
-		IPAHAL_DBG("command id %d\n", IPA_HDR_UCP_L2TP_HEADER_REMOVE);
+			ctx->l2tp_params.l2tp_params.hdr_endianness);
+
+		IPAHAL_DBG("command id %d\n", ctx->l2tp_params.tlv.value);
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else if (type == IPA_HDR_PROC_L2TP_UDP_HEADER_REMOVE) {
+		struct ipa_hw_hdr_proc_ctx_remove_l2tp_hdr_cmd_seq *ctx;
+
+		ctx = (struct ipa_hw_hdr_proc_ctx_remove_l2tp_hdr_cmd_seq *)
+			(base + offset);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
 		if (l2tp_params->hdr_remove_param.eth_hdr_retained) {
-			ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-			IPAHAL_DBG("header address 0x%llx length %d\n", hdr_addr,
-				   hdr_len);
+			ctx->hdr_add.tlv.value = hdr_len;
+			hdr_addr = hdr_base_addr + offset_entry->offset;
+			IPAHAL_DBG("header address 0x%llx length %d\n",
+				hdr_addr, ctx->hdr_add.tlv.value);
+			IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+				ctx->hdr_add.hdr_addr_hi, hdr_addr);
+			if (!is_64)
+				ctx->hdr_add.hdr_addr_hi = 0;
 		} else {
-			ipa_hw_add_hdr_add_tlv(&ctx_p, 0, hdr_addr, is_64);
+			ctx->hdr_add.tlv.value = 0;
 		}
-
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_L2TP_UDP_HEADER_REMOVE, 1,
-					&l2tp_params->hdr_remove_param);
+		ctx->l2tp_params.tlv.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->l2tp_params.tlv.length = 1;
+		ctx->l2tp_params.tlv.value =
+				IPA_HDR_UCP_L2TP_UDP_HEADER_REMOVE;
+		ctx->l2tp_params.l2tp_params.hdr_len_remove =
+			l2tp_params->hdr_remove_param.hdr_len_remove;
+		ctx->l2tp_params.l2tp_params.eth_hdr_retained =
+			l2tp_params->hdr_remove_param.eth_hdr_retained;
+		ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size_valid =
+			l2tp_params->hdr_remove_param.hdr_ofst_pkt_size_valid;
+		ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size =
+			l2tp_params->hdr_remove_param.hdr_ofst_pkt_size;
+		ctx->l2tp_params.l2tp_params.hdr_endianness =
+			l2tp_params->hdr_remove_param.hdr_endianness;
 		IPAHAL_DBG("hdr ofst valid: %d, hdr ofst pkt size: %d\n",
-			   l2tp_params->hdr_remove_param.hdr_ofst_pkt_size_valid,
-			   l2tp_params->hdr_remove_param.hdr_ofst_pkt_size);
+			ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size_valid,
+			ctx->l2tp_params.l2tp_params.hdr_ofst_pkt_size);
 		IPAHAL_DBG("endianness: %d\n",
-			   l2tp_params->hdr_remove_param.hdr_endianness);
-		IPAHAL_DBG("command id %d\n", IPA_HDR_UCP_L2TP_UDP_HEADER_REMOVE);
+			ctx->l2tp_params.l2tp_params.hdr_endianness);
+
+		IPAHAL_DBG("command id %d\n", ctx->l2tp_params.tlv.value);
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else if (type == IPA_HDR_PROC_ETHII_TO_ETHII_EX) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq_ex *ctx;
 
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_ETHII_TO_ETHII_EX, 1,
-					generic_params);
-	} else if (type == IPA_HDR_PROC_MARK_DSCP) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		ctx = (struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq_ex *)
+			(base + offset);
 
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_MARK_DSCP, 1,
-					pdn_dscp_params);
-	} else if (type == IPA_HDR_PROC_WWAN_TO_ETHII_EX) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%x\n",
+			ctx->hdr_add.hdr_addr);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
 
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_WWAN_TO_ETHII_EX, 1,
-					generic_params_v2);
+		ctx->hdr_add_ex.tlv.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->hdr_add_ex.tlv.length = 1;
+		ctx->hdr_add_ex.tlv.value = IPA_HDR_UCP_ETHII_TO_ETHII_EX;
+
+		ctx->hdr_add_ex.params.input_ethhdr_negative_offset =
+			generic_params->input_ethhdr_negative_offset;
+		ctx->hdr_add_ex.params.output_ethhdr_negative_offset =
+			generic_params->output_ethhdr_negative_offset;
+		ctx->hdr_add_ex.params.reserved = 0;
+
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else if (type == IPA_HDR_PROC_EoGRE_HEADER_ADD) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		struct ipa_hw_hdr_proc_ctx_add_eogre_hdr_cmd_seq *ctx =
+			(struct ipa_hw_hdr_proc_ctx_add_eogre_hdr_cmd_seq *)
+			(base + offset);
 
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_EoGRE_HEADER_ADD, 1,
-					&eogre_params->hdr_add_param);
-		IPAHAL_DBG("command id %d\n", IPA_HDR_UCP_EoGRE_HEADER_ADD);
-		IPAHAL_DBG(
-			"eth_hdr_retained %d input_ip_version %d output_ip_version %d second_pass %d\n",
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%llx\n",
+			hdr_addr);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
+		ctx->eogre_params.tlv.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->eogre_params.tlv.length = 1;
+		ctx->eogre_params.tlv.value = IPA_HDR_UCP_EoGRE_HEADER_ADD;
+		ctx->eogre_params.eogre_params.eth_hdr_retained =
+			eogre_params->hdr_add_param.eth_hdr_retained;
+		ctx->eogre_params.eogre_params.input_ip_version =
+			eogre_params->hdr_add_param.input_ip_version;
+		ctx->eogre_params.eogre_params.output_ip_version =
+			eogre_params->hdr_add_param.output_ip_version;
+		ctx->eogre_params.eogre_params.second_pass =
+			eogre_params->hdr_add_param.second_pass;
+		IPAHAL_DBG("command id %d\n", ctx->eogre_params.tlv.value);
+		IPAHAL_DBG("eth_hdr_retained %d input_ip_version %d output_ip_version %d second_pass %d\n",
 			eogre_params->hdr_add_param.eth_hdr_retained,
 			eogre_params->hdr_add_param.input_ip_version,
 			eogre_params->hdr_add_param.output_ip_version,
 			eogre_params->hdr_add_param.second_pass);
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else if (type == IPA_HDR_PROC_EoGRE_HEADER_REMOVE) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx length %d\n", hdr_addr, hdr_len);
+		struct ipa_hw_hdr_proc_ctx_remove_eogre_hdr_cmd_seq *ctx =
+			(struct ipa_hw_hdr_proc_ctx_remove_eogre_hdr_cmd_seq *)
+			(base + offset);
 
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_EoGRE_HEADER_REMOVE, 1,
-					&eogre_params->hdr_remove_param);
-	} else if (type == IPA_HDR_PROC_NXT_RND) {
-		ipa_hw_add_nxt_rnd_tlv(&ctx_p,
-				       ipa_flt_get_nxt_rnd_idx(ipsec_params->flt_tbl_id));
-	} else if (type == IPA_HDR_PROC_XLAT_NXT_RND) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
-
-		ipa_hw_add_nxt_rnd_tlv(&ctx_p,
-				       ipa_flt_get_nxt_rnd_idx(ipsec_params->flt_tbl_id));
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, 0 /* <TBD> */, 0, NULL);
-	} else if (type == IPA_HDR_PROC_IPSEC_ENCAP) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
-
-		ipa_hw_add_crypto_tlv(&ctx_p, ipsec_params->action, ipsec_params->sa_idx);
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_IPSEC_PRE_ENCAP, 1,
-					&ipsec_params->pre_params);
-	} else if (type == IPA_HDR_PROC_IPSEC_DECAP) {
-		ipa_hw_add_crypto_tlv(&ctx_p, ipsec_params->action, ipsec_params->sa_idx);
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_IPSEC_PRE_DECAP, 1,
-					&ipsec_params->pre_params);
-	} else if (type == IPA_HDR_PROC_IPSEC_ENCAP_NXT_RND) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
-
-		ipa_hw_add_nxt_rnd_tlv(&ctx_p,
-				       ipa_flt_get_nxt_rnd_idx(ipsec_params->flt_tbl_id));
-		ipa_hw_add_crypto_tlv(&ctx_p, ipsec_params->action, ipsec_params->sa_idx);
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_IPSEC_PRE_ENCAP, 1,
-					&ipsec_params->pre_params);
-	} else if (type == IPA_HDR_PROC_IPSEC_DECAP_NXT_RND) {
-		ipa_hw_add_nxt_rnd_tlv(&ctx_p,
-				       ipa_flt_get_nxt_rnd_idx(ipsec_params->flt_tbl_id));
-		ipa_hw_add_crypto_tlv(&ctx_p, ipsec_params->action, ipsec_params->sa_idx);
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_IPSEC_PRE_DECAP, 1,
-					&ipsec_params->pre_params);
-	} else if (type == IPA_HDR_PROC_ETHII_TO_ETHII_EX_DST) {
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
-
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, IPA_HDR_UCP_ETHII_TO_ETHII_EX_DST, 1,
-					generic_params);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%llx length %d\n",
+				   hdr_addr, ctx->hdr_add.tlv.value);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(
+			ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
+		ctx->eogre_params.tlv.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->eogre_params.tlv.length = 1;
+		ctx->eogre_params.tlv.value = IPA_HDR_UCP_EoGRE_HEADER_REMOVE;
+		ctx->eogre_params.eogre_params.hdr_len_remove =
+			eogre_params->hdr_remove_param.hdr_len_remove;
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	} else {
-		u32 cmd_value = 0;
-		if (type == IPA_HDR_PROC_2ND_PASS)
-			hdr_len = 0;
-		ipa_hw_add_hdr_add_tlv(&ctx_p, hdr_len, hdr_addr, is_64);
-		IPAHAL_DBG("header address 0x%llx\n", hdr_addr);
+		struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq *ctx;
 
+		ctx = (struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq *)
+			(base + offset);
+		ctx->hdr_add.tlv.type = IPA_PROC_CTX_TLV_TYPE_HDR_ADD;
+		ctx->hdr_add.tlv.length = 2;
+		ctx->hdr_add.tlv.value = hdr_len;
+		hdr_addr = hdr_base_addr + offset_entry->offset;
+		IPAHAL_DBG("header address 0x%llx\n",
+			hdr_addr);
+		IPAHAL_CP_PROC_CTX_HEADER_UPDATE(ctx->hdr_add.hdr_addr,
+			ctx->hdr_add.hdr_addr_hi, hdr_addr);
+		if (!is_64)
+			ctx->hdr_add.hdr_addr_hi = 0;
+		ctx->cmd.type = IPA_PROC_CTX_TLV_TYPE_PROC_CMD;
+		ctx->cmd.length = 0;
 		switch (type) {
 		case IPA_HDR_PROC_ETHII_TO_ETHII:
-			cmd_value = IPA_HDR_UCP_ETHII_TO_ETHII;
+			ctx->cmd.value = IPA_HDR_UCP_ETHII_TO_ETHII;
 			break;
 		case IPA_HDR_PROC_ETHII_TO_802_3:
-			cmd_value = IPA_HDR_UCP_ETHII_TO_802_3;
+			ctx->cmd.value = IPA_HDR_UCP_ETHII_TO_802_3;
 			break;
 		case IPA_HDR_PROC_802_3_TO_ETHII:
-			cmd_value = IPA_HDR_UCP_802_3_TO_ETHII;
+			ctx->cmd.value = IPA_HDR_UCP_802_3_TO_ETHII;
 			break;
 		case IPA_HDR_PROC_802_3_TO_802_3:
-			cmd_value = IPA_HDR_UCP_802_3_TO_802_3;
+			ctx->cmd.value = IPA_HDR_UCP_802_3_TO_802_3;
 			break;
 		case IPA_HDR_PROC_SET_DSCP:
-			cmd_value = IPA_HDR_UCP_SET_DSCP;
-			break;
-		case IPA_HDR_PROC_2ND_PASS:
-			cmd_value = IPA_HDR_UCP_2ND_PASS;
+			ctx->cmd.value = IPA_HDR_UCP_SET_DSCP;
 			break;
 		default:
-			IPAHAL_ERR("unknown ipa_hdr_proc_type %d\n", type);
+			IPAHAL_ERR("unknown ipa_hdr_proc_type %d", type);
 			WARN_ON(1);
 			return -EINVAL;
 		}
-		ipa_hw_add_proc_cmd_tlv(&ctx_p, cmd_value, 0, NULL);
-		IPAHAL_DBG("command id %d\n", cmd_value);
+		IPAHAL_DBG("command id %d\n", ctx->cmd.value);
+		ctx->end.type = IPA_PROC_CTX_TLV_TYPE_END;
+		ctx->end.length = 0;
+		ctx->end.value = 0;
 	}
-
-	if (is_cookie_valid)
-		ipa_hw_add_sw_prod_cookie_tlv(&ctx_p, cookie_params);
-	ipa_hw_add_end_tlv(&ctx_p);
 
 	return 0;
 }
@@ -3316,8 +2341,7 @@ static int ipahal_cp_proc_ctx_to_hw_buff_v3(
  * @type: header processing context type (no processing context,
  *	IPA_HDR_PROC_ETHII_TO_ETHII etc.)
  */
-static int ipahal_get_proc_ctx_needed_len_v3(enum ipa_hdr_proc_type type,
-		bool is_cookie_valid)
+static int ipahal_get_proc_ctx_needed_len_v3(enum ipa_hdr_proc_type type)
 {
 	int ret;
 
@@ -3329,11 +2353,7 @@ static int ipahal_get_proc_ctx_needed_len_v3(enum ipa_hdr_proc_type type,
 	case IPA_HDR_PROC_ETHII_TO_802_3:
 	case IPA_HDR_PROC_802_3_TO_ETHII:
 	case IPA_HDR_PROC_802_3_TO_802_3:
-	case IPA_HDR_PROC_2ND_PASS:
 		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq);
-		break;
-	case IPA_HDR_PROC_MARK_DSCP:
-		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_pdn_dscp_proc_cmd_seq);
 		break;
 	case IPA_HDR_PROC_L2TP_HEADER_ADD:
 		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_l2tp_hdr_cmd_seq);
@@ -3352,9 +2372,6 @@ static int ipahal_get_proc_ctx_needed_len_v3(enum ipa_hdr_proc_type type,
 	case IPA_HDR_PROC_ETHII_TO_ETHII_EX:
 		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq_ex);
 		break;
-	case IPA_HDR_PROC_WWAN_TO_ETHII_EX:
-		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_hdr_wwan_ethII_cmd_seq_ex);
-		break;
 	case IPA_HDR_PROC_EoGRE_HEADER_ADD:
 		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_eogre_hdr_cmd_seq);
 		break;
@@ -3362,42 +2379,10 @@ static int ipahal_get_proc_ctx_needed_len_v3(enum ipa_hdr_proc_type type,
 		ret =
 		sizeof(struct ipa_hw_hdr_proc_ctx_remove_eogre_hdr_cmd_seq);
 		break;
-	case IPA_HDR_PROC_NXT_RND:
-		ret =
-		sizeof(struct ipa_hw_hdr_proc_ctx_nxt_rnd_cmd_seq);
-		break;
-	case IPA_HDR_PROC_XLAT_NXT_RND:
-		ret =
-		sizeof(struct ipa_hw_hdr_proc_ctx_add_nxt_rnd_proc_cmd_seq);
-		break;
-	case IPA_HDR_PROC_IPSEC_ENCAP:
-		ret =
-		sizeof(struct ipa_hw_hdr_proc_ctx_add_ipsec_proc_cmd_seq);
-		break;
-	case IPA_HDR_PROC_IPSEC_DECAP:
-		ret =
-		sizeof(struct ipa_hw_hdr_proc_ctx_ipsec_proc_cmd_seq);
-		break;
-	case IPA_HDR_PROC_IPSEC_ENCAP_NXT_RND:
-		ret =
-		sizeof(struct ipa_hw_hdr_proc_ctx_add_nxt_rnd_ipsec_proc_cmd_seq);
-		break;
-	case IPA_HDR_PROC_IPSEC_DECAP_NXT_RND:
-		ret =
-		sizeof(struct ipa_hw_hdr_proc_ctx_nxt_rnd_ipsec_proc_cmd_seq);
-		break;
-	case IPA_HDR_PROC_ETHII_TO_ETHII_EX_DST:
-		ret = sizeof(struct ipa_hw_hdr_proc_ctx_add_hdr_cmd_seq_ex);
-		break;
 	default:
 		/* invalid value to make sure failure */
 		IPAHAL_ERR_RL("invalid ipa_hdr_proc_type %d\n", type);
 		ret = -1;
-	}
-
-	if (ret != -1) {
-		if (is_cookie_valid)
-			ret += sizeof(struct ipa_hw_hdr_proc_ctx_add_producer_cookie);
 	}
 
 	return ret;
@@ -3414,22 +2399,15 @@ struct ipahal_hdr_funcs {
 
 	int (*ipahal_cp_proc_ctx_to_hw_buff)(enum ipa_hdr_proc_type type,
 			void *const base, u32 offset, u32 hdr_len,
-			bool is_hdr_proc_ctx, dma_addr_t phys_base,
 			u64 hdr_base_addr,
 			struct ipa_hdr_offset_entry *offset_entry,
 			struct ipa_l2tp_hdr_proc_ctx_params *l2tp_params,
 			struct ipa_eogre_hdr_proc_ctx_params *eogre_params,
-			struct ipa_ipsec_params *ipsec_params,
 			struct ipa_eth_II_to_eth_II_ex_procparams
 			*generic_params,
-			struct ipa_wwan_to_eth_II_ex_procparams
-			*generic_params_v2,
-			struct ipa_producer_cookie_procparams *cookie_params,
-			struct ipa_pdn_dscp_procparams *pdn_dscp_params,
-			bool is_64, bool is_cookie_valid);
+			bool is_64);
 
-	int (*ipahal_get_proc_ctx_needed_len)(enum ipa_hdr_proc_type type,
-			bool is_cookie_valid);
+	int (*ipahal_get_proc_ctx_needed_len)(enum ipa_hdr_proc_type type);
 };
 
 static struct ipahal_hdr_funcs hdr_funcs;
@@ -3497,23 +2475,17 @@ void ipahal_cp_hdr_to_hw_buff(void *base, u32 offset, u8 *const hdr,
  */
 int ipahal_cp_proc_ctx_to_hw_buff(enum ipa_hdr_proc_type type,
 		void *const base, u32 offset, u32 hdr_len,
-		bool is_hdr_proc_ctx, dma_addr_t phys_base,
 		u64 hdr_base_addr, struct ipa_hdr_offset_entry *offset_entry,
 		struct ipa_l2tp_hdr_proc_ctx_params *l2tp_params,
 		struct ipa_eogre_hdr_proc_ctx_params *eogre_params,
-		struct ipa_ipsec_params *ipsec_params,
 		struct ipa_eth_II_to_eth_II_ex_procparams *generic_params,
-		struct ipa_wwan_to_eth_II_ex_procparams *generic_params_v2,
-		struct ipa_producer_cookie_procparams *cookie_params,
-		struct ipa_pdn_dscp_procparams *pdn_dscp_params,
-		bool is_64, bool is_cookie_valid)
+		bool is_64)
 {
 	IPAHAL_DBG(
 		"type %d, base %pK, offset %d, hdr_len %d, hdr_base_addr %llu, offset_entry %pK, bool %d\n"
 			, type, base, offset, hdr_len, hdr_base_addr, offset_entry, is_64);
 
-	if (!ipa_is_proc_ctx_headerless(type) &&
-	    (!base || (!offset_entry && !is_hdr_proc_ctx) || !hdr_base_addr)) {
+	if (!base || !offset_entry || !hdr_base_addr) {
 		IPAHAL_ERR(
 			"invalid input: hdr_len:%u hdr_base_addr:%llu offset_entry:%pK\n",
 			hdr_len, hdr_base_addr, offset_entry);
@@ -3521,10 +2493,8 @@ int ipahal_cp_proc_ctx_to_hw_buff(enum ipa_hdr_proc_type type,
 	}
 
 	return hdr_funcs.ipahal_cp_proc_ctx_to_hw_buff(type, base, offset,
-			hdr_len, is_hdr_proc_ctx, phys_base, hdr_base_addr, offset_entry,
-			l2tp_params, eogre_params, ipsec_params, generic_params,
-			generic_params_v2, cookie_params, pdn_dscp_params, is_64,
-			is_cookie_valid);
+			hdr_len, hdr_base_addr, offset_entry, l2tp_params,
+			eogre_params, generic_params, is_64);
 }
 
 /*
@@ -3533,17 +2503,14 @@ int ipahal_cp_proc_ctx_to_hw_buff(enum ipa_hdr_proc_type type,
  * context
  * @type: header processing context type (no processing context,
  *	IPA_HDR_PROC_ETHII_TO_ETHII etc.)
- * @is_cookie_valid: if true, append SW producer cookie TLV
  */
-int ipahal_get_proc_ctx_needed_len(enum ipa_hdr_proc_type type,
-		bool is_cookie_valid)
+int ipahal_get_proc_ctx_needed_len(enum ipa_hdr_proc_type type)
 {
 	int res;
 
 	IPAHAL_DBG("entry\n");
 
-	res = hdr_funcs.ipahal_get_proc_ctx_needed_len(type,
-			is_cookie_valid);
+	res = hdr_funcs.ipahal_get_proc_ctx_needed_len(type);
 
 	IPAHAL_DBG("Exit\n");
 
@@ -3638,15 +2605,12 @@ int ipahal_init(enum ipa_hw_type ipa_hw_type, void __iomem *base,
 		goto bail_free_fltrt;
 	}
 
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 	/* create an IPC buffer for the registers dump */
 	ipahal_ctx->regdumpbuf = ipc_log_context_create(IPAHAL_IPC_LOG_PAGES,
 		"ipa_regs", MINIDUMP_MASK);
 	if (ipahal_ctx->regdumpbuf == NULL)
 		IPAHAL_ERR("failed to create IPA regdump log, continue...\n");
-#else
-	ipahal_ctx->regdumpbuf = NULL;
-#endif
+
 	ipahal_debugfs_init();
 
 	return 0;
@@ -3654,10 +2618,8 @@ int ipahal_init(enum ipa_hw_type ipa_hw_type, void __iomem *base,
 bail_free_fltrt:
 	ipahal_fltrt_destroy();
 bail_free_ctx:
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 	if (ipahal_ctx->regdumpbuf)
 		ipc_log_context_destroy(ipahal_ctx->regdumpbuf);
-#endif
 	kfree(ipahal_ctx);
 	ipahal_ctx = NULL;
 bail_err_exit:
@@ -3749,39 +2711,6 @@ void ipa_qmap_hdr_parse_v5_5(
 	qmap_data_rslt->vcid = qmap_hdr->qmap5_5.vcid;
 }
 
-void ipa_qmap_hdr_parse_v7_0(
-	union qmap_hdr_u*     qmap_hdr,
-	struct qmap_hdr_data* qmap_data_rslt )
-{
-	int num_of_non_zero_nlos = MAX_COAL_PACKET_STATUS_INFO;
-	struct coal_packet_status_info *cpsi = (struct coal_packet_status_info *)(qmap_hdr + 1);
-
-	/*
-	 * Workaround for the HW issue QCTDD12765353:
-	 * Since we can't rely on the num_nlos in the header, we look in the coal infol lines
-	 * after the header. We start from the end and decrement to determine the number
-	 * of lines with non-zero packet number.
-	 */
-	while (cpsi[num_of_non_zero_nlos - 1].num_pkts == 0 && num_of_non_zero_nlos > 0)
-		num_of_non_zero_nlos--;
-
-	qmap_data_rslt->cd = qmap_hdr->qmap5_5.cd;
-	qmap_data_rslt->qmap_next_hdr = qmap_hdr->qmap5_5.qmap_next_hdr;
-	qmap_data_rslt->pad = qmap_hdr->qmap5_5.pad;
-	qmap_data_rslt->mux_id = qmap_hdr->qmap5_5.mux_id;
-	qmap_data_rslt->packet_len_with_pad = ntohs(qmap_hdr->qmap5_5.packet_len_with_pad);
-
-	qmap_data_rslt->hdr_type = qmap_hdr->qmap5_5.hdr_type;
-	qmap_data_rslt->coal_next_hdr = qmap_hdr->qmap5_5.coal_next_hdr;
-	qmap_data_rslt->chksum_valid = qmap_hdr->qmap5_5.chksum_valid;
-	qmap_data_rslt->num_nlos = num_of_non_zero_nlos;
-	qmap_data_rslt->inc_ip_id = qmap_hdr->qmap5_5.inc_ip_id;
-	qmap_data_rslt->rnd_ip_id = qmap_hdr->qmap5_5.rnd_ip_id;
-	qmap_data_rslt->close_value = qmap_hdr->qmap5_5.close_value;
-	qmap_data_rslt->close_type = qmap_hdr->qmap5_5.close_type;
-	qmap_data_rslt->vcid = qmap_hdr->qmap5_5.vcid;
-}
-
 /*
  * Structure used to describe a version specific qmap parsing table.
  */
@@ -3811,10 +2740,6 @@ static struct ipahal_qmap_parse_s ipahal_qmap_parse_tbl[IPA_HW_MAX] = {
 	/* IPAv5.5 */
 	[IPA_HW_v5_5] = {
 		ipa_qmap_hdr_parse_v5_5
-	},
-	/* IPAv7.0 */
-	[IPA_HW_v7_0] = {
-		ipa_qmap_hdr_parse_v7_0
 	},
 };
 

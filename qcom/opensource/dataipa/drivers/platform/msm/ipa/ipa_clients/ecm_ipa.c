@@ -2,7 +2,7 @@
 /*
  * Copyright (c) 2013-2021, The Linux Foundation. All rights reserved.
  *
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/debugfs.h>
@@ -34,16 +34,12 @@
 
 #define IPA_ECM_IPC_LOG_PAGES 50
 
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 #define IPA_ECM_IPC_LOGGING(buf, fmt, args...) \
 	do { \
 		if (buf) \
 			ipc_log_string((buf), fmt, __func__, __LINE__, \
 				## args); \
 	} while (0)
-#else
-#define IPA_ECM_IPC_LOGGING
-#endif
 
 static void *ipa_ecm_logbuf;
 
@@ -55,8 +51,6 @@ static void *ipa_ecm_logbuf;
 			IPA_ECM_IPC_LOGGING(ipa_ecm_logbuf, \
 				DRIVER_NAME " %s:%d " fmt, ## args); \
 		} \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, DRIVER_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define ECM_IPA_DEBUG_XMIT(fmt, args...) \
@@ -70,8 +64,6 @@ static void *ipa_ecm_logbuf;
 			IPA_ECM_IPC_LOGGING(ipa_ecm_logbuf, \
 				DRIVER_NAME " %s:%d " fmt, ## args); \
 		} \
-		ipa3_diag_log_write(IPA_DIAG_LVL_INFO, DRIVER_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define ECM_IPA_ERROR(fmt, args...) \
@@ -82,8 +74,6 @@ static void *ipa_ecm_logbuf;
 			IPA_ECM_IPC_LOGGING(ipa_ecm_logbuf, \
 				DRIVER_NAME " %s:%d " fmt, ## args); \
 		} \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, DRIVER_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define NULL_CHECK(ptr) \
@@ -104,7 +94,6 @@ static void *ipa_ecm_logbuf;
 #define IPV6_IS_UDP(iph) (((struct ipv6hdr *)iph)->nexthdr == IPPROTO_UDP)
 #define IPV4_DELTA 40
 #define IPV6_DELTA 60
-
 
 static struct qmap_hdr qmap_template_hdr = {
 	.pad = 0,
@@ -213,7 +202,6 @@ struct ecm_ipa_dev {
 	u32 empty_hdr_hdl;
 };
 
-struct ecm_ipa_dev *ecm_ipa_ctx = NULL;
 static int ecm_ipa_open(struct net_device *net);
 static void ecm_ipa_packet_receive_notify
 	(void *priv, enum ipa_dp_evt_type evt, unsigned long data);
@@ -244,13 +232,8 @@ static netdev_tx_t ecm_ipa_start_xmit
 static int ecm_ipa_debugfs_atomic_open(struct inode *inode, struct file *file);
 static ssize_t ecm_ipa_debugfs_atomic_read
 	(struct file *file, char __user *ubuf, size_t count, loff_t *ppos);
-#ifdef CONFIG_DEBUG_FS
 static void ecm_ipa_debugfs_init(struct ecm_ipa_dev *ecm_ipa_ctx);
 static void ecm_ipa_debugfs_destroy(struct ecm_ipa_dev *ecm_ipa_ctx);
-#else
-static int ecm_ipa_sysfs_init(void);
-static void ecm_ipa_sysfs_destroy(void);
-#endif
 static int ecm_ipa_ep_registers_cfg(u32 usb_to_ipa_hdl, u32 ipa_to_usb_hdl,
 	bool is_vlan_mode);
 static int ecm_ipa_set_device_ethernet_addr
@@ -258,6 +241,8 @@ static int ecm_ipa_set_device_ethernet_addr
 static enum ecm_ipa_state ecm_ipa_next_state
 	(enum ecm_ipa_state current_state, enum ecm_ipa_operation operation);
 static const char *ecm_ipa_state_string(enum ecm_ipa_state state);
+static int ecm_ipa_init_module(void);
+static void ecm_ipa_cleanup_module(void);
 
 static const struct net_device_ops ecm_ipa_netdev_ops = {
 	.ndo_open		= ecm_ipa_open,
@@ -303,6 +288,7 @@ int ecm_ipa_init(struct ecm_ipa_params *params)
 {
 	int result = 0;
 	struct net_device *net;
+	struct ecm_ipa_dev *ecm_ipa_ctx;
 	int ret;
 
 	ECM_IPA_LOG_ENTRY();
@@ -332,8 +318,6 @@ int ecm_ipa_init(struct ecm_ipa_params *params)
 		result = -ENOMEM;
 		goto fail_netdev_priv;
 	}
-
-
 	memset(ecm_ipa_ctx, 0, sizeof(*ecm_ipa_ctx));
 	ECM_IPA_DEBUG("ecm_ipa_ctx (private) = %pK\n", ecm_ipa_ctx);
 
@@ -360,11 +344,9 @@ int ecm_ipa_init(struct ecm_ipa_params *params)
 	if (!params->device_ready_notify)
 		ECM_IPA_DEBUG("device_ready_notify() was not supplied");
 	ecm_ipa_ctx->device_ready_notify = params->device_ready_notify;
-#ifdef CONFIG_DEBUG_FS
+
 	ecm_ipa_debugfs_init(ecm_ipa_ctx);
-#else
-	ecm_ipa_sysfs_init();
-#endif
+
 	result = ecm_ipa_set_device_ethernet_addr
 		(net, params->device_ethaddr);
 	if (result) {
@@ -445,11 +427,7 @@ fail_hdrs_hpc_add:
 fail_rules_cfg:
 fail_get_vlan_mode:
 fail_set_device_ethernet:
-#ifdef CONFIG_DEBUG_FS
 	ecm_ipa_debugfs_destroy(ecm_ipa_ctx);
-#else
-	ecm_ipa_sysfs_destroy();
-#endif
 fail_netdev_priv:
 	free_netdev(net);
 fail_alloc_etherdev:
@@ -943,11 +921,8 @@ void ecm_ipa_cleanup(void *priv)
         ipa_hdrs_hpc_destroy(ecm_ipa_ctx->empty_hdr_hdl);
 
 	ecm_ipa_rules_destroy(ecm_ipa_ctx);
-#ifdef CONFIG_DEBUG_FS
 	ecm_ipa_debugfs_destroy(ecm_ipa_ctx);
-#else
-	ecm_ipa_sysfs_destroy();
-#endif
+
 	unregister_netdev(ecm_ipa_ctx->net);
 	free_netdev(ecm_ipa_ctx->net);
 
@@ -1208,7 +1183,7 @@ static int ecm_ipa_register_properties(struct ecm_ipa_dev *ecm_ipa_ctx)
 	rx_ipv6_property->hdr_l2_type = hdr_l2_type;
 	rx_properties.num_props = 2;
 
-	result = ipa_register_intf("ecm0", &tx_properties, &rx_properties, ecm_ipa_ctx->net->ifindex);
+	result = ipa_register_intf("ecm0", &tx_properties, &rx_properties);
 	if (result)
 		ECM_IPA_ERROR("fail on Tx/Rx properties registration\n");
 
@@ -1433,8 +1408,12 @@ static void ecm_ipa_debugfs_init(struct ecm_ipa_dev *ecm_ipa_ctx)
 		goto fail_file;
 	}
 
-	debugfs_create_bool("is_vlan_mode", flags_read_only,
+	file = debugfs_create_bool("is_vlan_mode", flags_read_only,
 		ecm_ipa_ctx->directory, &ecm_ipa_ctx->is_vlan_mode);
+	if (!file) {
+		ECM_IPA_ERROR("could not create is_vlan_mode file\n");
+		goto fail_file;
+	}
 
 	ECM_IPA_DEBUG("debugfs entries were created\n");
 	ECM_IPA_LOG_EXIT();
@@ -1452,89 +1431,10 @@ static void ecm_ipa_debugfs_destroy(struct ecm_ipa_dev *ecm_ipa_ctx)
 }
 
 #else /* !CONFIG_DEBUG_FS*/
-static ssize_t outstanding_high_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtou8(ubuf, 0, &ecm_ipa_ctx->outstanding_high);
-	if(!ret)
-		return count;
-	return ret;
-}
 
-static ssize_t outstanding_high_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint8_t),"%d", ecm_ipa_ctx->outstanding_high);
-	return sizeof(uint8_t);
-}
+static void ecm_ipa_debugfs_init(struct ecm_ipa_dev *ecm_ipa_ctx) {}
 
-static ssize_t outstanding_low_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtou8(ubuf, 0, &ecm_ipa_ctx->outstanding_low);
-	if(!ret)
-		return count;
-	return ret;
-}
-
-static ssize_t outstanding_low_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint8_t),"%d", ecm_ipa_ctx->outstanding_low);
-	return sizeof(uint8_t);
-}
-
-static ssize_t is_vlan_mode_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(bool),"%d", ecm_ipa_ctx->is_vlan_mode);
-	return sizeof(bool);
-}
-
-static ssize_t outstanding_show
-	(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	int nbytes;
-	u8 atomic_str[DEBUGFS_TEMP_BUF_SIZE] = {0};
-	atomic_t *atomic_var = &ecm_ipa_ctx->outstanding_pkts;
-
-	nbytes = scnprintf
-		(atomic_str, sizeof(atomic_str), "%d\n",
-			atomic_read(atomic_var));
-	memcpy(ubuf, atomic_str, nbytes);
-	return nbytes;
-}
-
-static DEVICE_ATTR_RW(outstanding_high);
-static DEVICE_ATTR_RW(outstanding_low);
-static DEVICE_ATTR_RO(outstanding);
-static DEVICE_ATTR_RO(is_vlan_mode);
-
-static struct attribute *ipa_ecm_attrs[] = {
-	&dev_attr_outstanding_high.attr,
-	&dev_attr_outstanding_low.attr,
-	&dev_attr_outstanding.attr,
-	&dev_attr_is_vlan_mode.attr,
-	NULL
-};
-
-const struct attribute_group ipa_ecm_attr_group = {
-	.name		= "ecm_ipa",
-	.attrs		= ipa_ecm_attrs,
-};
-
-static int ecm_ipa_sysfs_init(void)
-{
-	int ret = -1;
-
-	ret = sysfs_create_group(kernel_kobj, &ipa_ecm_attr_group);
-	if (ret != 0) {
-		pr_err("Fail to create ECM syfs attribute\n");
-	}
-	return ret;
-}
-
-static void ecm_ipa_sysfs_destroy(void)
-{
-	sysfs_remove_group(kernel_kobj, &ipa_ecm_attr_group);
-}
+static void ecm_ipa_debugfs_destroy(struct ecm_ipa_dev *ecm_ipa_ctx) {}
 
 #endif /* CONFIG_DEBUG_FS */
 
@@ -1576,13 +1476,11 @@ static int ecm_ipa_ep_registers_cfg(u32 usb_to_ipa_hdl, u32 ipa_to_usb_hdl,
 
 	/* enable hdr_metadata_reg_valid */
 	usb_to_ipa_ep_cfg.hdr.hdr_metadata_reg_valid = true;
-	/*
-	 * VLAN mode header sizing. The VLAN ID is now matched directly by the
-	 * uplink filter rule (802.1Q offset_meq_32), so the EP no longer needs
-	 * to source metadata from the header offset - keep the default
-	 * hdr_metadata_reg_valid behavior and only adjust the header size.
-	 */
+	/*xlat config in vlan mode */
 	if (is_vlan_mode) {
+		usb_to_ipa_ep_cfg.hdr.hdr_ofst_metadata_valid = 1;
+		usb_to_ipa_ep_cfg.hdr.hdr_ofst_metadata = ETH_HLEN;
+		usb_to_ipa_ep_cfg.hdr.hdr_metadata_reg_valid = false;
 		qmap_template_hdr.additional_hdr_size =
 			VLAN_ETH_HLEN - ETH_HLEN;
 	}
@@ -1719,36 +1617,33 @@ static const char *ecm_ipa_state_string(enum ecm_ipa_state state)
  * ecm_ipa_init_module() - module initialization
  *
  */
-int ecm_ipa_init_module(void)
+static int __init ecm_ipa_init_module(void)
 {
 	ECM_IPA_LOG_ENTRY();
 	pr_info("ecm driver init\n");
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 	ipa_ecm_logbuf = ipc_log_context_create(IPA_ECM_IPC_LOG_PAGES,
 			"ipa_ecm", MINIDUMP_MASK);
 	if (ipa_ecm_logbuf == NULL)
 		ECM_IPA_DEBUG("failed to create IPC log, continue...\n");
-#else
-	ipa_ecm_logbuf = NULL;
-#endif
 	ECM_IPA_LOG_EXIT();
 	return 0;
 }
-EXPORT_SYMBOL(ecm_ipa_init_module);
+
 /**
  * ecm_ipa_cleanup_module() - module cleanup
  *
  */
-void ecm_ipa_cleanup_module(void)
+static void __exit ecm_ipa_cleanup_module(void)
 {
 	ECM_IPA_LOG_ENTRY();
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 	if (ipa_ecm_logbuf)
 		ipc_log_context_destroy(ipa_ecm_logbuf);
-#endif
 	ipa_ecm_logbuf = NULL;
 	ECM_IPA_LOG_EXIT();
 }
-EXPORT_SYMBOL(ecm_ipa_cleanup_module);
 
 MODULE_LICENSE("GPL v2");
+MODULE_DESCRIPTION("ECM IPA network interface");
+
+late_initcall(ecm_ipa_init_module);
+module_exit(ecm_ipa_cleanup_module);

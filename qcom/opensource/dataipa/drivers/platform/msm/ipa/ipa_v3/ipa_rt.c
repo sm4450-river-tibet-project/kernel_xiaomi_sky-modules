@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/bitops.h>
 #include <linux/idr.h>
-#include <linux/sched/clock.h>
 #include "ipa_i.h"
 #include "ipahal.h"
 #include "ipahal_fltrt.h"
@@ -24,7 +23,6 @@
 	(IPA_RULE_HASHABLE) : (IPA_RULE_NON_HASHABLE) \
 	)
 
-static void ipa3_save_rt_snapshot(enum ipa_ip_type ip);
 /**
  * ipa_generate_rt_hw_rule() - Generated the RT H/W single rule
  *  This func will do the preparation core driver work and then calls
@@ -51,7 +49,6 @@ static int ipa_generate_rt_hw_rule(enum ipa_ip_type ip,
 	struct ipa3_hdr_entry *hdr_entry;
 	struct ipa3_hdr_proc_ctx_entry *hdr_proc_entry;
 	int res = 0;
-	bool in_apps_headers_ext = false;
 
 	memset(&gen_params, 0, sizeof(gen_params));
 
@@ -63,23 +60,18 @@ static int ipa_generate_rt_hw_rule(enum ipa_ip_type ip,
 	}
 
 	gen_params.ipt = ip;
-	/* For rules with next round HPC we have to pass "invalid pipe" as the destination */
-	if (entry->rule.dst == IPA_CLIENT_MAX) {
-		gen_params.dst_pipe_idx = (int)IPA_INVALID_PIPE_IDX;
-	} else {
-		gen_params.dst_pipe_idx = ipa_get_ep_mapping(entry->rule.dst);
-		if (gen_params.dst_pipe_idx == -1) {
-			IPAERR_RL("Wrong destination pipe specified in RT rule\n");
-			WARN_ON_RATELIMIT_IPA(1);
-			return -EPERM;
-		}
-		if (!IPA_CLIENT_IS_CONS(entry->rule.dst)) {
-			IPAERR_RL("No RT rule on IPA_client_producer pipe.\n");
-			IPAERR_RL("pipe_idx: %d dst_pipe: %d\n",
-					gen_params.dst_pipe_idx, entry->rule.dst);
-			WARN_ON_RATELIMIT_IPA(1);
-			return -EPERM;
-		}
+	gen_params.dst_pipe_idx = ipa_get_ep_mapping(entry->rule.dst);
+	if (gen_params.dst_pipe_idx == -1) {
+		IPAERR_RL("Wrong destination pipe specified in RT rule\n");
+		WARN_ON_RATELIMIT_IPA(1);
+		return -EPERM;
+	}
+	if (!IPA_CLIENT_IS_CONS(entry->rule.dst)) {
+		IPAERR_RL("No RT rule on IPA_client_producer pipe.\n");
+		IPAERR_RL("pipe_idx: %d dst_pipe: %d\n",
+				gen_params.dst_pipe_idx, entry->rule.dst);
+		WARN_ON_RATELIMIT_IPA(1);
+		return -EPERM;
 	}
 
 	/* Adding check to confirm still
@@ -93,7 +85,6 @@ static int ipa_generate_rt_hw_rule(enum ipa_ip_type ip,
 			IPAERR_RL("Header entry already deleted\n");
 			return -EPERM;
 		}
-		in_apps_headers_ext = hdr_entry->in_apps_headers_ext;
 	} else if (entry->proc_ctx) {
 		hdr_proc_entry = ipa3_id_find(entry->rule.hdr_proc_ctx_hdl);
 		if (!hdr_proc_entry ||
@@ -104,32 +95,20 @@ static int ipa_generate_rt_hw_rule(enum ipa_ip_type ip,
 		}
 	}
 
-	if (entry->proc_ctx || in_apps_headers_ext || (entry->hdr && entry->hdr->is_hdr_proc_ctx)) {
+	if (entry->proc_ctx) {
 		struct ipa3_hdr_proc_ctx_entry *proc_ctx;
 
 		proc_ctx = (entry->proc_ctx) ? : entry->hdr->proc_ctx;
-
-		/* header in APPS header extension section in SRAM
-			must have HPC to access the extension area */
-		if (in_apps_headers_ext || (entry->hdr && entry->hdr->is_hdr_proc_ctx))
-			proc_ctx = entry->hdr->proc_ctx;
-
 		if ((proc_ctx == NULL) ||
 			ipa3_check_idr_if_freed(proc_ctx) ||
 			(proc_ctx->cookie != IPA_PROC_HDR_COOKIE)) {
 			gen_params.hdr_type = IPAHAL_RT_RULE_HDR_NONE;
 			gen_params.hdr_ofst = 0;
 		} else {
+			gen_params.hdr_lcl = ipa3_ctx->hdr_proc_ctx_tbl_lcl;
 			gen_params.hdr_type = IPAHAL_RT_RULE_HDR_PROC_CTX;
-			if (proc_ctx->is_lcl) {
-				gen_params.hdr_ofst = proc_ctx->offset_entry->offset +
-				ipa3_ctx->hdr_proc_ctx_tbl[HPC_TBL_LCL].start_offset;
-			}
-			else{
-				gen_params.hdr_ofst = proc_ctx->offset_entry->offset +
-					ipa3_ctx->hdr_proc_ctx_tbl[HPC_TBL_SYS].start_offset;
-			}
-			gen_params.hdr_lcl = proc_ctx->is_lcl;
+			gen_params.hdr_ofst = proc_ctx->offset_entry->offset +
+				ipa3_ctx->hdr_proc_ctx_tbl.start_offset;
 		}
 	} else if ((entry->hdr != NULL) &&
 		(entry->hdr->cookie == IPA_HDR_COOKIE)) {
@@ -146,8 +125,6 @@ static int ipa_generate_rt_hw_rule(enum ipa_ip_type ip,
 	gen_params.id = entry->rule_id;
 	gen_params.rule = (const struct ipa_rt_rule_i *)&entry->rule;
 	gen_params.cnt_idx = entry->cnt_idx;
-	gen_params.rule_type = entry->rule.rule_type;
-	gen_params.hpc_fetch_len = entry->rule.hpc_fetch_len;
 
 	res = ipahal_rt_generate_hw_rule(&gen_params, &entry->hw_len, buf);
 	if (res)
@@ -155,19 +132,6 @@ static int ipa_generate_rt_hw_rule(enum ipa_ip_type ip,
 
 	return res;
 }
-
-static struct ipa3_rt_entry dummy_rule_entry = {
-	.cookie = IPA_RT_RULE_COOKIE,
-	.hdr = NULL,
-	.proc_ctx = NULL,
-	.rule = {
-		.dst = IPA_CLIENT_APPS_LAN_CONS,
-		.attrib = {
-			.attrib_mask = IPA_FLT_IS_PURE_ACK,
-		},
-		.rule_type = IPA_FLT_RULE_TYPE_NON_IP,
-	},
-};
 
 /**
  * ipa_translate_rt_tbl_to_hw_fmt() - translate the routing driver structures
@@ -235,36 +199,6 @@ static int ipa_translate_rt_tbl_to_hw_fmt(enum ipa_ip_type ip,
 					IPAERR_RL("failed to gen HW RT rule\n");
 					goto hdr_update_fail;
 				}
-
-				/* HW WA for QCTDD12682069:
-				   If the next rule is more than 128B
-				   (size of a single prefetch buffer)
-				   and it will start in the last 8 bytes of a 128B chunk,
-				   add a dummy 16B rule before */
-				if (((tbl_mem_buf - (u8 *)tbl_mem.base) & (ipahal_get_hw_prefetch_buf_size() / 2 - 1)) >=
-				    (ipahal_get_hw_prefetch_buf_size() / 2 - 8) &&
-				    entry->hw_len > ipahal_get_hw_prefetch_buf_size() / 2) {
-					res = ipa_generate_rt_hw_rule(
-						ip, &dummy_rule_entry, tbl_mem_buf);
-					if (res) {
-						IPAERR("failed to gen dummy HW RT rule\n");
-						goto hdr_update_fail;
-					}
-					if (tbl_mem_buf + dummy_rule_entry.hw_len + entry->hw_len >
-					    tbl_mem.base + tbl_mem.size) {
-						IPAERR("The table buffer is too small\n");
-						goto hdr_update_fail;
-					}
-					tbl_mem_buf += dummy_rule_entry.hw_len;
-					res = ipa_generate_rt_hw_rule(
-						ip, entry, tbl_mem_buf);
-					if (res) {
-						IPAERR("failed to gen HW RT rule\n");
-						goto hdr_update_fail;
-					}
-
-				}
-
 				tbl_mem_buf += entry->hw_len;
 			}
 
@@ -303,8 +237,8 @@ static int ipa_translate_rt_tbl_to_hw_fmt(enum ipa_ip_type ip,
 			 * are order back-to-back
 			 */
 			body_i += ipahal_get_lcl_tbl_addr_alignment();
-			body_i = (u8 *)((uintptr_t)body_i &
-				~(uintptr_t)ipahal_get_lcl_tbl_addr_alignment());
+			body_i = (u8 *)((long)body_i &
+				~ipahal_get_lcl_tbl_addr_alignment());
 		}
 	}
 
@@ -446,23 +380,11 @@ static int ipa_generate_rt_hw_tbl_img(enum ipa_ip_type ip,
 			IPA_MEM_PART(v4_rt_nhash_ofst);
 		hash_bdy_start_ofst = IPA_MEM_PART(apps_v4_rt_hash_ofst) -
 			IPA_MEM_PART(v4_rt_hash_ofst);
-		alloc_params->nhash_bdy_start_ofst =
-			IPA_MEM_PART(apps_fltrt_empty_tbl_ofst) -
-			IPA_MEM_PART(v4_rt_nhash_ofst);
-		alloc_params->hash_bdy_start_ofst =
-			IPA_MEM_PART(apps_fltrt_empty_tbl_ofst) -
-			IPA_MEM_PART(v4_rt_hash_ofst);
 		apps_start_idx = IPA_MEM_PART(v4_apps_rt_index_lo);
 	} else {
 		nhash_bdy_start_ofst = IPA_MEM_PART(apps_v6_rt_nhash_ofst) -
 			IPA_MEM_PART(v6_rt_nhash_ofst);
 		hash_bdy_start_ofst = IPA_MEM_PART(apps_v6_rt_hash_ofst) -
-			IPA_MEM_PART(v6_rt_hash_ofst);
-		alloc_params->nhash_bdy_start_ofst =
-			IPA_MEM_PART(apps_fltrt_empty_tbl_ofst) -
-			IPA_MEM_PART(v6_rt_nhash_ofst);
-		alloc_params->hash_bdy_start_ofst =
-			IPA_MEM_PART(apps_fltrt_empty_tbl_ofst) -
 			IPA_MEM_PART(v6_rt_hash_ofst);
 		apps_start_idx = IPA_MEM_PART(v6_apps_rt_index_lo);
 	}
@@ -559,9 +481,6 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 	struct ipa3_rt_tbl *tbl;
 	u32 tbl_hdr_width;
 	struct ipahal_imm_cmd_register_write reg_write_coal_close;
-
-	//Capture the snapshot
-	ipa3_save_rt_snapshot(ip);
 
 	tbl_hdr_width = ipahal_get_hw_tbl_hdr_width();
 	memset(desc, 0, sizeof(desc));
@@ -916,24 +835,6 @@ int ipa3_query_rt_index(struct ipa_ioc_get_rt_tbl_indx *in)
 	return 0;
 }
 
-int ipa3_get_rt_tbl_hdl(enum ipa_ip_type ip, const char *name, u32 *hdl_out)
-{
-	struct ipa3_rt_tbl *tbl;
-
-	if (ip >= IPA_IP_MAX || !name || !hdl_out)
-		return -EINVAL;
-
-	mutex_lock(&ipa3_ctx->lock);
-	tbl = __ipa3_find_rt_tbl(ip, name);
-	if (!tbl) {
-		mutex_unlock(&ipa3_ctx->lock);
-		return -ENOENT;
-	}
-	*hdl_out = tbl->id;
-	mutex_unlock(&ipa3_ctx->lock);
-	return 0;
-}
-
 static struct ipa3_rt_tbl *__ipa_add_rt_tbl(enum ipa_ip_type ip,
 		const char *name)
 {
@@ -942,7 +843,6 @@ static struct ipa3_rt_tbl *__ipa_add_rt_tbl(enum ipa_ip_type ip,
 	int i;
 	int id;
 	int max_tbl_indx;
-	struct idr *idr;
 
 	if (name == NULL) {
 		IPAERR_RL("no tbl name\n");
@@ -969,7 +869,6 @@ static struct ipa3_rt_tbl *__ipa_add_rt_tbl(enum ipa_ip_type ip,
 		entry = kmem_cache_zalloc(ipa3_ctx->rt_tbl_cache, GFP_KERNEL);
 		if (!entry)
 			goto error;
-		idr = kzalloc(sizeof(struct idr), GFP_KERNEL);
 
 		/* find a routing tbl index */
 		for (i = 0; i < IPA_RT_INDEX_BITMAP_SIZE; i++) {
@@ -996,16 +895,7 @@ static struct ipa3_rt_tbl *__ipa_add_rt_tbl(enum ipa_ip_type ip,
 		entry->in_sys[IPA_RULE_HASHABLE] = !ipa3_ctx->rt_tbl_hash_lcl[ip];
 		entry->in_sys[IPA_RULE_NON_HASHABLE] = !ipa3_ctx->rt_tbl_nhash_lcl[ip];
 		set->tbl_cnt++;
-		if(idr)
-		{
-			idr_init(idr);
-			entry->rule_ids = idr;
-		}
-		else
-		{
-			IPAERR_RL("failed to allocate the rule id counter\n");
-			return NULL;
-		}
+		entry->rule_ids = &set->rule_ids;
 		list_add(&entry->link, &set->head_rt_tbl_list);
 
 		IPADBG("add rt tbl idx=%d tbl_cnt=%d ip=%d\n", entry->idx,
@@ -1018,11 +908,6 @@ static struct ipa3_rt_tbl *__ipa_add_rt_tbl(enum ipa_ip_type ip,
 			goto ipa_insert_failed;
 		}
 		entry->id = id;
-#ifdef CONFIG_IPA_IPSEC
-		if (ipa_ipsec_enabled())
-			if (!!ipa_ipsec_handle_lan_up_down(ip, entry, true))
-				IPAERR("failed to redirect IPsec policy rules\n");
-#endif
 	}
 
 	return entry;
@@ -1033,17 +918,16 @@ ipa_insert_failed:
 fail_rt_idx_alloc:
 	entry->cookie = 0;
 	kmem_cache_free(ipa3_ctx->rt_tbl_cache, entry);
-	kfree(idr);
 error:
 	return NULL;
 }
 
-int __ipa_del_rt_tbl(struct ipa3_rt_tbl *entry)
+static int __ipa_del_rt_tbl(struct ipa3_rt_tbl *entry)
 {
 	enum ipa_ip_type ip = IPA_IP_MAX;
 	u32 id;
 	struct ipa3_rt_tbl_set *rset;
-	struct idr *idr;
+
 	if (entry == NULL || (entry->cookie != IPA_RT_TBL_COOKIE)) {
 		IPAERR_RL("bad params\n");
 		return -EINVAL;
@@ -1064,12 +948,7 @@ int __ipa_del_rt_tbl(struct ipa3_rt_tbl *entry)
 	}
 
 	rset = &ipa3_ctx->reap_rt_tbl_set[ip];
-	idr = entry->rule_ids;
-	if(idr)
-	{
-		idr_destroy(entry->rule_ids);
-		kfree(idr);
-	}
+
 	entry->rule_ids = NULL;
 	if (entry->in_sys[IPA_RULE_HASHABLE] ||
 		entry->in_sys[IPA_RULE_NON_HASHABLE]) {
@@ -1087,24 +966,18 @@ int __ipa_del_rt_tbl(struct ipa3_rt_tbl *entry)
 		kmem_cache_free(ipa3_ctx->rt_tbl_cache, entry);
 	}
 
-#ifdef CONFIG_IPA_IPSEC
-		if (ipa_ipsec_enabled())
-			if (!!ipa_ipsec_handle_lan_up_down(ip, entry, false))
-				IPAERR("failed to redirect IPsec policy rules to default\n");
-#endif
-
 	/* remove the handle from the database */
 	ipa3_id_remove(id);
 	return 0;
 }
-EXPORT_SYMBOL(__ipa_del_rt_tbl);
 
 static int __ipa_rt_validate_rule_id(u16 rule_id)
 {
 	if (!rule_id)
 		return 0;
 
-	if ((rule_id < IPA_Q6_RT_START_ID) || (rule_id > IPA_MAX_RT_RULE_ID)) {
+	if ((rule_id < ipahal_get_rule_id_hi_bit()) ||
+		(rule_id >= ((ipahal_get_rule_id_hi_bit()<<1)-1))) {
 		IPAERR_RL("Invalid rule_id provided 0x%x\n",
 			rule_id);
 		return -EPERM;
@@ -1112,18 +985,6 @@ static int __ipa_rt_validate_rule_id(u16 rule_id)
 
 	return 0;
 }
-
-/*
- * On IPAv7.0+, routing extends cnt_idx with cnt_idx2 as its high byte;
- * filtering instead uses cnt_idx_v2 as a full replacement.
- */
-static u16 rt_eff_cnt_idx(const struct ipa_rt_rule_i *rule)
-{
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-		return ((u16)rule->cnt_idx2 << 8) | rule->cnt_idx;
-	return rule->cnt_idx;
-}
-
 static int __ipa_rt_validate_hndls(const struct ipa_rt_rule_i *rule,
 				struct ipa3_hdr_entry **hdr,
 				struct ipa3_hdr_proc_ctx_entry **proc_ctx)
@@ -1136,7 +997,6 @@ static int __ipa_rt_validate_hndls(const struct ipa_rt_rule_i *rule,
 	}
 
 	if (rule->hdr_hdl) {
-		IPADBG("find the header handle\n");
 		*hdr = ipa3_id_find(rule->hdr_hdl);
 		if ((*hdr == NULL) || ((*hdr)->cookie != IPA_HDR_COOKIE)) {
 			IPAERR_RL("rt rule does not point to valid hdr\n");
@@ -1158,30 +1018,19 @@ static int __ipa_rt_validate_hndls(const struct ipa_rt_rule_i *rule,
 	}
 
 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5) {
-		u16 eff = rt_eff_cnt_idx(rule);
-		u16 max_cnt = ipa3_get_max_flt_rt_rule_cnt_index();
-
-		if (rule->enable_stats && eff) {
-			if (!ipahal_is_rule_cnt_id_valid(eff, max_cnt)) {
+		if (rule->enable_stats && rule->cnt_idx) {
+			if (!ipahal_is_rule_cnt_id_valid(rule->cnt_idx)) {
 				IPAERR_RL(
-					"invalid cnt_idx %u out of range\n",
-					eff);
+					"invalid cnt_idx %hhu out of range\n",
+					rule->cnt_idx);
 				return -EPERM;
 			}
-			/*
-			 * used_hw[] only tracks the auto-alloc pool
-			 * (<= IPA_FLT_RT_HW_COUNTER); explicit v7 indices
-			 * above it are caller-managed, so skip the pool
-			 * check to avoid an OOB access.
-			 */
-			if (eff <= IPA_FLT_RT_HW_COUNTER) {
-				index = eff - 1;
-				if (!ipa3_ctx->flt_rt_counters.used_hw[index]) {
-					IPAERR_RL(
-						"invalid cnt_idx %u not alloc by driver\n",
-						eff);
-					return -EPERM;
-				}
+			index = rule->cnt_idx - 1;
+			if (!ipa3_ctx->flt_rt_counters.used_hw[index]) {
+				IPAERR_RL(
+					"invalid cnt_idx %hhu not alloc by driver\n",
+					rule->cnt_idx);
+				return -EPERM;
 			}
 		}
 	} else {
@@ -1199,8 +1048,7 @@ static int __ipa_create_rt_entry(struct ipa3_rt_entry **entry,
 		const struct ipa_rt_rule_i *rule,
 		struct ipa3_rt_tbl *tbl, struct ipa3_hdr_entry *hdr,
 		struct ipa3_hdr_proc_ctx_entry *proc_ctx,
-		u16 rule_id, bool user, enum rt_rule_category cat,
-		enum rule_sub_category sub_cat)
+		u16 rule_id, bool user)
 {
 	int id;
 
@@ -1214,13 +1062,11 @@ static int __ipa_create_rt_entry(struct ipa3_rt_entry **entry,
 	(*(entry))->tbl = tbl;
 	(*(entry))->hdr = hdr;
 	(*(entry))->proc_ctx = proc_ctx;
-	(*(entry))->cat = cat;
-	(*(entry))->sub_cat = sub_cat;
 	if (rule_id) {
 		id = rule_id;
 		(*(entry))->rule_id_valid = 1;
 	} else {
-		id = ipa3_alloc_rt_rule_id(tbl->rule_ids);
+		id = ipa3_alloc_rule_id(tbl->rule_ids);
 		if (id < 0) {
 			IPAERR_RL("failed to allocate rule id\n");
 			WARN_ON_RATELIMIT_IPA(1);
@@ -1245,7 +1091,7 @@ static int __ipa_create_rt_entry(struct ipa3_rt_entry **entry,
 	}
 
 	if (rule->enable_stats)
-		(*entry)->cnt_idx = rt_eff_cnt_idx(rule);
+		(*entry)->cnt_idx = rule->cnt_idx;
 	else
 		(*entry)->cnt_idx = 0;
 	return 0;
@@ -1261,9 +1107,9 @@ static int __ipa_finish_rt_rule_add(struct ipa3_rt_entry *entry, u32 *rule_hdl,
 {
 	int id, res = 0;
 
-	if (tbl->rule_cnt < ipa3_ctx->filter_start_id)
+	if (tbl->rule_cnt < IPA_RULE_CNT_MAX)
 		tbl->rule_cnt++;
-	else{
+	else {
 		res = -EINVAL;
 		goto failed;
 	}
@@ -1299,15 +1145,12 @@ failed:
 
 static int __ipa_add_rt_rule(enum ipa_ip_type ip, const char *name,
 		const struct ipa_rt_rule_i *rule, u8 at_rear, u32 *rule_hdl,
-		u16 rule_id, bool user, enum rt_rule_category cat,
-		enum rule_sub_category sub_cat)
+		u16 rule_id, bool user)
 {
 	struct ipa3_rt_tbl *tbl;
 	struct ipa3_rt_entry *entry;
 	struct ipa3_hdr_entry *hdr = NULL;
 	struct ipa3_hdr_proc_ctx_entry *proc_ctx = NULL;
-	struct ipa3_rt_entry *curr = NULL;
-	bool added = false;
 
 	if (__ipa_rt_validate_hndls(rule, &hdr, &proc_ctx))
 		goto error;
@@ -1326,60 +1169,19 @@ static int __ipa_add_rt_rule(enum ipa_ip_type ip, const char *name,
 	 * table
 	 */
 	if (!strcmp(tbl->name, IPA_DFLT_RT_TBL_NAME) &&
-	    ((ipa3_ctx->lan_coal_enable) ? (tbl->rule_cnt > 2) : (tbl->rule_cnt > 0))) {
+	    (tbl->rule_cnt > 0)) {
 		IPAERR_RL("cannot add rules to default rt table\n");
 		goto error;
 	}
 
 	if (__ipa_create_rt_entry(&entry, rule, tbl, hdr, proc_ctx,
-		rule_id, user, cat, sub_cat))
+		rule_id, user))
 		goto error;
 
-	/*
-	 * Add the rules in the order of rule_category.
-	 * The lowest priority rules go at the rear.
-	 * This logic is adapted from __ipa_add_flt_rule for proper prioritization.
-	 */
-	if (entry->cat) {
-		IPADBG("add rt rule rule category =%d\n", entry->cat);
-
-		list_for_each_entry(curr, &tbl->head_rt_rule_list, link) {
-			if (curr->cat == 0) {
-				list_add(&entry->link, curr->link.prev);
-				added = true;
-				break;
-			}
-
-			if (entry->cat < curr->cat) {
-				/* Add entry before the current one */
-				list_add(&entry->link, curr->link.prev);
-				added = true;
-				break;
-			}
-			if (entry->cat == curr->cat) {
-				if (at_rear)
-					continue;
-
-				if (curr->sub_cat == IPA_RULE_SUB_CAT_NONE ||
-				    entry->sub_cat < curr->sub_cat) {
-					/* Add entry before the current one */
-					list_add(&entry->link, curr->link.prev);
-					added = true;
-					break;
-				}
-			}
-		}
-
-		if (!added) {
-			list_add_tail(&entry->link, &tbl->head_rt_rule_list);
-		}
-	} else {
-		if (at_rear) {
-			list_add_tail(&entry->link, &tbl->head_rt_rule_list);
-		} else {
-			list_add(&entry->link, &tbl->head_rt_rule_list);
-		}
-	}
+	if (at_rear)
+		list_add_tail(&entry->link, &tbl->head_rt_rule_list);
+	else
+		list_add(&entry->link, &tbl->head_rt_rule_list);
 
 	if (__ipa_finish_rt_rule_add(entry, rule_hdl, tbl))
 		goto error;
@@ -1404,7 +1206,7 @@ static int __ipa_add_rt_rule_after(struct ipa3_rt_tbl *tbl,
 	if (__ipa_rt_validate_hndls(rule, &hdr, &proc_ctx))
 		goto error;
 
-	if (__ipa_create_rt_entry(&entry, rule, tbl, hdr, proc_ctx, 0, true, 0, 0))
+	if (__ipa_create_rt_entry(&entry, rule, tbl, hdr, proc_ctx, 0, true))
 		goto error;
 
 	list_add(&entry->link, &((*add_after_entry)->link));
@@ -1552,9 +1354,7 @@ int ipa3_add_rt_rule_usr(struct ipa_ioc_add_rt_rule *rules, bool user_only)
 					rules->rules[i].at_rear,
 					&rules->rules[i].rt_rule_hdl,
 					0,
-					user_only,
-					rules->rules[i].rt_rule_category,
-					rules->rules[i].rule_sub_category)) {
+					user_only)) {
 			IPAERR_RL("failed to add rt rule %d\n", i);
 			rules->rules[i].status = IPA_RT_STATUS_OF_ADD_FAILED;
 		} else {
@@ -1577,69 +1377,6 @@ bail:
 EXPORT_SYMBOL(ipa3_add_rt_rule_usr);
 
 /**
- * ipa3_add_rt_rule_with_id() - Add a single routing rule with a
- * caller-supplied rule_id.
- *
- * Identical to ipa3_add_rt_rule_usr() but passes @rule_id to the
- * internal __ipa_add_rt_rule() instead of auto-allocating one.
- * Used by the QoS backend to share one rule_id across all HW rules
- * belonging to the same client, conserving the 768-1023 pool.
- *
- * When rule_id != 0, rule_id_valid is set on the entry so the pool
- * slot is NOT freed when the rule is deleted — the caller is
- * responsible for releasing the id when the client goes away.
- *
- * @rules:     [inout] single-rule ipa_ioc_add_rt_rule; rules[0] is used.
- * @user_only: [in]   mark as installed by userspace module.
- * @rule_id:   [in]   caller-supplied HW rule_id (0 = auto-allocate).
- *
- * Returns: 0 on success, negative on failure.
- *
- * Note: Should not be called from atomic context.
- */
-int ipa3_add_rt_rule_with_id(struct ipa_ioc_add_rt_rule *rules,
-			     bool user_only, u16 rule_id)
-{
-	int ret;
-	struct ipa_rt_rule_i rule;
-
-	if (rules == NULL || rules->num_rules == 0 || rules->ip >= IPA_IP_MAX) {
-		IPAERR_RL("bad param\n");
-		return -EINVAL;
-	}
-
-	mutex_lock(&ipa3_ctx->lock);
-	rules->rt_tbl_name[IPA_RESOURCE_NAME_MAX - 1] = '\0';
-	if (ipa3_ctx->ipa_fltrt_not_hashable)
-		rules->rules[0].rule.hashable = false;
-	__ipa_convert_rt_rule_in(rules->rules[0].rule, &rule);
-	if (__ipa_add_rt_rule(rules->ip, rules->rt_tbl_name,
-			      &rule,
-			      rules->rules[0].at_rear,
-			      &rules->rules[0].rt_rule_hdl,
-			      rule_id,
-			      user_only,
-			      rules->rules[0].rt_rule_category,
-			      rules->rules[0].rule_sub_category)) {
-		IPAERR_RL("failed to add rt rule with id %u\n", rule_id);
-		rules->rules[0].status = IPA_RT_STATUS_OF_ADD_FAILED;
-		ret = -EFAULT;
-	} else {
-		__ipa_convert_rt_rule_out(rule, &rules->rules[0].rule);
-		rules->rules[0].status = 0;
-		ret = 0;
-	}
-
-	if (ret == 0 && rules->commit)
-		if (ipa3_ctx->ctrl->ipa3_commit_rt(rules->ip))
-			ret = -EPERM;
-
-	mutex_unlock(&ipa3_ctx->lock);
-	return ret;
-}
-EXPORT_SYMBOL(ipa3_add_rt_rule_with_id);
-
-/**
  * ipa3_add_rt_rule_usr_v2() - Add the specified routing rules
  * to SW and optionally commit to IPA HW
  * @rules:		[inout] set of routing rules to add
@@ -1655,40 +1392,34 @@ int ipa3_add_rt_rule_usr_v2(struct ipa_ioc_add_rt_rule_v2 *rules,
 {
 	int i;
 	int ret;
-	struct ipa_rt_rule_add_v2 *rule_entry;
 
 	if (rules == NULL || rules->num_rules == 0 || rules->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad param\n");
 		return -EINVAL;
 	}
 
-	if (rules->rule_add_size == 0) {
-		IPAERR_RL("Invalid rule_add_size\n");
-		return -EINVAL;
-	}
-
 	mutex_lock(&ipa3_ctx->lock);
 	for (i = 0; i < rules->num_rules; i++) {
-		rule_entry = (struct ipa_rt_rule_add_v2 *)
-			((uint8_t *)(uintptr_t)rules->rules +
-			 i * rules->rule_add_size);
-
 		rules->rt_tbl_name[IPA_RESOURCE_NAME_MAX-1] = '\0';
 		/* if hashing not supported, all tables are non-hash tables*/
 		if (ipa3_ctx->ipa_fltrt_not_hashable)
-			rule_entry->rule.hashable = false;
+			((struct ipa_rt_rule_add_i *)
+			rules->rules)[i].rule.hashable = false;
 		if (__ipa_add_rt_rule(rules->ip, rules->rt_tbl_name,
-					(struct ipa_rt_rule_i *)&rule_entry->rule,
-					rule_entry->at_rear,
-					&rule_entry->rt_rule_hdl,
+					&(((struct ipa_rt_rule_add_i *)
+					rules->rules)[i].rule),
+					((struct ipa_rt_rule_add_i *)
+					rules->rules)[i].at_rear,
+					&(((struct ipa_rt_rule_add_i *)
+					rules->rules)[i].rt_rule_hdl),
 					0,
-					user_only,
-					rule_entry->rt_rule_category,
-					rule_entry->rule_sub_category)) {
+					user_only)) {
 			IPAERR_RL("failed to add rt rule %d\n", i);
-			rule_entry->status = IPA_RT_STATUS_OF_ADD_FAILED;
+			((struct ipa_rt_rule_add_i *)rules->rules)[i].status
+				= IPA_RT_STATUS_OF_ADD_FAILED;
 		} else {
-			rule_entry->status = 0;
+			((struct ipa_rt_rule_add_i *)
+			rules->rules)[i].status = 0;
 		}
 	}
 
@@ -1704,76 +1435,6 @@ bail:
 	return ret;
 }
 EXPORT_SYMBOL(ipa3_add_rt_rule_usr_v2);
-
-/**
- * ipa3_add_rt_rule_v2_with_id() - Add a single v2 routing rule with a
- * caller-supplied rule_id.
- *
- * Identical to ipa3_add_rt_rule_usr_v2() but passes @rule_id to the
- * internal __ipa_add_rt_rule() for rules[0] instead of auto-allocating
- * one. struct ipa_rt_rule_add_v2 carries no rule_id field of its own,
- * so this is a separate entry point rather than a parameter addition.
- * Used by LAN/LAN2LAN client route installs to share one rule_id across
- * all client routing rules, conserving the 768-1023 pool.
- *
- * When rule_id != 0, rule_id_valid is set on the entry so the pool slot
- * is NOT freed when the rule is deleted.
- *
- * @rules:     [inout] single-rule ipa_ioc_add_rt_rule_v2; rules[0] is used.
- * @user_only: [in]   mark as installed by userspace module.
- * @rule_id:   [in]   caller-supplied HW rule_id (0 = auto-allocate).
- *
- * Returns: 0 on success, negative on failure.
- *
- * Note: Should not be called from atomic context.
- */
-int ipa3_add_rt_rule_v2_with_id(struct ipa_ioc_add_rt_rule_v2 *rules,
-				 bool user_only, u16 rule_id)
-{
-	int ret;
-	struct ipa_rt_rule_add_v2 *rule_entry;
-
-	if (rules == NULL || rules->num_rules == 0 || rules->ip >= IPA_IP_MAX) {
-		IPAERR_RL("bad param\n");
-		return -EINVAL;
-	}
-
-	if (rules->rule_add_size == 0) {
-		IPAERR_RL("Invalid rule_add_size\n");
-		return -EINVAL;
-	}
-
-	mutex_lock(&ipa3_ctx->lock);
-	rule_entry = (struct ipa_rt_rule_add_v2 *)
-		((uint8_t *)(uintptr_t)rules->rules);
-
-	rules->rt_tbl_name[IPA_RESOURCE_NAME_MAX - 1] = '\0';
-	if (ipa3_ctx->ipa_fltrt_not_hashable)
-		rule_entry->rule.hashable = false;
-	if (__ipa_add_rt_rule(rules->ip, rules->rt_tbl_name,
-			      (struct ipa_rt_rule_i *)&rule_entry->rule,
-			      rule_entry->at_rear,
-			      &rule_entry->rt_rule_hdl,
-			      rule_id,
-			      user_only,
-			      rule_entry->rt_rule_category,
-			      rule_entry->rule_sub_category)) {
-		IPAERR_RL("failed to add rt rule with id %u\n", rule_id);
-		rule_entry->status = IPA_RT_STATUS_OF_ADD_FAILED;
-		ret = -EFAULT;
-	} else {
-		rule_entry->status = 0;
-		ret = 0;
-	}
-
-	if (ret == 0 && rules->commit)
-		if (ipa3_ctx->ctrl->ipa3_commit_rt(rules->ip))
-			ret = -EPERM;
-
-	mutex_unlock(&ipa3_ctx->lock);
-	return ret;
-}
-EXPORT_SYMBOL(ipa3_add_rt_rule_v2_with_id);
 
 
 /**
@@ -1807,9 +1468,7 @@ int ipa3_add_rt_rule_ext(struct ipa_ioc_add_rt_rule_ext *rules)
 					&rule,
 					rules->rules[i].at_rear,
 					&rules->rules[i].rt_rule_hdl,
-					rules->rules[i].rule_id, true,
-					0,
-					0)) {
+					rules->rules[i].rule_id, true)) {
 			IPAERR_RL("failed to add rt rule %d\n", i);
 			rules->rules[i].status = IPA_RT_STATUS_OF_ADD_FAILED;
 		} else {
@@ -1866,10 +1525,7 @@ int ipa3_add_rt_rule_ext_v2(struct ipa_ioc_add_rt_rule_ext_v2 *rules,
 					&(((struct ipa_rt_rule_add_ext_i *)
 					rules->rules)[i].rt_rule_hdl),
 					((struct ipa_rt_rule_add_ext_i *)
-					rules->rules)[i].rule_id, user,
-					((struct ipa_rt_rule_add_ext_i *)
-					rules->rules)[i].rule.rt_rule_category,
-					0)) {
+					rules->rules)[i].rule_id, user)) {
 			IPAERR_RL("failed to add rt rule %d\n", i);
 			((struct ipa_rt_rule_add_ext_i *)
 			rules->rules)[i].status = IPA_RT_STATUS_OF_ADD_FAILED;
@@ -2019,15 +1675,9 @@ int ipa3_add_rt_rule_after_v2(struct ipa_ioc_add_rt_rule_after_v2
 	int ret = 0;
 	struct ipa3_rt_tbl *tbl = NULL;
 	struct ipa3_rt_entry *entry = NULL;
-	struct ipa_rt_rule_add_v2 *rule_entry;
 
 	if (rules == NULL || rules->num_rules == 0 || rules->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad param\n");
-		return -EINVAL;
-	}
-
-	if (rules->rule_add_size == 0) {
-		IPAERR_RL("Invalid rule_add_size\n");
 		return -EINVAL;
 	}
 
@@ -2086,21 +1736,22 @@ int ipa3_add_rt_rule_after_v2(struct ipa_ioc_add_rt_rule_after_v2
 	 */
 
 	for (i = 0; i < rules->num_rules; i++) {
-		rule_entry = (struct ipa_rt_rule_add_v2 *)
-			((uint8_t *)(uintptr_t)rules->rules +
-			 i * rules->rule_add_size);
-
 		/* if hashing not supported, all tables are non-hash tables*/
 		if (ipa3_ctx->ipa_fltrt_not_hashable)
-			rule_entry->rule.hashable = false;
+			((struct ipa_rt_rule_add_i *)
+			rules->rules)[i].rule.hashable = false;
 		if (__ipa_add_rt_rule_after(tbl,
-					(struct ipa_rt_rule_i *)&rule_entry->rule,
-					&rule_entry->rt_rule_hdl,
+					&(((struct ipa_rt_rule_add_i *)
+					rules->rules)[i].rule),
+					&(((struct ipa_rt_rule_add_i *)
+					rules->rules)[i].rt_rule_hdl),
 					&entry)) {
 			IPAERR_RL("failed to add rt rule %d\n", i);
-			rule_entry->status = IPA_RT_STATUS_OF_ADD_FAILED;
+			((struct ipa_rt_rule_add_i *)
+			rules->rules)[i].status = IPA_RT_STATUS_OF_ADD_FAILED;
 		} else {
-			rule_entry->status = 0;
+			((struct ipa_rt_rule_add_i *)
+			rules->rules)[i].status = 0;
 		}
 	}
 
@@ -2235,104 +1886,6 @@ int ipa3_del_rt_rule(struct ipa_ioc_del_rt_rule *hdls)
 bail:
 	mutex_unlock(&ipa3_ctx->lock);
 	return ret;
-}
-
-/**
- * ipa3_save_rt_snapshot() - saves a snapshot of the current routing rules.
- * @ip: IP address family type (IPv4 or IPv6).
- *
- * This function is used for debugging purposes. It iterates through all
- * routing tables for a given IP type and saves the current state of
- * routing rules into a snapshot buffer.
- */
-static void ipa3_save_rt_snapshot(enum ipa_ip_type ip)
-{
-	struct ipa_debug_ctx *dbg ;
-	struct ipa_rt_snapshot *snap;
-	struct ipa3_rt_tbl *tbl;
-	struct ipa3_rt_entry *entry;
-	struct ipa3_rt_tbl_set *set;
-	struct ipa_tbl_rt_data *data;
-	struct ipa_tbl_rt_data *new_rt_tbl_data;
-	u32 t_idx;
-	u32 rt_idx;
-	u32 num_tbls;
-	u32 num_rules;
-	u32 old_tbl_count;
-	u32 j;
-
-
-	dbg = ipa3_ctx->debug_log;
-	if (!dbg)
-		return;
-
-	if(ip == IPA_IP_v4)
-		rt_idx = dbg->curr_v4_rt_idx;
-	else
-		rt_idx = dbg->curr_v6_rt_idx;
-
-	set = &ipa3_ctx->rt_tbl_set[ip];
-	snap = &dbg->rt_snaps[rt_idx];
-
-	num_tbls = set->tbl_cnt;
-
-	new_rt_tbl_data = kvzalloc(num_tbls * sizeof(struct ipa_tbl_rt_data), GFP_KERNEL);
-	if (!new_rt_tbl_data) {
-		IPAERR("Failed to allocate memory for routing table snapshot\n");
-		return;  // Keep old data intact
-	}
-
-	// Only free old data after successful allocation
-	if (snap->tbl_rt_data[ip]) {
-		old_tbl_count = (ip == IPA_IP_v4) ? snap->v4_count : snap->v6_count;
-		for (j = 0; j < old_tbl_count; j++)
-			kvfree(snap->tbl_rt_data[ip][j].rules);
-		kvfree(snap->tbl_rt_data[ip]);
-	}
-	snap->tbl_rt_data[ip] = new_rt_tbl_data;
-
-	t_idx = 0;
-	snap->timestamp[ip] = sched_clock();
-
-	list_for_each_entry(tbl, &set->head_rt_tbl_list, link) {
-		if (t_idx >= num_tbls) break;
-
-		data = &snap->tbl_rt_data[ip][t_idx];
-		num_rules = tbl->rule_cnt;
-		if (!num_rules)
-			continue;
-
-		data->rules = kvzalloc(num_rules * sizeof(struct ipa3_rt_entry), GFP_KERNEL);
-		if (!data->rules)
-			continue;
-		data->count = 0;
-
-		strscpy(data->name, tbl->name, sizeof(data->name));
-
-		list_for_each_entry(entry, &tbl->head_rt_rule_list, link) {
-			if (data->count >= num_rules) break;
-
-			data->rules[data->count] = *entry;
-
-			data->count++;
-		}
-		t_idx++;
-	}
-
-	if(ip == IPA_IP_v4)
-		snap->v4_count = t_idx;
-	else
-		snap->v6_count = t_idx;
-
-	IPADBG_LOW("ipa3_save_rt_snapshot: %d tables for ip type %d\n", t_idx, ip);
-
-	rt_idx = (rt_idx + 1) % IPA_LOG_MAX_SNAPSHOTS;
-	if(ip == IPA_IP_v4)
-		dbg->curr_v4_rt_idx = rt_idx;
-	else
-		dbg->curr_v6_rt_idx = rt_idx;
-
-	return;
 }
 
 /**
@@ -2527,7 +2080,7 @@ int ipa3_reset_rt(enum ipa_ip_type ip, bool user_only)
 	/* commit the change to IPA-HW */
 	if (ipa3_ctx->ctrl->ipa3_commit_rt(IPA_IP_v4) ||
 		ipa3_ctx->ctrl->ipa3_commit_rt(IPA_IP_v6)) {
-		IPAERR("fail to commit rt-rule\n");
+		IPAERR_RL("fail to commit rt-rule\n");
 		WARN_ON_RATELIMIT_IPA(1);
 		mutex_unlock(&ipa3_ctx->lock);
 		return -EPERM;
@@ -2688,9 +2241,9 @@ static int __ipa_mdfy_rt_rule(struct ipa_rt_rule_mdfy_i *rtrule)
 	}
 
 	if (entry->hdr)
-		__ipa3_release_hdr(entry->hdr->id);
+		entry->hdr->ref_cnt--;
 	else if (entry->proc_ctx)
-		__ipa3_release_hdr_proc_ctx(entry->proc_ctx->id);
+		entry->proc_ctx->ref_cnt--;
 
 	entry->rule = rtrule->rule;
 	entry->hdr = hdr;
@@ -2704,7 +2257,7 @@ static int __ipa_mdfy_rt_rule(struct ipa_rt_rule_mdfy_i *rtrule)
 	entry->hw_len = 0;
 	entry->prio = 0;
 	if (rtrule->rule.enable_stats)
-		entry->cnt_idx = rt_eff_cnt_idx(&rtrule->rule);
+		entry->cnt_idx = rtrule->rule.cnt_idx;
 	else
 		entry->cnt_idx = 0;
 	return 0;
@@ -2955,8 +2508,8 @@ int ipa3_rt_read_tbl_from_hw(u32 tbl_idx, enum ipa_ip_type ip_type,
 	IPADBG_LOW("rt tbl %d: tbl_addr=0x%llx is_sys=%d\n",
 		tbl_idx, tbl_addr, is_sys);
 	if (!tbl_addr) {
-		/* The Routing table index not initialized */
-		*num_entry = 0;
+		IPAERR("invalid rt tbl addr\n");
+		res = -EFAULT;
 		goto bail;
 	}
 

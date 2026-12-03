@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
+ * Copyright (c) 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_i.h"
@@ -84,6 +84,17 @@ int ipa3_wigig_init_i(void)
 	IPADBG("\n");
 
 	ipa3_uc_register_ready_cb(&uc_loaded_notifier);
+
+	IPADBG("exit\n");
+
+	return 0;
+}
+
+int ipa3_wigig_deinit_i(void)
+{
+	IPADBG("\n");
+
+	ipa3_uc_unregister_ready_cb(&uc_loaded_notifier);
 
 	IPADBG("exit\n");
 
@@ -676,9 +687,9 @@ static int ipa3_wigig_config_gsi(bool Rx,
 	memset(&gsi_scratch, 0, sizeof(gsi_scratch));
 
 	if (Rx)
-		channel_props.dir = GSI_CHAN_DIR_TO_GSI;
+		channel_props.dir = CHAN_DIR_TO_GSI;
 	else
-		channel_props.dir = GSI_CHAN_DIR_FROM_GSI;
+		channel_props.dir = CHAN_DIR_FROM_GSI;
 
 	channel_props.re_size = GSI_CHAN_RE_SIZE_16B;
 	channel_props.prot = GSI_CHAN_PROT_11AD;
@@ -1957,97 +1968,7 @@ int ipa_wigig_send_msg(int msg_type,
 EXPORT_SYMBOL(ipa_wigig_send_msg);
 
 #ifndef CONFIG_DEBUG_FS
-static ssize_t modc_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtos8(ubuf, 0, &int_modc);
-	if(!ret)
-		return count;
-	return ret;
-}
-
-static ssize_t modc_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint8_t),"%d", int_modc);
-	return sizeof(uint8_t);
-}
-
-static ssize_t modt_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtos16(ubuf, 0, &int_modt);
-	if(!ret)
-		return count;
-	return ret;
-}
-
-static ssize_t modt_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint16_t),"%d", int_modt);
-	return sizeof(uint16_t);
-}
-
-static ssize_t rx_mod_th_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtos8(ubuf, 0, &rx_hwtail_mod_threshold);
-	if(!ret)
-		return count;
-	return ret;
-}
-
-static ssize_t rx_mod_th_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint8_t),"%d", rx_hwtail_mod_threshold);
-	return sizeof(uint8_t);
-}
-
-static ssize_t tx_mod_th_store(struct device *dev, struct device_attribute *attr, const char *ubuf, size_t count)
-{
-	int ret;
-	ret = kstrtou8(ubuf, 0, &tx_hwtail_mod_threshold);
-	if(!ret)
-		return count;
-	return ret;
-}
-
-static ssize_t tx_mod_th_show(struct device *dev, struct device_attribute *attr, char *ubuf)
-{
-	scnprintf(ubuf, sizeof(uint8_t),"%d", tx_hwtail_mod_threshold);
-	return sizeof(uint8_t);
-}
-
-static DEVICE_ATTR_RW(modc);
-static DEVICE_ATTR_RW(modt);
-static DEVICE_ATTR_RW(rx_mod_th);
-static DEVICE_ATTR_RW(tx_mod_th);
-
-static struct attribute *ipa_wigig_attrs[] = {
-	&dev_attr_modc.attr,
-	&dev_attr_modt.attr,
-	&dev_attr_rx_mod_th.attr,
-	&dev_attr_tx_mod_th.attr,
-	NULL
-};
-
-const struct attribute_group ipa_wigig_attr_group = {
-	.name		= "ipa_wigig",
-	.attrs		= ipa_wigig_attrs,
-};
-int ipa3_wigig_init_sysfs_i(void)
-{
-	int ret = -1;
-
-	ret = sysfs_create_group(kernel_kobj, &ipa_wigig_attr_group);
-	if (ret != 0) {
-		pr_err("Fail to create IPA syfs attribute\n");
-	}
-	return ret;
-}
-void ipa3_wigig_fini_sysfs_i(void)
-{
-	sysfs_remove_group(kernel_kobj, &ipa_wigig_attr_group);
-}
+int ipa3_wigig_init_debugfs_i(struct dentry *parent) { return 0; }
 #else
 int ipa3_wigig_init_debugfs_i(struct dentry *parent)
 {

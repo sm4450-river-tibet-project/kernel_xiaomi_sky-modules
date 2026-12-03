@@ -1,7 +1,7 @@
 ﻿// SPDX-License-Identifier: GPL-2.0-only
 /*
 * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
-* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+* Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
 */
 
 #include <linux/types.h>	/* u32 */
@@ -42,7 +42,6 @@
 //#define IPA_SUMMING_THRESHOLD 0x10
 #define IPA_EVENT_THRESHOLD 0x10
 #define IPA_NUM_PIPES 0x24
-#define VLAN_HLEN 4
 
 #define TEST_SIGNATURE 0xfacecafe
 #define DFAB_ARB1_HCLK_CTL		(MSM_CLK_CTL_BASE + 0x2564)
@@ -1087,7 +1086,7 @@ int connect_ipa_to_apps(struct test_endpoint_sys *rx_ep,
 	memset(&rx_ep->gsi_channel_props, 0,
 		sizeof(rx_ep->gsi_channel_props));
 	rx_ep->gsi_channel_props.prot = GSI_CHAN_PROT_GPI;
-	rx_ep->gsi_channel_props.dir = GSI_CHAN_DIR_FROM_GSI;
+	rx_ep->gsi_channel_props.dir = CHAN_DIR_FROM_GSI;
 	gsi_ep_config = ipa_get_gsi_ep_info(client);
 	if (!gsi_ep_config) {
 		IPATEST_ERR("invalid gsi_ep_config\n");
@@ -1192,7 +1191,7 @@ int connect_apps_to_ipa(struct test_endpoint_sys *tx_ep,
 
 	memset(&tx_ep->gsi_channel_props, 0, sizeof(tx_ep->gsi_channel_props));
 	tx_ep->gsi_channel_props.prot = GSI_CHAN_PROT_GPI;
-	tx_ep->gsi_channel_props.dir = GSI_CHAN_DIR_TO_GSI;
+	tx_ep->gsi_channel_props.dir = CHAN_DIR_TO_GSI;
 	gsi_ep_config = ipa_get_gsi_ep_info(client);
 	if (!gsi_ep_config) {
 		IPATEST_ERR("invalid gsi_ep_config\n");
@@ -2389,8 +2388,8 @@ void suspend_handler(enum ipa_irq_type interrupt,
 	gsi_chan_hdl =
 		((struct ipa_tx_suspend_private_data *)private_data)->gsi_chan_hdl;
 
-	IPATEST_DBG("in suspend handler: interrupt=%d, private_data=%d, interrupt_data=",
-			 interrupt, clnt_hdl);
+	IPATEST_DBG("in suspend handler: interrupt=%d, clnt_hdl=%d, private_data=%d, interrupt_data=%d",
+			 interrupt, clnt_hdl, suspend_data[0], suspend_data[1]);
 	for (i = 0; i < IPA_EP_ARR_SIZE; i++)
 		IPATEST_DBG("%d", suspend_data[i]);
 
@@ -2558,13 +2557,14 @@ ssize_t exception_kfifo_read(struct file *filp, char __user *buf,
 			(p_exception_hdl_data->
 					notify_cb_data.exception_kfifo)
 			, buf, data_len, &copied);
-#if (EXCEPTION_KFIFO_DEBUG_VERBOSE) && !(defined CONFIG_IPA_EMULATION)
+#if (EXCEPTION_KFIFO_DEBUG_VERBOSE)
 	{
 		int i = 0;
 
-		IPATEST_DBG("Exception packet's copied=%zu, Packet's content:\n", copied);
-		if (!ret && copied > 3) {
-			for (i = 0; i < copied-4; i += 4) {
+		IPATEST_DBG("Exception packet's length=%zu, Packet's content:\n"
+					, data_len);
+		if (data_len - 3 > 0) {
+			for (i = 0; i < data_len-4; i += 4) {
 				IPATEST_DUMP("%02x %02x %02x %02x\n",
 						(buf)[i], (buf)[i+1],
 						(buf)[i+2], (buf)[i+3]);
@@ -2625,13 +2625,8 @@ void notify_upon_exception(void *priv,
 		return;
 	}
 
-#if (SAVE_HEADER)
-	data_len = p_sk_buff->len + 8; /* store len */
-	p_data = (p_sk_buff->data) - 8; /* store pointer to the data */
-#else
 	data_len = p_sk_buff->len; /* store len */
 	p_data = p_sk_buff->data; /* store pointer to the data */
-#endif
 
 #if (EXCEPTION_KFIFO_DEBUG_VERBOSE)
 		IPATEST_DBG("Exception packet length = %zu,Packet content:\n",
@@ -2925,7 +2920,7 @@ int register_lan_interface(void)
 	tx_intf.num_props = 1;
 	tx_intf.prop = &tx_prop;
 
-	res = ipa_register_intf(name, &tx_intf, &rx_intf, 0);
+	res = ipa_register_intf(name, &tx_intf, &rx_intf);
 	if (res != 0)
 		goto fail;
 
@@ -3073,7 +3068,7 @@ int register_wlan_interface(void)
 	tx_intf.num_props = 4;
 	tx_intf.prop = tx_prop;
 
-	res = ipa_register_intf(name, &tx_intf, &rx_intf, 0);
+	res = ipa_register_intf(name, &tx_intf, &rx_intf);
 	if (res) {
 		IPATEST_ERR("Unable to register interface %s, %d\n",
 				name, res);
@@ -3110,7 +3105,7 @@ int register_wan_interface(void)
 	tx_intf.num_props = 1;
 	tx_intf.prop = &tx_prop;
 
-	res = ipa_register_intf(name, &tx_intf, &rx_intf, 0);
+	res = ipa_register_intf(name, &tx_intf, &rx_intf);
 	if (res != 0)
 		goto fail;
 
@@ -3284,173 +3279,6 @@ int configure_system_20(void)
 		&to_ipa_devs[2]->mem,
 		ipa_gsi_hdl);
 
-
-	if (res)
-		goto fail;
-
-fail:
-	/* cleanup and tear down goes here */
-	return res;
-}
-
-/*Configuration used for Header Insertion IPAv6.0 Tests*/
-int configure_system_21(void)
-{
-	int res = 0;
-	struct ipa_ep_cfg ipa_ep_cfg;
-
-	struct ipa_sys_connect_params sys_in;
-	unsigned long ipa_gsi_hdl;
-	u32 ipa_pipe_num;
-
-	memset(&ipa_ep_cfg, 0, sizeof(ipa_ep_cfg));
-
-	/* configure header Insertion on Tx */
-
-
-	/* Connect IPA -> first Rx GSI */
-	memset(&ipa_ep_cfg, 0, sizeof(ipa_ep_cfg));
-
-	/* ETH_HLEN(14) + VLAN_HLEN(4) = 18 */
-	ipa_ep_cfg.hdr.hdr_len =
-			ETH_HLEN + VLAN_HLEN;
-	/* Length of Header to add / to remove */
-	ipa_ep_cfg.hdr.hdr_additional_const_len
-		= IPA_TEST_HDI_802_ADD_CONST_LENGTH;
-	/* constant length that should be added
-	 * to the payload length
-	   or IPA to update correctly the
-	   length field within the header */
-	ipa_ep_cfg.hdr.hdr_ofst_pkt_size_valid
-		= IPA_TEST_HDI_802_LENGTH_FIELD_OFFSET_VALID;
-	/*0: Hdr_Ofst_Pkt_Size  value is invalid, i.e.,
-	 no length field within the inserted header
-	 1: Hdr_Ofst_Pkt_Size  value is valid, i.e.
-	  a packet length field resides within the header*/
-	ipa_ep_cfg.hdr.hdr_ofst_pkt_size
-		= IPA_TEST_HDI_802_LENGTH_FIELD_OFFSET;
-	/* Offset within header in which packet size reside.
-	   Upon Header Insertion, IPA will update this field
-	   within the header with the packet length.
-	   Assumption is that header length field size is constant
-	   and is 2Bytes */
-		/* Connect second Rx IPA --> APPS MEM */
-
-	/* Connect first Rx IPA --> APPS MEM */
-	memset(&sys_in, 0, sizeof(sys_in));
-	sys_in.client = IPA_CLIENT_TEST2_CONS;
-	sys_in.ipa_ep_cfg = ipa_ep_cfg;
-	if (ipa3_sys_setup(&sys_in, &ipa_gsi_hdl, &ipa_pipe_num,
-			&from_ipa_devs[0]->ipa_client_hdl, false))
-		goto fail;
-
-	res = connect_ipa_to_apps(&from_ipa_devs[0]->ep,
-				  IPA_CLIENT_TEST2_CONS,
-				  ipa_pipe_num,
-				  ipa_gsi_hdl);
-	if (res)
-		goto fail;
-
-	memset(&ipa_ep_cfg, 0, sizeof(ipa_ep_cfg));
-	/* ETH_HLEN(14) + VLAN_HLEN(4) = 18 */
-	ipa_ep_cfg.hdr.hdr_len = ETH_HLEN + VLAN_HLEN;
-	/*Length of Header to add / to remove*/
-	ipa_ep_cfg.hdr.hdr_additional_const_len
-		= IPA_TEST_HDI_802_ADD_CONST_LENGTH;
-	/* constant length that should be added
-	 * to the payload length
-	   or IPA to update correctly the
-	   length field within the header */
-	ipa_ep_cfg.hdr.hdr_ofst_pkt_size_valid
-		= IPA_TEST_HDI_802_LENGTH_FIELD_OFFSET_VALID;
-	/*0: Hdr_Ofst_Pkt_Size  value is invalid, i.e.,
-	 no length field within the inserted header
-	 1: Hdr_Ofst_Pkt_Size  value is valid, i.e.
-	  a packet length field resides within the header*/
-	ipa_ep_cfg.hdr.hdr_ofst_pkt_size
-		= IPA_TEST_HDI_802_LENGTH_FIELD_OFFSET;
-	/* Offset within header in which packet size reside.
-	   Upon Header Insertion, IPA will update this field
-	   within the header with the packet length.
-	   Assumption is that header length field size is constant
-	   and is 2Bytes */
-		/* Connect second Rx IPA --> APPS MEM */
-	memset(&sys_in, 0, sizeof(sys_in));
-	sys_in.client = IPA_CLIENT_TEST3_CONS;
-	sys_in.ipa_ep_cfg = ipa_ep_cfg;
-	if (ipa3_sys_setup(&sys_in, &ipa_gsi_hdl,
-				&ipa_pipe_num,
-				&from_ipa_devs[1]->ipa_client_hdl,
-				false))
-		goto fail;
-
-	res = connect_ipa_to_apps(&from_ipa_devs[1]->ep,
-				  IPA_CLIENT_TEST3_CONS,
-				  ipa_pipe_num,
-				  ipa_gsi_hdl);
-	if (res)
-		goto fail;
-
-	/* Connect IPA -> third (default) Rx GSI */
-	memset(&ipa_ep_cfg, 0, sizeof(ipa_ep_cfg));
-	/* ETH_HLEN(14) + VLAN_HLEN(4) = 18 */
-	ipa_ep_cfg.hdr.hdr_len
-		= ETH_HLEN + VLAN_HLEN;
-	/* Length of Header to add / to remove */
-	ipa_ep_cfg.hdr.hdr_additional_const_len
-		= IPA_TEST_HDI_802_ADD_CONST_LENGTH+1;
-	/*  constant length that should be
-	 *  added to the payload length
-		or IPA to update correctly the length
-		field within the header */
-	ipa_ep_cfg.hdr.hdr_ofst_pkt_size_valid
-		= IPA_TEST_HDI_802_LENGTH_FIELD_OFFSET_VALID;
-	/* 0: Hdr_Ofst_Pkt_Size  value is invalid, i.e.,
-	   no length field within the inserted header
-	   1: Hdr_Ofst_Pkt_Size  value is valid, i.e.,
-	   a packet length field resides within the header */
-	ipa_ep_cfg.hdr.hdr_ofst_pkt_size
-		= IPA_TEST_HDI_802_LENGTH_FIELD_OFFSET;
-	/* Offset within header in which packet size reside.
-	 * Upon Header Insertion, IPA will update this field
-	 * within the header with the packet length .
-	 * Assumption is that header length field size is constant
-	 * and is 2Bytes */
-	/* Connect third (Default) Rx IPA --> APPS MEM */
-	memset(&sys_in, 0, sizeof(sys_in));
-	sys_in.client = IPA_CLIENT_TEST4_CONS;
-	sys_in.ipa_ep_cfg = ipa_ep_cfg;
-	if (ipa3_sys_setup(&sys_in, &ipa_gsi_hdl,
-			&ipa_pipe_num, &from_ipa_devs[2]->ipa_client_hdl, false))
-		goto fail;
-
-	res = connect_ipa_to_apps(&from_ipa_devs[2]->ep,
-				  IPA_CLIENT_TEST4_CONS,
-				  ipa_pipe_num,
-				  ipa_gsi_hdl);
-
-	if (res)
-		goto fail;
-
-	/* Connect Tx GSI -> IPA */
-	/* Prepare an endpoint configuration structure */
-	res = configure_ipa_endpoint(&ipa_ep_cfg, IPA_BASIC);
-	if (res)
-		goto fail;
-
-	memset(&sys_in, 0, sizeof(sys_in));
-	sys_in.client = IPA_CLIENT_TEST_PROD;
-	sys_in.ipa_ep_cfg = ipa_ep_cfg;
-	if (ipa3_sys_setup(&sys_in, &ipa_gsi_hdl, &ipa_pipe_num,
-			&to_ipa_devs[0]->ipa_client_hdl, false))
-		goto fail;
-
-	/* Connect APPS MEM --> Tx IPA */
-	res = connect_apps_to_ipa(&to_ipa_devs[0]->ep,
-				  IPA_CLIENT_TEST_PROD,
-				  ipa_pipe_num,
-				  &to_ipa_devs[0]->mem,
-				  ipa_gsi_hdl);
 
 	if (res)
 		goto fail;
@@ -4250,66 +4078,6 @@ ssize_t ipa_test_write(struct file *filp, const char __user *buf,
 		}
 		break;
 
-		case 21:
-		index = 0;
-		ret = create_channel_device(index, "to_ipa",
-						&to_ipa_devs[index],
-					    TX_SZ);
-		if (ret) {
-			IPATEST_ERR("Channel device creation error.\n");
-			ret = -ENODEV;
-			goto bail;
-		}
-		ipa_test->
-				tx_channels[ipa_test->num_tx_channels++] =
-						to_ipa_devs[index];
-
-		ret = create_channel_device(index, "from_ipa",
-						&from_ipa_devs[index],
-					    RX_SZ);
-		if (ret) {
-			IPATEST_ERR("Channel device creation error.\n");
-			ret = -ENODEV;
-			goto bail;
-		}
-		ipa_test->
-				rx_channels[ipa_test->num_rx_channels++] =
-						from_ipa_devs[index];
-
-		index++;
-		ret = create_channel_device(index, "from_ipa",
-						&from_ipa_devs[index],
-					    RX_SZ);
-		if (ret) {
-			IPATEST_ERR("Channel device creation error.\n");
-			ret = -ENODEV;
-			goto bail;
-		}
-		ipa_test->
-				rx_channels[ipa_test->num_rx_channels++] =
-						from_ipa_devs[index];
-
-		index++;
-		ret = create_channel_device(index, "from_ipa",
-						&from_ipa_devs[index],
-					    RX_SZ);
-		if (ret) {
-			IPATEST_ERR("Channel device creation error.\n");
-			ret = -ENODEV;
-			goto bail;
-		}
-		ipa_test->
-				rx_channels[ipa_test->num_rx_channels++] =
-						from_ipa_devs[index];
-
-		ret = configure_system_21();
-		if (ret) {
-			IPATEST_ERR("System configuration failed.");
-			ret = -ENODEV;
-			goto bail;
-		}
-		break;
-
 	default:
 		IPATEST_ERR("Unsupported configuration index.\n");
 		break;
@@ -5018,7 +4786,7 @@ static int __init ipa_test_init(void)
 	ipa_test->current_configuration_idx = -1;
 
 	ipa_test_class = class_create(IPA_TEST_DRV_NAME);
-
+	
 	ret = alloc_chrdev_region(&ipa_test->dev_num, 0, 1, IPA_TEST_DRV_NAME);
 	if (ret) {
 		IPATEST_ERR("alloc_chrdev_region err.\n");

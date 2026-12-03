@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ *
+ * Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _IPA_COMMON_I_H_
 #define _IPA_COMMON_I_H_
 #include <linux/ipa_qmi_service_v01.h>
 #include <linux/errno.h>
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 #include <linux/ipc_logging.h>
-#endif
 #include "ipa.h"
 #include "ipa_uc_offload.h"
 #include "ipa_wdi3.h"
@@ -28,28 +27,8 @@
 
 #define WARNON_RATELIMIT_BURST 1
 #define IPA_RATELIMIT_BURST 1
-
-/* QOS Definitions. */
-#define IPA_ETH_MAX_RX_DMA_CHANNEL_QOS_CPE 2
-#define IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE 2
-#define IPA_ETH_MAX_DMA_CHANNEL_QOS_CPE 4
-
-/* IPA v7.0+ CPE QoS layout = best-effort + additional QoS pipes per iface:
- * RX: 1 BE + 1 QoS = 2; TX: 1 BE + 2 QoS = 3; total 5. Kept separate from
- * the legacy *_QOS_CPE counts above so pre-7.0 targets (e.g. 6.0) and the
- * arrays / SMMU offset math sized by those macros are unaffected. */
-#define IPA_ETH_MAX_RX_DMA_CHANNEL_QOS_CPE_V7 2
-#define IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_CPE_V7 3
-#define IPA_ETH_MAX_DMA_CHANNEL_QOS_CPE_V7 5
-
-#define IPA_ETH_MAX_RX_DMA_CHANNEL_QOS_AUTO 4
-#define IPA_ETH_MAX_TX_DMA_CHANNEL_QOS_AUTO 5
-#define IPA_ETH_MAX_DMA_CHANNEL_QOS_AUTO 9
-
-#define IPA_ETH_MAX_RX_DMA_CHANNEL_QOS 4
-#define IPA_ETH_MAX_TX_DMA_CHANNEL_QOS 5
-#define IPA_ETH_MAX_DMA_CHANNEL_QOS 9
-
+#define IPA_EP_ARR_SIZE 2
+#define IPA_EP_PER_REG 32
 
 #define __FILENAME__ \
 	(strrchr(__FILE__, '/') ? strrchr(__FILE__, '/') + 1 : __FILE__)
@@ -152,6 +131,7 @@
 		ipa3_dec_client_disable_clks_no_block(&log_info); \
 	} while (0)
 
+#ifdef IPA_DEBUG
 /*
  * Printing one warning message in 5 seconds if multiple warning messages
  * are coming back to back.
@@ -167,6 +147,9 @@
 	if (unlikely(rtn && __ratelimit(&_rs)))			\
 		WARN_ON(rtn);					\
 })
+#else
+#define WARN_ON_RATELIMIT_IPA(condition) ((void)0)
+#endif
 
 /*
  * Printing one error message in 5 seconds if multiple error messages
@@ -209,96 +192,17 @@ do {\
 #define IPA_CLIENT_IS_ETH_PROD(x) \
 	((x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_PROD)) || \
 	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET2_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET3_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_PROD1)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_PROD2)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_PROD3)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_PROD4)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_QOS_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET2_QOS_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET3_QOS_PROD)) || \
 	 (x == ipa_get_ep_mapping(IPA_CLIENT_AQC_ETHERNET_PROD)) || \
 	 (x == ipa_get_ep_mapping(IPA_CLIENT_RTK_ETHERNET_PROD)))
 
-/*
- * Enum-based ETH producer check (compares the client enum directly), for
- * callers that already hold an ipa_client_type rather than a pipe index.
- * IPA_CLIENT_IS_ETH_PROD() above compares against ipa_get_ep_mapping() (a
- * pipe index) and must not be fed a client enum.
- */
-#define IPA_CLIENT_IS_ETH_PROD_ENUM(client) \
-	((client) == IPA_CLIENT_ETHERNET_PROD || \
-	 (client) == IPA_CLIENT_ETHERNET2_PROD || \
-	 (client) == IPA_CLIENT_ETHERNET3_PROD || \
-	 (client) == IPA_CLIENT_ETHERNET_PROD1 || \
-	 (client) == IPA_CLIENT_ETHERNET_PROD2 || \
-	 (client) == IPA_CLIENT_ETHERNET_PROD3 || \
-	 (client) == IPA_CLIENT_ETHERNET_PROD4 || \
-	 (client) == IPA_CLIENT_ETHERNET_QOS_PROD || \
-	 (client) == IPA_CLIENT_ETHERNET2_QOS_PROD || \
-	 (client) == IPA_CLIENT_ETHERNET3_QOS_PROD || \
-	 (client) == IPA_CLIENT_AQC_ETHERNET_PROD || \
-	 (client) == IPA_CLIENT_RTK_ETHERNET_PROD)
-
-#define IPA_CLIENT_IS_ETH_CONS(client) \
-	((client) == IPA_CLIENT_ETHERNET_CONS || \
-	 (client) == IPA_CLIENT_ETHERNET2_CONS || \
-	 (client) == IPA_CLIENT_ETHERNET3_CONS || \
-	 (client) == IPA_CLIENT_ETHERNET_CONS1 || \
-	 (client) == IPA_CLIENT_ETHERNET_CONS2 || \
-	 (client) == IPA_CLIENT_ETHERNET_CONS3 || \
-	 (client) == IPA_CLIENT_ETHERNET_CONS4 || \
-	 (client) == IPA_CLIENT_AQC_ETHERNET_CONS || \
-	 (client) == IPA_CLIENT_RTK_ETHERNET_CONS)
-
-#define IPA_CLIENT_IS_ETH_CONS_PIPE(x) \
-	((x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET2_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET3_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_CONS1)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_CONS2)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_CONS3)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_CONS4)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_AQC_ETHERNET_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_RTK_ETHERNET_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_QOS_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET2_QOS_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET2_QOS2_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET3_QOS_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET3_QOS2_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_ETHERNET_QOS2_CONS)))
-
-#define IPA_CLIENT_IS_WLAN_PROD(x) \
-	((x == ipa_get_ep_mapping(IPA_CLIENT_WLAN2_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_WLAN3_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_WLAN1_PROD)))
-
-#define IPA_CLIENT_IS_MHI_PROD(x) \
-	((x == ipa_get_ep_mapping(IPA_CLIENT_MHI_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_MHI2_PROD)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_MHI_LOW_LAT_PROD)))
-
-#define IPA_CLIENT_IS_MHI_CONS(x) \
-	((x == ipa_get_ep_mapping(IPA_CLIENT_MHI_DPL_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_MHI_QDSS_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_MHI_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_MHI2_CONS)) || \
-	 (x == ipa_get_ep_mapping(IPA_CLIENT_MHI_LOW_LAT_CONS)))
-
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-#define IPA_CLIENT_IS_MHI_COAL_CONS(x) \
-	((x == ipa_get_ep_mapping(IPA_CLIENT_MHI_COAL_CONS)))
-#endif
-
-#define IPA_GSI_CHANNEL_STOP_SLEEP_MIN_USEC (3000)
-#define IPA_GSI_CHANNEL_STOP_SLEEP_MAX_USEC (5000)
+#define IPA_GSI_CHANNEL_STOP_SLEEP_MIN_USEC (1000)
+#define IPA_GSI_CHANNEL_STOP_SLEEP_MAX_USEC (2000)
 
 #define STR_ETH_IFACE "eth"
 #define STR_ETH0_IFACE "eth0"
 #define STR_ETH1_IFACE "eth1"
 #define STR_RNDIS_IFACE "rndis"
 #define STR_ECM_IFACE "ecm"
-#define STR_MHI_ETH_IFACE "mhi_eth"
 
 #define MINIDUMP_MASK 0x10000
 /**
@@ -327,71 +231,6 @@ struct qmap_hdr {
     u16 zero_checksum: 1;
     u16 ip_id_cfg: 1;
     u16 segment_size: 16;
-} __packed;
-
-/**
- * ipsec_icv_error - IPsec ICV Failure
- * @cic_failure: Consecutive Integrity Check Failures
-*/
-struct ipsec_icv_error {
-	u16 cic_failure: 16;
-	u8 reserved1;
-}__packed;
-
-/**
- * ipsec_esp_error - IPsec Incorrect ESP trailer
- * @esp_next_hdr_protocol: ESP next hdr Protocol
-*/
-struct ipsec_esp_error {
-	u16 esp_next_hdr_protocol: 8;
-	u16 reserved1: 8;
-	u8 reserved2;
-}__packed;
-
-/**
- * ipsec_outer_error - Additional info in case of “ECN Error”,
- * “Post Decap NAT”, “Inner packet exception”,
- * “Inner packet filtering exception”
- * @outer_hdr_ecn: outer_hdr_ecn
-*/
-struct ipsec_outer_error {
-	u16 outer_hdr_ecn: 2;
-	u16 reserved1: 14;
-	u8 reserved2;
-}__packed;
-
-/**
- * error_qmap_hdr -
- * @cd: 0 - data, 1 - command
- * @next_hdr: 1 - there is a qmap extension header, 0 - opposite
- * @mux_id: mux id
- * @packet_len_with_pad: length excluding qmap header
- * @hdr_type: type of extension header
- * @ext_next_hdr: always zero
- * @cksum_valid: 1 - checksum valid
- * @error_type: 1-ipsec encap, 2- ipsec decap
- * @error_code: QMAP error code
- * @error_info: QMAP error Additional info
- * @sa_idx: SA index
- */
-struct error_qmap_hdr {
-	u32 cd: 1;
-	u32 next_hdr: 1;
-	u32 pad: 6;
-	u32 mux_id: 8;
-	u32 packet_len_with_pad: 16;
-	u32 hdr_type: 7;
-	u32 ext_next_hdr: 1;
-	u32 cksum_valid: 1;
-	u32 reserved: 7;
-	u32 error_type: 8;
-	u32 error_code: 8;
-	u32 sa_idx: 8;
-    union{
-		struct ipsec_icv_error icv_error;
-		struct ipsec_esp_error esp_error;
-		struct ipsec_outer_error outer_error;
-	} error_info;
 } __packed;
 
 /**
@@ -694,18 +533,23 @@ struct ipa_tz_unlock_reg_info {
 	u64 size;
 };
 
+/**
+ * struct ipa_tx_suspend_irq_data - interrupt data for IPA_TX_SUSPEND_IRQ
+ * @endpoints: bitmask of endpoints which case IPA_TX_SUSPEND_IRQ interrupt
+ * @dma_addr: DMA address of this Rx packet
+ */
+struct ipa_tx_suspend_irq_data {
+	u32 endpoints[IPA_EP_ARR_SIZE];
+};
+
 extern const char *ipa_clients_strings[];
 
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 #define IPA_IPC_LOGGING(buf, fmt, args...) \
 	do { \
 		if (buf) \
 			ipc_log_string((buf), fmt, __func__, __LINE__, \
 				## args); \
 	} while (0)
-#else
-#define IPA_IPC_LOGGING(buf, fmt, args...)
-#endif
 
 void ipa3_inc_client_enable_clks(struct ipa_active_client_logging_info *id);
 void ipa3_dec_client_disable_clks(struct ipa_active_client_logging_info *id);
@@ -719,29 +563,6 @@ int ipa3_set_required_perf_profile(enum ipa_voltage_level floor_voltage,
 void *ipa3_get_ipc_logbuf(void);
 void *ipa3_get_ipc_logbuf_low(void);
 void ipa_assert(void);
-
-/*
- * Severity levels for the /dev/diag_ipa tap. Lower number = higher severity.
- * The daemon maps these to QXDM MSG_LEGACY_* levels. Used as the @level
- * argument to ipa3_diag_log_write() and as the kernel-side min_level filter
- * threshold (a line is captured only when its level <= min_level).
- */
-enum ipa_diag_log_level {
-	IPA_DIAG_LVL_ERR  = 0,	/* errors (pr_err family)        -> QXDM ERROR */
-	IPA_DIAG_LVL_INFO = 1,	/* informational                 -> QXDM MED   */
-	IPA_DIAG_LVL_DBG  = 2,	/* debug (default capture floor) -> QXDM MED   */
-	IPA_DIAG_LVL_LOW  = 3,	/* verbose / per-packet          -> QXDM LOW   */
-};
-
-/*
- * Tap used by the control-path log macros (IPADBG/IPAERR/... and subsystem
- * equivalents) to mirror lines into the /dev/diag_ipa ring. Defined in
- * ipa_v3/ipa_diag_log.c; declared here so every macro call site sees it.
- * @level is one of enum ipa_diag_log_level. Safe from any context and a
- * near-no-op when the feature is disabled or the level is filtered out.
- */
-__printf(2, 3)
-void ipa3_diag_log_write(u8 level, const char *fmt, ...);
 
 /* MHI */
 int ipa3_mhi_init_engine(struct ipa_mhi_init_engine *params);
@@ -800,19 +621,27 @@ int ipa3_ntn_uc_reg_rdyCB(void (*ipauc_ready_cb)(void *user_data),
 			      void *user_data);
 void ipa3_ntn_uc_dereg_rdyCB(void);
 
+void ipa3_setup_wlan_ctrl_ready_req(void);
+
 int ipa3_conn_wdi3_pipes(struct ipa_wdi_conn_in_params *in,
 	struct ipa_wdi_conn_out_params *out,
-	ipa_wdi_meter_notifier_cb wdi_notify,
-	bool ast_update);
+	ipa_wdi_meter_notifier_cb wdi_notify);
 
 int ipa3_disconn_wdi3_pipes(int ipa_ep_idx_tx, int ipa_ep_idx_rx,
-	int ipa_ep_idx_tx1, int ipa_ep_idx_rx1);
+	int ipa_ep_idx_tx1);
 
 int ipa3_enable_wdi3_pipes(int ipa_ep_idx_tx, int ipa_ep_idx_rx,
-	int ipa_ep_idx_tx1, int ipa_ep_idx_rx1);
+	int ipa_ep_idx_tx1);
 
 int ipa3_disable_wdi3_pipes(int ipa_ep_idx_tx, int ipa_ep_idx_rx,
-	int ipa_ep_idx_tx1, int ipa_ep_idx_rx1);
+	int ipa_ep_idx_tx1);
+
+int ipa3_enable_wdi3_opt_dpath(int ipa_ep_idx_rx, int ipa_ep_idx_tx,
+	u32 rt_tbl_idx);
+
+int ipa3_disable_wdi3_opt_dpath(int ipa_ep_idx_rx, int ipa_ep_idx_tx);
+
+bool ipa3_check_wdi_opt_chn_empty(int ipa_ep_idx_rx);
 
 const char *ipa_get_version_string(enum ipa_hw_type ver);
 int ipa3_start_gsi_channel(u32 clnt_hdl);
@@ -821,9 +650,8 @@ int ipa_smmu_store_sgt(struct sg_table **out_ch_ptr,
 		struct sg_table *in_sgt_ptr);
 int ipa_smmu_free_sgt(struct sg_table **out_sgt_ptr);
 
-int ipa3_update_l2tp_config(uint32_t client);
-
-void ipa3_update_mtu_config(struct ipa_mtu_info *mtu_info);
+int ipa3_get_outstanding_buffers_wdi3(int ipa_ep_idx_rx,
+	int ipa_ep_idx_tx, struct ipa_wdi_outstanding_buffs *out);
 
 #ifdef CONFIG_IPA_UT
 int ipa_ut_module_init(void);
@@ -941,14 +769,8 @@ int ipa3_add_rt_rule_v2(struct ipa_ioc_add_rt_rule_v2 *rules);
 
 int ipa3_add_rt_rule_usr(struct ipa_ioc_add_rt_rule *rules, bool user_only);
 
-int ipa3_add_rt_rule_with_id(struct ipa_ioc_add_rt_rule *rules,
-			     bool user_only, u16 rule_id);
-
 int ipa3_add_rt_rule_usr_v2(struct ipa_ioc_add_rt_rule_v2 *rules,
 	bool user_only);
-
-int ipa3_add_rt_rule_v2_with_id(struct ipa_ioc_add_rt_rule_v2 *rules,
-				 bool user_only, u16 rule_id);
 
 int ipa3_del_rt_rule(struct ipa_ioc_del_rt_rule *hdls);
 
@@ -981,7 +803,6 @@ int ipa3_ipv6ct_init_cmd(struct ipa_ioc_ipv6ct_init *init);
 
 int ipa3_nat_dma_cmd(struct ipa_ioc_nat_dma_cmd *dma);
 int ipa3_table_dma_cmd(struct ipa_ioc_nat_dma_cmd *dma);
-int ipa3_table_write_cmd(struct ipa_ioc_table_write_cmd *dma);
 
 int ipa3_nat_del_cmd(struct ipa_ioc_v4_nat_del *del);
 int ipa3_del_nat_table(struct ipa_ioc_nat_ipv6ct_table_del *del);
@@ -1039,8 +860,7 @@ int ipa3_remove_interrupt_handler(enum ipa_irq_type interrupt);
 */
 int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
 	const struct ipa_rx_intf *rx,
-	const struct ipa_ext_intf *ext,
-	int intf_idx);
+	const struct ipa_ext_intf *ext);
 
 /*
 * Miscellaneous
@@ -1105,7 +925,6 @@ bool ipa3_is_ulso_supported(void);
 /* IPA_PACKET_INIT_EX IC to pipe API */
 int ipa_set_pkt_init_ex_hdr_ofst(
   struct ipa_pkt_init_ex_hdr_ofst_set *lookup, bool proc_ctx);
-int ipa_set_pkt_init_ex_hdr_ofst_by_hdl(int dst_ep_idx, u32 hdl, bool proc_ctx);
 
 /* IPA stats pm functions */
 int ipa_pm_get_scaling_bw_levels(struct ipa_lnx_clock_stats *clock_stats);
@@ -1118,9 +937,5 @@ int ipa_pm_get_pm_clnt_throughput(enum ipa_client_type client_type);
 struct sk_buff* qmap_encapsulate_skb(struct sk_buff *skb, const struct qmap_hdr *qh);
 
 int ipa_hdrs_hpc_destroy(u32 hdr_hdl);
-
-int ipa3_get_ee_by_pipe(int pipe_idx);
-
-void ipa_be_subnet_on_intf_registered(void);
 
 #endif /* _IPA_COMMON_I_H_ */

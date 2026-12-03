@@ -2,7 +2,7 @@
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
  *
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/debugfs.h>
@@ -26,7 +26,7 @@
 #include "ipa_i.h"
 
 #define IPA_GSB_DRV_NAME "ipa_gsb"
-#define IPA_GSB_MAX_MSG_LEN 512
+
 #define MAX_SUPPORTED_IFACE 5
 
 #define IPA_GSB_DBG(fmt, args...) \
@@ -37,21 +37,14 @@
 			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, IPA_GSB_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_GSB_DBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(IPA_GSB_DRV_NAME " %s:%d " fmt, \
 			__func__, __LINE__, ## args); \
-		if (ipa3_get_ipc_logbuf_low()) { \
-			IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
-				IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				IPA_GSB_DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
+		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
+			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
 	} while (0)
 
 #define IPA_GSB_ERR(fmt, args...) \
@@ -62,8 +55,6 @@
 			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPA_GSB_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_GSB_ERR_RL(fmt, args...) \
@@ -74,15 +65,14 @@
 			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			IPA_GSB_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, IPA_GSB_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
+#define IPA_GSB_MAX_MSG_LEN 512
 
-static char dbg_buff[IPA_GSB_MAX_MSG_LEN];
 #ifdef CONFIG_DEBUG_FS
 static struct dentry *dent;
 static struct dentry *dfile_stats;
+static char dbg_buff[IPA_GSB_MAX_MSG_LEN];
 #endif
 
 #define IPA_GSB_SKB_HEADROOM 256
@@ -254,70 +244,13 @@ static void ipa_gsb_debugfs_destroy(void)
 	debugfs_remove_recursive(dent);
 }
 #else
-
-static ssize_t gsb_stats_show(struct device *dev, struct device_attribute *attr, char *ubuf)
+static void ipa_gsb_debugfs_init(void)
 {
-	int i, nbytes = 0;
-	struct ipa_gsb_iface_info *iface = NULL;
-	struct stats iface_stats;
-
-	for (i = 0; i < MAX_SUPPORTED_IFACE; i++) {
-		iface = ipa_gsb_ctx->iface[i];
-		if (iface != NULL) {
-			iface_stats = iface->iface_stats;
-			nbytes += scnprintf(&dbg_buff[nbytes],
-				IPA_GSB_MAX_MSG_LEN - nbytes,
-				"netdev: %s\n",
-				iface->netdev_name);
-
-			nbytes += scnprintf(&dbg_buff[nbytes],
-				IPA_GSB_MAX_MSG_LEN - nbytes,
-				"UL packets: %lld\n",
-				iface_stats.num_ul_packets);
-
-			nbytes += scnprintf(&dbg_buff[nbytes],
-				IPA_GSB_MAX_MSG_LEN - nbytes,
-				"DL packets: %lld\n",
-				iface_stats.num_dl_packets);
-
-			nbytes += scnprintf(&dbg_buff[nbytes],
-				IPA_GSB_MAX_MSG_LEN - nbytes,
-				"packets with insufficient headroom: %lld\n",
-				iface_stats.num_insufficient_headroom_packets);
-		}
-	}
-	memcpy(ubuf, dbg_buff, nbytes);
-	return nbytes;
 }
 
-static DEVICE_ATTR_RO(gsb_stats);
-
-static struct attribute *ipa_gsb_attrs[] = {
-	&dev_attr_gsb_stats.attr,
-	NULL
-};
-
-const struct attribute_group ipa_gsb_attr_group = {
-	.name		= "ipa_gsb",
-	.attrs		= ipa_gsb_attrs,
-};
-
-static int ipa_gsb_sysfs_init(void)
+static void ipa_gsb_debugfs_destroy(void)
 {
-	int ret = -1;
-
-	ret = sysfs_create_group(kernel_kobj, &ipa_gsb_attr_group);
-	if (ret != 0) {
-		pr_err("Fail to create IPA-GSB syfs attribute\n");
-	}
-	return ret;
 }
-
-static void ipa_gsb_sysfs_destroy(void)
-{
-	sysfs_remove_group(kernel_kobj, &ipa_gsb_attr_group);
-}
-
 #endif
 
 static int ipa_gsb_driver_init(struct odu_bridge_params *params)
@@ -340,11 +273,8 @@ static int ipa_gsb_driver_init(struct odu_bridge_params *params)
 		mutex_init(&ipa_gsb_ctx->iface_lock[i]);
 		spin_lock_init(&ipa_gsb_ctx->iface_spinlock[i]);
 	}
-#ifdef CONFIG_DEBUG_FS
 	ipa_gsb_debugfs_init();
-#else
-	ipa_gsb_sysfs_init();
-#endif
+
 	return 0;
 }
 
@@ -489,7 +419,7 @@ static int ipa_gsb_reg_intf_props(struct ipa_gsb_iface_info *iface_info)
 	rx_prop[1].attrib.meta_data = iface_info->iface_hdl;
 	rx_prop[1].attrib.meta_data_mask = 0xFF;
 
-	if (ipa_register_intf(iface_info->netdev_name, &tx, &rx, 0)) {
+	if (ipa_register_intf(iface_info->netdev_name, &tx, &rx)) {
 		IPA_GSB_ERR("fail to add interface prop\n");
 		return -EFAULT;
 	}
@@ -726,15 +656,9 @@ int ipa_bridge_cleanup(u32 hdl)
 	IPA_GSB_DBG("num_iface %d\n", ipa_gsb_ctx->num_iface);
 	if (ipa_gsb_ctx->num_iface == 0) {
 		ipa_gsb_deregister_pm();
-#ifdef CONFIG_DEBUG_FS
 		ipa_gsb_debugfs_destroy();
-#else
-		ipa_gsb_sysfs_destroy();
-#endif
-#if IS_ENABLED(CONFIG_IPC_LOGGING)
 		ipc_log_context_destroy(ipa_gsb_ctx->logbuf);
 		ipc_log_context_destroy(ipa_gsb_ctx->logbuf_low);
-#endif
 		mutex_unlock(&ipa_gsb_ctx->lock);
 		mutex_destroy(&ipa_gsb_ctx->lock);
 		for (i = 0; i < MAX_SUPPORTED_IFACE; i++)
@@ -841,6 +765,8 @@ static void ipa_gsb_tx_dp_notify(void *priv, enum ipa_dp_evt_type evt,
 
 	/* fetch iface handle from header */
 	mux_hdr = (struct ipa_gsb_mux_hdr *)skb->data;
+	/* change to host order */
+	*(u32 *)mux_hdr = ntohl(*(u32 *)mux_hdr);
 	hdl = mux_hdr->iface_hdl;
 	if ((hdl < 0) || (hdl >= MAX_SUPPORTED_IFACE) ||
 		!ipa_gsb_ctx->iface[hdl]) {
@@ -1297,9 +1223,9 @@ int ipa_bridge_tx_dp(u32 hdl, struct sk_buff *skb,
 	/* add 4 byte header for mux */
 	mux_hdr = (struct ipa_gsb_mux_hdr *)skb_push(skb,
 		sizeof(struct ipa_gsb_mux_hdr));
-	memset(mux_hdr, 0, sizeof(struct ipa_gsb_mux_hdr));
 	mux_hdr->iface_hdl = (u8)hdl;
-	mux_hdr->qmap_id = (u8)ipa3_ctx->ep[ipa_gsb_ctx->prod_hdl].cfg.meta.qmap_id;
+	/* change to network order */
+	*(u32 *)mux_hdr = htonl(*(u32 *)mux_hdr);
 
 	ret = ipa_tx_dp(IPA_CLIENT_ODU_PROD, skb, metadata);
 	if (ret) {

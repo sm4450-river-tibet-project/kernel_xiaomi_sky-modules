@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <asm/barrier.h>
@@ -26,7 +26,7 @@
 #define IPA_POLL_FOR_EMPTINESS_SLEEP_USEC 20
 #define IPA_CHANNEL_STOP_IN_PROC_TO_MSEC 5
 #define IPA_CHANNEL_STOP_IN_PROC_SLEEP_USEC 200
-#define IPA_MAX_HOLB_TMR_VAL (4294967296 - 1)
+
 /* xfer_rsc_idx should be 7 bits */
 #define IPA_XFER_RSC_IDX_MAX 127
 
@@ -76,10 +76,6 @@ int ipa3_enable_data_path(u32 clnt_hdl)
 				 ep->client == IPA_CLIENT_USB_CONS)) {
 			holb_cfg.en = IPA_HOLB_TMR_EN;
 			holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
-		} else if (ipa3_ctx->ipa_hw_type == IPA_HW_v3_0 &&
-				ep->client == IPA_CLIENT_USB_CONS) {
-			holb_cfg.en = IPA_HOLB_TMR_EN;
-			holb_cfg.tmr_val = IPA_MAX_HOLB_TMR_VAL;
 		} else if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_1 &&
 			ipa3_ctx->platform_type == IPA_PLAT_TYPE_APQ &&
 			ep->client == IPA_CLIENT_USB_CONS) {
@@ -90,14 +86,12 @@ int ipa3_enable_data_path(u32 clnt_hdl)
 			holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
 			holb_cfg.en = IPA_HOLB_TMR_EN;
 		} else if ((ipa3_ctx->ipa_hw_type >= IPA_HW_v5_2) &&
-				(ep->client == IPA_CLIENT_USB_CONS)) {
+				(ep->client == IPA_CLIENT_USB_CONS ||
+				ep->client == IPA_CLIENT_APPS_WAN_CONS)) {
 			holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
 			holb_cfg.en = IPA_HOLB_TMR_EN;
 		} else if ((ipa3_ctx->ipa_hw_type >= IPA_HW_v5_5) &&
-				(ep->client == IPA_CLIENT_APPS_WAN_CONS ||
-				ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS ||
-                                ep->client == IPA_CLIENT_APPS_LAN_CONS ||
-                                ep->client == IPA_CLIENT_APPS_LAN_COAL_CONS)) {
+				ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS) {
 			holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
 			holb_cfg.en = IPA_HOLB_TMR_EN;
 		} else {
@@ -714,16 +708,6 @@ int ipa3_request_gsi_channel(struct ipa_request_gsi_channel_params *params,
 	params->chan_params.prefetch_mode = gsi_ep_cfg_ptr->prefetch_mode;
 	params->chan_params.empty_lvl_threshold =
 		gsi_ep_cfg_ptr->prefetch_threshold;
-
-	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0)
-		if (IPA_CLIENT_IS_WAN_CONS(ep->client) ||
-			IPA_CLIENT_IS_USB_CONS(ep->client) ||
-			IPA_CLIENT_IS_WLAN_CONS(ep->client) ||
-			IPA_CLIENT_IS_ETH_CONS(ep->client) ||
-			IPA_CLIENT_IS_QOS_CONS(ep->client) ||
-			ep->client == IPA_CLIENT_ODL_DPL_CONS)
-			params->chan_params.gsi_stats_en = 1;
-
 	gsi_res = gsi_alloc_channel(&params->chan_params, gsi_dev_hdl,
 		&ep->gsi_chan_hdl);
 	if (gsi_res != GSI_STATUS_SUCCESS) {
@@ -778,13 +762,7 @@ int ipa3_request_gsi_channel(struct ipa_request_gsi_channel_params *params,
 
 	ipa3_ctx->skip_ep_cfg_shadow[ipa_ep_idx] = ep->skip_ep_cfg;
 	if (!ep->skip_ep_cfg && IPA_CLIENT_IS_PROD(params->client))
-	{
 		ipa3_install_dflt_flt_rules(ipa_ep_idx);
-#ifdef CONFIG_ECM_CONVERGENCE
-		ipa3_init_flt_rule(ipa_ep_idx, IPA_IP_v4, false);
-		ipa3_init_flt_rule(ipa_ep_idx, IPA_IP_v6, false);
-#endif
-	}
 
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 
@@ -1267,7 +1245,8 @@ static int ipa3_stop_ul_chan_with_data_drain(u32 qmi_req_id,
 	if (!stop_in_proc)
 		goto exit;
 
-	if (remove_delay && ep->ep_delay_set == true) {
+	/* Remove delay only if stop channel success*/
+	if (remove_delay && ep->ep_delay_set == true && !stop_in_proc) {
 		memset(&ep_cfg_ctrl, 0, sizeof(struct ipa_ep_cfg_ctrl));
 		ep_cfg_ctrl.ipa_ep_delay = false;
 		result = ipa_cfg_ep_ctrl(clnt_hdl,
@@ -1661,9 +1640,9 @@ int ipa3_release_gsi_channel(u32 clnt_hdl)
 		IPA_ACTIVE_CLIENTS_INC_EP(ipa3_get_client_mapping(clnt_hdl));
 
 	/* Set the disconnect in progress flag to avoid calling cb.*/
-	spin_lock_bh(&ipa3_ctx->disconnect_lock);
+	spin_lock(&ipa3_ctx->disconnect_lock);
 	atomic_set(&ep->disconnect_in_progress, 1);
-	spin_unlock_bh(&ipa3_ctx->disconnect_lock);
+	spin_unlock(&ipa3_ctx->disconnect_lock);
 
 
 	gsi_res = gsi_dealloc_channel(ep->gsi_chan_hdl);
@@ -1679,20 +1658,14 @@ int ipa3_release_gsi_channel(u32 clnt_hdl)
 	}
 
 	if (!ep->skip_ep_cfg && IPA_CLIENT_IS_PROD(ep->client))
-	{
 		ipa3_delete_dflt_flt_rules(clnt_hdl);
-#ifdef CONFIG_ECM_CONVERGENCE
-		ipa3_delete_init_flt_rule(clnt_hdl, IPA_IP_v4);
-		ipa3_delete_init_flt_rule(clnt_hdl, IPA_IP_v6);
-#endif
-	}
 
 	if (!ep->keep_ipa_awake)
 		IPA_ACTIVE_CLIENTS_DEC_EP(ipa3_get_client_mapping(clnt_hdl));
 
-	spin_lock_bh(&ipa3_ctx->disconnect_lock);
+	spin_lock(&ipa3_ctx->disconnect_lock);
 	memset(&ipa3_ctx->ep[clnt_hdl], 0, sizeof(struct ipa3_ep_context));
-	spin_unlock_bh(&ipa3_ctx->disconnect_lock);
+	spin_unlock(&ipa3_ctx->disconnect_lock);
 
 	IPADBG("exit\n");
 	return 0;
@@ -1819,8 +1792,8 @@ int ipa3_xdci_suspend(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
 	/*enable holb to discard the packets*/
 	if (IPA_CLIENT_IS_CONS(dl_ep->client) && !is_dpl) {
 		memset(&holb_cfg, 0, sizeof(holb_cfg));
-		holb_cfg.en = IPA_HOLB_TMR_DIS;
-		holb_cfg.tmr_val = 0; 
+		holb_cfg.en = IPA_HOLB_TMR_EN;
+		holb_cfg.tmr_val = IPA_HOLB_TMR_VAL_4_5;
 		result = ipa3_cfg_ep_holb(dl_clnt_hdl, &holb_cfg);
 	}
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include "ipa_uc_offload.h"
@@ -20,8 +19,6 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_UC_OFFLOAD_LOW(fmt, args...) \
@@ -40,8 +37,6 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPA_UC_OFFLOAD_INFO(fmt, args...) \
@@ -52,8 +47,6 @@
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
 		IPA_IPC_LOGGING(ipa3_get_ipc_logbuf_low(), \
 			OFFLOAD_DRV_NAME " %s:%d " fmt, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_INFO, OFFLOAD_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 enum ipa_uc_offload_state {
@@ -279,7 +272,7 @@ static int ipa_uc_offload_ntn_reg_intf(
 		rx_prop[1].attrib.meta_data_mask = inp->meta_data_mask;
 	}
 
-	if (ipa_register_intf(inp->netdev_name, &tx, &rx, 0)) {
+	if (ipa_register_intf(inp->netdev_name, &tx, &rx)) {
 		IPA_UC_OFFLOAD_ERR("fail to add interface prop\n");
 		memset(ntn_ctx, 0, sizeof(*ntn_ctx));
 		ret = -EFAULT;
@@ -501,10 +494,6 @@ int ipa_uc_offload_conn_pipes(struct ipa_uc_offload_conn_in_params *inp,
 		return -EPERM;
 	}
 
-	/*Store the connection info, required during disconnect pipe */
-	memcpy(&offload_ctx->conn, &inp->u.ntn,
-			sizeof(struct ipa_ntn_conn_in_params));
-
 	switch (offload_ctx->proto) {
 	case IPA_UC_NTN_V2X:
 	case IPA_UC_NTN:
@@ -532,6 +521,7 @@ static int ipa_uc_ntn_disconn_pipes(struct ipa_uc_offload_ctx *ntn_ctx)
 		return -EINVAL;
 	}
 
+	ntn_ctx->state = IPA_UC_OFFLOAD_STATE_INITIALIZED;
 	ret = ipa_pm_deactivate_sync(ntn_ctx->pm_hdl);
 	if (ret) {
 		IPA_UC_OFFLOAD_ERR("fail to deactivate res: %d\n",
@@ -553,12 +543,10 @@ static int ipa_uc_ntn_disconn_pipes(struct ipa_uc_offload_ctx *ntn_ctx)
 			ret);
 		return -EFAULT;
 	}
-
 	if (ntn_ctx->conn.dl.smmu_enabled) {
 		ipa_uc_ntn_free_conn_smmu_info(&ntn_ctx->conn.dl);
 		ipa_uc_ntn_free_conn_smmu_info(&ntn_ctx->conn.ul);
 	}
-	ntn_ctx->state = IPA_UC_OFFLOAD_STATE_INITIALIZED;
 
 	return ret;
 }
@@ -581,8 +569,8 @@ int ipa_uc_offload_disconn_pipes(u32 clnt_hdl)
 	}
 
 	if (offload_ctx->state != IPA_UC_OFFLOAD_STATE_UP) {
-		IPA_UC_OFFLOAD_ERR("uc offload not up\n");
-		return 0;
+		IPA_UC_OFFLOAD_ERR("Invalid state\n");
+		return -EINVAL;
 	}
 
 	switch (offload_ctx->proto) {

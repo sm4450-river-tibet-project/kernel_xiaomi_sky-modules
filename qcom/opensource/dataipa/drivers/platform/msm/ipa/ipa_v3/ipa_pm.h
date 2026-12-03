@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _IPA_PM_H_
@@ -12,10 +11,10 @@
 /* internal to ipa */
 
 /* actual max is value -1 since we start from 1*/
-#define IPA_PM_MAX_CLIENTS IPA7_PIPES_NUM
+#define IPA_PM_MAX_CLIENTS IPA5_PIPES_NUM
 #define IPA_PM_MAX_EX_CL 64
-#define IPA_PM_THRESHOLD_MAX 7
-#define IPA_PM_EXCEPTION_MAX 7
+#define IPA_PM_THRESHOLD_MAX 5
+#define IPA_PM_EXCEPTION_MAX 5
 #define IPA_PM_DEFERRED_TIMEOUT 100
 
 /*
@@ -98,7 +97,6 @@ int ipa_pm_deregister(u32 hdl);
 
 /* IPA Internal Functions */
 int ipa_pm_init(struct ipa_pm_init_params *params);
-int ipa_pm_v2x_init(struct ipa_pm_init_params *params);
 int ipa_pm_destroy(void);
 int ipa_pm_handle_suspend(u32 pipe_bitmask, u32 pipe_arr_idx);
 int ipa_pm_deactivate_all_deferred(void);
@@ -154,11 +152,6 @@ static inline int ipa_pm_deregister(u32 hdl)
 
 /* IPA Internal Functions */
 static inline int ipa_pm_init(struct ipa_pm_init_params *params)
-{
-	return -EPERM;
-}
-
-static inline int ipa_pm_v2x_init(struct ipa_pm_init_params *params)
 {
 	return -EPERM;
 }

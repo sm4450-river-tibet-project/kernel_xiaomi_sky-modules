@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "ipa_i.h"
@@ -396,13 +395,14 @@ static int ipa3_smmu_map_uc_ntn_pipes(struct ipa_ntn_setup_info *params,
 				IPAERR("Fail to map 0x%llx\n", iova);
 		} else {
 			result = iommu_unmap(smmu_domain, iova_p, size_p);
-			if (result != size_p) {
+			if (result != params->data_buff_size)
 				IPAERR("Fail to unmap 0x%llx\n", iova);
-				if (params->smmu_enabled)
-					goto fail_map_data_buff_smmu_enabled;
-				else
-					goto fail_map_data_buff_smmu_disabled;
-			}
+		}
+		if (result) {
+			if (params->smmu_enabled)
+				goto fail_map_data_buff_smmu_enabled;
+			else
+				goto fail_map_data_buff_smmu_disabled;
 		}
 	}
 	return 0;
@@ -608,14 +608,14 @@ int ipa3_tear_down_uc_offload_pipes(int ipa_ep_idx_ul,
 	IPADBG("ep_dl = %d\n", ipa_ep_idx_dl);
 
 	if (ipa_ep_idx_ul == IPA_EP_NOT_ALLOCATED ||
-		ipa_ep_idx_ul >= IPA_MAX_NUM_PIPES) {
+		ipa_ep_idx_ul >= IPA3_MAX_NUM_PIPES) {
 		IPAERR("ipa_ep_idx_ul %d invalid\n",
 			ipa_ep_idx_ul);
 		return -EFAULT;
 	}
 
 	if (ipa_ep_idx_dl == IPA_EP_NOT_ALLOCATED ||
-		ipa_ep_idx_dl >= IPA_MAX_NUM_PIPES) {
+		ipa_ep_idx_dl >= IPA3_MAX_NUM_PIPES) {
 		IPAERR("ep ipa_ep_idx_dl %d invalid\n",
 			ipa_ep_idx_dl);
 		return -EFAULT;

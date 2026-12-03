@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2019, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include "ipa_reg_dump.h"
 #include "ipa_access_control.h"
@@ -472,10 +471,8 @@ static struct map_src_dst_addr_s ipa_regs_to_save_array[] = {
 	 *       because the following registers are not scaler, rather
 	 *       they are register arrays...
 	 */
-#ifdef CONFIG_IPA3_REGDUMP_IPA_5_0
 	IPA_REG_SAVE_CFG_ENTRY_GEN_EE(IPA_IRQ_STTS_EE_n,
 				      ipa_irq_stts_ee_n),
-#endif
 	IPA_REG_SAVE_CFG_ENTRY_GEN_EE(IPA_IRQ_EN_EE_n,
 				      ipa_irq_en_ee_n),
 	IPA_REG_SAVE_CFG_ENTRY_GEN_EE(IPA_FEC_ADDR_EE_n,
@@ -1078,7 +1075,7 @@ static void out_dword(
  */
 void ipa_save_gsi_ver(void)
 {
-	u32 gsi_fw_ver = 0;
+	u32 gsi_fw_ver;
 
 	if (!ipa3_ctx->do_register_collection_on_crash)
 		return;
@@ -1852,9 +1849,7 @@ static void ipa_hal_save_regs_save_ipa_testbus(void)
 int ipa_reg_save_init(u32 value)
 {
 	u32 i, num_regs = ARRAY_SIZE(ipa_regs_to_save_array);
-#if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
-	struct ipa_minidump_data *mini_dump;
-#endif
+
 	if (!ipa3_ctx->do_register_collection_on_crash)
 		return 0;
 
@@ -1942,16 +1937,7 @@ int ipa_reg_save_init(u32 value)
 			goto alloc_fail2;
 		}
 	}
-#if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
-	/*Adding ipa_reg_save pointer to minidump list*/
-	mini_dump = (struct ipa_minidump_data *)kzalloc(sizeof(struct ipa_minidump_data), GFP_KERNEL);
-	if (mini_dump != NULL) {
-		strscpy(mini_dump->data.owner, "ipa_reg_save", sizeof(mini_dump->data.owner));
-		mini_dump->data.vaddr = (unsigned long)&ipa_reg_save;
-		mini_dump->data.size = sizeof(ipa_reg_save);
-		list_add(&mini_dump->entry, &ipa3_ctx->minidump_list_head);
-	}
-#endif
+
 	return 0;
 
 alloc_fail2:

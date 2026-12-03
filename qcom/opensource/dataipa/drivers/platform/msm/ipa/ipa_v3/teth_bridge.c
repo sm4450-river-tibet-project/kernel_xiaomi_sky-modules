@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2013-2019, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/completion.h>
@@ -23,28 +22,16 @@
 #define TETH_BRIDGE_DRV_NAME "ipa_tethering_bridge"
 
 #define TETH_DBG(fmt, args...) \
-	do { \
-		pr_debug(TETH_BRIDGE_DRV_NAME " %s:%d " fmt, \
-			 __func__, __LINE__, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, TETH_BRIDGE_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
-	} while (0)
+	pr_debug(TETH_BRIDGE_DRV_NAME " %s:%d " fmt, \
+		 __func__, __LINE__, ## args)
 #define TETH_DBG_FUNC_ENTRY() \
 	pr_debug(TETH_BRIDGE_DRV_NAME " %s:%d ENTRY\n", __func__, __LINE__)
 #define TETH_DBG_FUNC_EXIT() \
 	pr_debug(TETH_BRIDGE_DRV_NAME " %s:%d EXIT\n", __func__, __LINE__)
 #define TETH_ERR(fmt, args...) \
-	do { \
-		pr_err(TETH_BRIDGE_DRV_NAME " %s:%d " fmt, __func__, __LINE__, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, TETH_BRIDGE_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
-	} while (0)
+	pr_err(TETH_BRIDGE_DRV_NAME " %s:%d " fmt, __func__, __LINE__, ## args)
 #define TETH_ERR_RL(fmt, args...) \
-	do { \
-		pr_err_ratelimited_ipa(TETH_BRIDGE_DRV_NAME " %s:%d " fmt, __func__, __LINE__, ## args); \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, TETH_BRIDGE_DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
-	} while (0)
+	pr_err_ratelimited_ipa(TETH_BRIDGE_DRV_NAME " %s:%d " fmt, __func__, __LINE__, ## args)
 
 enum ipa_num_teth_iface {
 	IPA_TETH_IFACE_1 = 0,

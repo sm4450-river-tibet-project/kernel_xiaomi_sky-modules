@@ -1,7 +1,6 @@
 /*
  * Copyright (c) 2013-2020 The Linux Foundation. All rights reserved.
  *
- *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
  * met:
@@ -26,10 +25,6 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 #ifndef IPA_NAT_DRVI_H
@@ -77,208 +72,14 @@
  */
 #define IPA_NAT_INVALID_PROTO_FIELD_VALUE_IN_RULE  0xFF
 
-
-/* ======================== MUTEX MACROS ======================== */
-
-#ifdef CONFIG_ECM_CONVERGENCE
-
-/*
- * Kernel side:
- * - ipa_nat_take_mutex() / ipa_nat_give_mutex() never fail
- * - label parameter is accepted for API symmetry
- */
-#define IPA_NAT_MUTEX_LOCK(label)            \
-    do {                                    \
-        ipa_nat_take_mutex();                   \
-    } while (0)
-
-#define IPA_NAT_MUTEX_UNLOCK()               \
-    do {                                    \
-        ipa_nat_give_mutex();                   \
-    } while (0)
-
-#else
-/* ====================== USERSPACE ====================== */
-
-/*
- * Userspace:
- * - ipa_nat_take_mutex() may fail
- * - failure jumps to label
- */
-#define IPA_NAT_MUTEX_LOCK(label)                            \
-    do {                                                    \
-        int _ret;                                           \
-        _ret = ipa_nat_take_mutex();                            \
-        if (_ret) {                                        \
-            IPAERR("unable to lock the nat mutex (%d)\n",  \
-                   _ret);                                  \
-            ret = _ret;                                    \
-            goto label;                                   \
-        }                                                   \
-    } while (0)
-
-/*
- * Userspace unlock:
- * - no control‑flow change
- * - unlock failure indicates a logic bug
- */
-#define IPA_NAT_MUTEX_UNLOCK()                               \
-    do {                                                    \
-        int _ret;                                           \
-        _ret = ipa_nat_give_mutex();                            \
-        if (_ret) {                                        \
-            IPAERR("unable to unlock the nat mutex (%d)\n",\
-                   _ret);                                  \
-            ret = (ret) ? ret : -EPERM;                    \
-        }                                                   \
-    } while (0)
-
-#endif /* CONFIG_ECM_CONVERGENCE */
-
 typedef enum {
 	IPA_NAT_TABLE_FLAGS,
 	IPA_NAT_TABLE_NEXT_INDEX,
 	IPA_NAT_TABLE_PROTOCOL,
-	IPA_NAT_TABLE_FLAGS_AND_EVICT,
-	IPA_NAT_EVICT_ONLY,
 	IPA_NAT_INDEX_TABLE_ENTRY,
 	IPA_NAT_INDEX_TABLE_NEXT_INDEX,
 	IPA_NAT_TABLE_DMA_CMD_MAX
 } ipa_nat_table_dma_cmd_type;
-
-/*
- * ------------------------  NAT Table Entry V2  --------------------------------------
- *
- * ------------------------------------------------------------------------------------
- * |   7    |    6    |   5    |    4    |     3        |  2   |    1    |    0       |
- * ------------------------------------------------------------------------------------
- * |             Target IP(4B)           |             Private IP(4B)                 |
- * ------------------------------------------------------------------------------------
- * |Target Port(2B)   | Private Port(2B) | Public Port(2B)     | Next Index(2B)       |
- * ------------------------------------------------------------------------------------
- * | Proto   |      TimeStamp(3B)        |       Flags(2B)     | IP check sum Diff(2B)|
- * | (1B)    |                           |EN|Redirect|Resv     |                      |
- * ------------------------------------------------------------------------------------
- * | TCP/UDP checksum |  PDN &uC info    |   Non Frag Stats    |   All Pkts Stats     |
- * |     diff (2B)    |     (2B)         |   Cnt Index (2B)    |   Cnt Index (2B)     |
- * ------------------------------------------------------------------------------------
- *                    SW Producer Classification Cookie (8B)                          |
- * ------------------------------------------------------------------------------------
- * |             Reserved (4B)           |     SW Specific Parameters(4B)             |
- * |                                     |   Index Table Entry |  Prev Index          |
- * ------------------------------------------------------------------------------------
- * -------------------------------------------------------------------------------
- *
- * Dont change below structure definition.
- *
- * It should be same as above(little endian order)
- */
-struct ipa_nat_rule_v2 {
-	uint64_t private_ip:32;
-	uint64_t target_ip:32;
-
-	uint64_t next_index:16;
-	uint64_t public_port:16;
-	uint64_t private_port:16;
-	uint64_t target_port:16;
-
-	uint64_t ip_chksum:16;
-
-	uint64_t uc_activation_index:13;
-	uint64_t out_redirect:1;
-	uint64_t in_redirect:1;
-	uint64_t enable:1;
-
-	uint64_t time_stamp:24;
-	uint64_t protocol:8;
-
-	uint64_t all_pkts_stats_cnt_index:16;
-	uint64_t non_frag_stats_cnt_index:16;
-
-	uint64_t rsvd1:5;
-	uint64_t dst_only:1;
-	uint64_t src_only:1;
-	uint64_t s:1;
-	uint64_t out_allowed:1;
-	uint64_t in_allowed:1;
-	uint64_t conn_tracking:1;
-	uint64_t ucp:1;
-	uint64_t pdn_index:4;
-
-	uint64_t tcp_udp_chksum:16;
-
-    uint64_t sw_prod_classification_cookie;
-
-    /*--------------------------------------------------
-	32 bit sw_spec_params is interpreted as follows
-	------------------------------------
-	|     16 bits     |     16 bits    |
-	------------------------------------
-	|  index table    |  prev index    |
-	|     entry       |                |
-	------------------------------------
-	--------------------------------------------------*/
-	uint64_t prev_index:16;
-	uint64_t indx_tbl_entry:16;
-    uint64_t rsvd3:32;
-};
-
-static inline char* prep_nat_rule_4print_v2(
-	struct ipa_nat_rule_v2* rule_ptr,
-	char*                buf_ptr,
-	uint32_t             buf_sz )
-{
-	if ( rule_ptr && buf_ptr && buf_sz )
-	{
-		snprintf(
-			buf_ptr, buf_sz,
-			"NAT RULE: "
-			"protocol(0x%02X) "
-			"public_port(0x%04X) "
-			"target_ip(0x%08X) "
-			"target_port(0x%04X) "
-			"private_ip(0x%08X) "
-			"private_port(0x%04X) "
-			"pdn_index(0x%02X) "
-			"ip_chksum(0x%04X) "
-			"tcp_udp_chksum(0x%04X) "
-			"in_redirect(0x%02X) "
-			"out_redirect(0x%02X) "
-			"enable(0x%02X) "
-			"time_stamp(0x%08X) "
-			"indx_tbl_entry(0x%04X) "
-			"prev_index(0x%04X) "
-			"next_index(0x%04X)"
-            "conn_tracking(0x%02X) "
-            "non_frag_stats_cnt_index(0x%04X) "
-            "all_pkts_stats_cnt_index(0x%04X) "
-			"out_allowed(0x%01X) "
-			"in_allowed(0x%01X) ",
-			rule_ptr->protocol,
-			rule_ptr->public_port,
-			rule_ptr->target_ip,
-			rule_ptr->target_port,
-			rule_ptr->private_ip,
-			rule_ptr->private_port,
-			rule_ptr->pdn_index,
-			rule_ptr->ip_chksum,
-			rule_ptr->tcp_udp_chksum,
-			rule_ptr->in_redirect,
-			rule_ptr->out_redirect,
-			rule_ptr->enable,
-			rule_ptr->time_stamp,
-			rule_ptr->indx_tbl_entry,
-			rule_ptr->prev_index,
-			rule_ptr->next_index,
-            rule_ptr->conn_tracking,
-            rule_ptr->non_frag_stats_cnt_index,
-            rule_ptr->all_pkts_stats_cnt_index,
-			rule_ptr->out_allowed,
-			rule_ptr->in_allowed );
-	}
-
-	return buf_ptr;
-}
 
 /*
  * ------------------------  NAT Table Entry  -----------------------------------------
@@ -413,7 +214,6 @@ static inline const char *ipa3_nat_mem_in_as_str(
 	case IPA_NAT_MEM_IN_SRAM:
 		return "IPA_NAT_MEM_IN_SRAM";
 	default:
-		/* Default case */
 		break;
 	}
 	return "???";
@@ -454,23 +254,6 @@ typedef struct {
 	uint32_t enable:1;
 } ipa_nat_flags;
 
-/*
-	IPA NAT V2 Flag field is interpreted as follows
-	----------------------------------------------------------------
-	| EN | in_redirect | out_redirect | IPv4 uC activation index    |
-	|[15]|    [14]     |     [13]     |          [12:0]            |
-	----------------------------------------------------------------
-	Bits above map to the Flags(2B) group in struct ipa_nat_rule_v2.
-	Direction allow/conn_tracking/src_only/dst_only/s/ucp/pdn bits are
-	encoded in the separate PDN & uC info field, not in the V2 flags field.
-*/
-typedef struct {
-	uint32_t uc_activation_index:13;
-	uint32_t out_redirect:1;
-	uint32_t in_redirect:1;
-	uint32_t enable:1;
-} ipa_nat_flags_v2;
-
 struct ipa_nat_indx_tbl_rule {
 	uint16_t tbl_entry;
 	uint16_t next_index;
@@ -480,35 +263,13 @@ struct ipa_nat_indx_tbl_meta_info {
 	uint16_t prev_index;
 };
 
-typedef union
-{
-	ipa_table_write_cmd_helper table_write_cmd_helpers[IPA_NAT_TABLE_DMA_CMD_MAX];
-	ipa_table_dma_cmd_helper table_dma_cmd_helpers[IPA_NAT_TABLE_DMA_CMD_MAX];
-} ipa_nat_ip4_table_cmd_helpers;
-
-/* Per-client counter tracking for IPv4 (IPA v7.0+) */
-struct ipv4_client_counter_info {
-	uint32_t private_ip;           /* Client identifier */
-	uint16_t all_pkts_counter_id;  /* All packets counter index (0 = not allocated) */
-	uint16_t non_frag_counter_id;  /* Non-frag counter index (0 = not allocated) */
-	uint32_t all_pkts_ref_count;   /* Number of rules using THIS all_pkts counter */
-	uint32_t non_frag_ref_count;   /* Number of rules using THIS non_frag counter */
-};
-
 struct ipa_nat_ip4_table_cache {
 	uint32_t public_addr;
 	ipa_mem_descriptor mem_desc;
 	ipa_table table;
 	ipa_table index_table;
 	struct ipa_nat_indx_tbl_meta_info *index_expn_table_meta;
-	ipa_nat_ip4_table_cmd_helpers table_cmd_helpers;
-
-	/* Counter management fields (IPA v7.0+) */
-#ifdef CONFIG_ECM_CONVERGENCE
-	struct ipv4_client_counter_info client_counters[IPA_NAT_CT_STATS_MAX_CLIENTS];
-	uint32_t num_client_counters;
-	spinlock_t counter_lock;
-#endif
+	ipa_table_dma_cmd_helper table_dma_cmd_helpers[IPA_NAT_TABLE_DMA_CMD_MAX];
 };
 
 struct ipa_nat_cache {
@@ -522,31 +283,23 @@ int ipa_nati_add_ipv4_tbl(
 	uint32_t    public_ip_addr,
 	const char *mem_type_ptr,
 	uint16_t    number_of_entries,
-	uint32_t   *tbl_hdl);
+	uint32_t   *table_hanle);
 
 int ipa_nati_del_ipv4_table(uint32_t tbl_hdl);
 
-int ipa_nati_query_timestamp_redirect(uint32_t  tbl_hdl,
+int ipa_nati_query_timestamp(uint32_t  tbl_hdl,
 				uint32_t  rule_hdl,
-				uint32_t  *time_stamp,
-				uint32_t  *redirect);
+				uint32_t  *time_stamp);
 
 int ipa_nati_modify_pdn(struct ipa_ioc_nat_pdn_entry *entry);
 
 int ipa_nati_get_pdn_index(uint32_t public_ip, uint8_t *pdn_index);
-
-int ipa_nati_get_pdn_public_ip(uint8_t pdn_index, uint32_t *public_ip);
 
 int ipa_nati_alloc_pdn(ipa_nat_pdn_entry *pdn_info, uint8_t *pdn_index);
 
 int ipa_nati_get_pdn_cnt(void);
 
 int ipa_nati_dealloc_pdn(uint8_t pdn_index);
-
-int ipa_nati_add_ipv4_rule_v2(uint32_t tbl_hdl,
-				const ipa_nat_ipv4_rule_v2 *clnt_rule,
-				uint32_t *rule_hdl);
-
 
 int ipa_nati_add_ipv4_rule(uint32_t tbl_hdl,
 				const ipa_nat_ipv4_rule *clnt_rule,
@@ -566,13 +319,10 @@ int ipa_nati_copy_ipv4_tbl(
 	uint32_t          dst_tbl_hdl,
 	ipa_table_walk_cb copy_cb );
 
-int ipa_nati_timestamp_flush(uint32_t  tbl_hdl);
-
 typedef enum
 {
-	USE_NAT_TABLE    = 0,
-	USE_INDEX_TABLE  = 1,
-	USE_NAT_TABLE_V2 = 2,
+	USE_NAT_TABLE   = 0,
+	USE_INDEX_TABLE = 1,
 
 	USE_MAX
 } WhichTbl2Use;
@@ -600,7 +350,7 @@ typedef struct
 	uint32_t tot_chains;
 	uint32_t min_chain_len;
 	uint32_t max_chain_len;
-	// uint32_t avg_chain_len;
+	float    avg_chain_len;
 } ipa_nati_tbl_stats;
 
 int ipa_nati_ipv4_tbl_stats(
@@ -634,11 +384,10 @@ int ipa_NATI_ipv4_tbl_stats(
 	ipa_nati_tbl_stats* nat_stats_ptr,
 	ipa_nati_tbl_stats* idx_stats_ptr );
 
-int ipa_NATI_query_timestamp_redirect(
+int ipa_NATI_query_timestamp(
 	uint32_t  tbl_hdl,
 	uint32_t  rule_hdl,
-	uint32_t* time_stamp,
-	uint32_t* redirect);
+	uint32_t* time_stamp);
 
 int ipa_NATI_add_ipv4_rule(
 	uint32_t                 tbl_hdl,
@@ -652,41 +401,4 @@ int ipa_NATI_del_ipv4_rule(
 int ipa_NATI_post_ipv4_init_cmd(
 	uint32_t tbl_hdl );
 
-
-/*======= The following functions are relevant starting IPAv7 ======= */
-
-int ipa_NATI_del_ipv4_rule_v2(
-	uint32_t tbl_hdl,
-	uint32_t rule_hdl);
-
-int ipa_NATI_add_ipv4_rule_v2(
-	uint32_t                    tbl_hdl,
-	const ipa_nat_ipv4_rule_v2* clnt_rule,
-	uint32_t*                   rule_hdl);
-
-int ipa_NATI_timestamp_flush(uint32_t  tbl_hdl);
-
-int ipa_nat_take_mutex(void);
-int ipa_nat_give_mutex(void);
-
-#ifdef CONFIG_ECM_CONVERGENCE
-/**
- * ipa_nati_alloc_counter_v4() - Internal implementation for counter allocation
- */
-int ipa_nati_alloc_counter_v4(
-	uint32_t table_handle,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t *counter_id);
-
-/**
- * ipa_nati_free_counter_v4() - Internal implementation for counter deallocation
- */
-int ipa_nati_free_counter_v4(
-	uint32_t table_handle,
-	uint32_t private_ip,
-	bool is_all_pkts,
-	uint16_t counter_id);
-#endif /* CONFIG_ECM_CONVERGENCE */
-
-#endif/* if not defined IPA_NAT_DRVI_H */
+#endif /* #ifndef IPA_NAT_DRVI_H */

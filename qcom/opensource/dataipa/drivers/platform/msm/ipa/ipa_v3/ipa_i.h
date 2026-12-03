@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
+ *
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
@@ -19,15 +20,12 @@
 #include <linux/interrupt.h>
 #include <linux/netdevice.h>
 #include "ipa.h"
-#include <linux/ipa_wdi3.h>
 #include <linux/ipa_usb.h>
-#include <linux/ipa_qdss.h>
+#include "ipa_qdss.h"
 #include <linux/iommu.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0))
-#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
 #include <linux/qcom-iommu-util.h>
-#endif
 #endif
 #include <linux/platform_device.h>
 #include <linux/firmware.h>
@@ -40,19 +38,12 @@
 #include "ipa_uc_offload_i.h"
 #include "ipa_pm.h"
 #include "ipa_defs.h"
-#if defined(CONFIG_IPA_IPSEC)
-#include "ipa_ipsec.h"
-#endif
+#include "ipa_opt_log.h"
 #include <linux/mailbox_client.h>
-#include <linux/soc/qcom/qcom_aoss.h>
+#include <linux/mailbox/qmp.h>
 #include <linux/rmnet_ipa_fd_ioctl.h>
-#include <linux/mhi_dma.h>
 #include "ipa_uc_holb_monitor.h"
-#if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
 #include <soc/qcom/minidump.h>
-#endif
-#include "ipa_stats.h"
-#include "ipa_rc.h"
 
 #define IPA_DEV_NAME_MAX_LEN 15
 #define DRV_NAME "ipa"
@@ -75,27 +66,10 @@
 #define MTU_BYTE 1500
 
 #define IPA_EP_NOT_ALLOCATED (-1)
-#define IPA3_MAX_NUM_PIPES 46
-#define IPA_INVALID_PIPE_IDX 0xFF
+#define IPA3_MAX_NUM_PIPES 31
 #define IPA5_PIPES_NUM 36
-#define IPA6_PIPES_NUM 50
-#define IPA7_PIPES_NUM 75
-#define IPA6_PROD_PIPES_NUM 22
-#define IPA7_PROD_PIPES_NUM 32
+#define IPA5_PIPE_REG_NUM 2
 #define IPA5_MAX_NUM_PIPES (IPA5_PIPES_NUM)
-#define IPA6_MAX_NUM_PIPES (IPA6_PIPES_NUM)
-#define IPA7_MAX_NUM_PIPES (IPA7_PIPES_NUM)
-#define IPA_MAX_NUM_PIPES IPA7_MAX_NUM_PIPES
-#define IPA_PROD_PIPES_NUM IPA7_PROD_PIPES_NUM
-#define IPA_APPS_IN_PIPES_NUM 9 // number of pipes from IPA to APPs
-#define IPA6_NXT_FLT_TBL_Q6_NUM 1
-#define IPA6_NXT_FLT_TBL_START (60) // we want make it (IPA6_PROD_PIPES_NUM) later
-#define IPA6_NXT_FLT_TBL_END (60) // we want make it (IPA6_PROD_PIPES_NUM) later
-#define IPA_IS_NXT_FLT(x) (x >= IPA6_NXT_FLT_TBL_START && x <= IPA6_NXT_FLT_TBL_END)
-#define IPA6_Q6_NXT_FLT_TBL_START (47) // we want to include it in the above
-#define IPA6_Q6_NXT_FLT_TBL_END (47) // we want to include it in the above
-#define IPA_IS_Q6_NXT_FLT(x) (x >= IPA6_Q6_NXT_FLT_TBL_START && x <= IPA6_Q6_NXT_FLT_TBL_END)
-#define IPA_MAX_FLT_TBLS 64
 #define IPA_SYS_DESC_FIFO_SZ 0x800
 #define IPA_SYS_TX_DATA_DESC_FIFO_SZ 0x1000
 #define IPA_SYS_TX_DATA_DESC_FIFO_SZ_8K 0x2000
@@ -116,65 +90,15 @@
 #define IPA_HOLB_TMR_DIS 0x0
 #define IPA_HOLB_TMR_EN 0x1
 #define IPA_HOLB_TMR_VAL_4_5 31
+#define IPA_IMM_IP_PACKET_INIT_EX_CMD_NUM (IPA5_MAX_NUM_PIPES + 1)
 
-/* HOLB discard window for an ETH QoS TX pipe, by relative priority. Tables are
- * private to ipa_eth_i.c; this is the only accessor. */
-u32 ipa3_eth_qos_holb_tmr_uS(u8 priority);
-
-/*
- * + 1: shared slot for ICMP/IPsec-encap traffic that never carries a
- *      PACKET_INIT_EX SW classification cookie ("eth" shared slot).
- * + 1: shared slot for ICMP and non-GSO ULSO traffic that does carry a
- *      cookie ("wlan" shared slot), kept separate so cookie-bearing
- *      WLAN traffic never contends with the no-cookie slot's lock.
- */
-#define IPA_IMM_IP_PACKET_INIT_EX_CMD_NUM (IPA_MAX_NUM_PIPES + 2)
-
-#define IPA_Q6_RT_START_ID 768
-#define IPA_Q6_FLT_START_ID 512
 #define IPA_Q6_FNR_START_IDX (128)
-#define IPA_Q6_FNR_MAX_START_IDX (54)
-#define IPA_Q6_FNR_IDX_CNT (52)
-#define IPA_Q6_FNR_MAX_IDX_CNT (200)
+#define IPA_Q6_FNR_IDX_CNT (68)
 #define IPA_Q6_FNR_END_IDX (IPA_Q6_FNR_START_IDX+IPA_Q6_FNR_IDX_CNT-1)
-#define IPA_Q6_FNR_MAX_END_IDX (IPA_Q6_FNR_MAX_START_IDX+IPA_Q6_FNR_MAX_IDX_CNT-1)
 #define IPA_Q6_FNR_STATS_SIZE (IPA_Q6_FNR_IDX_CNT * 16)
-#define IPA_Q6_FNR_MAX_STATS_SIZE (IPA_Q6_FNR_MAX_IDX_CNT * 16)
 #define IPA_MPM_MAX_RING_LEN 64
 #define IPA_MAX_TETH_AGGR_BYTE_LIMIT 24
 #define IPA_MPM_MAX_UC_THRESH 4
-#define IPA_MAX_RT_RULE_ID 1023
-/* Single rt rule_id shared by every client routing rule the backend installs
- * (LAN, LAN2LAN, eth-backhaul, QoS), so N rules cost one id instead of N.
- * Must be >= IPA_Q6_RT_START_ID (below the auto-allocator range) and
- * strictly below IPA_MAX_RT_RULE_ID: 1023 is the reserved all-ones rule_id
- * and using it panics the kernel in ipahal_fltrt.c at commit time.
- */
-#define IPA_SHARED_RT_RULE_ID (IPA_MAX_RT_RULE_ID - 1)
-static_assert(IPA_SHARED_RT_RULE_ID < IPA_MAX_RT_RULE_ID,
-	"IPA_SHARED_RT_RULE_ID must avoid the reserved all-ones rule_id");
-static_assert(IPA_SHARED_RT_RULE_ID >= IPA_Q6_RT_START_ID,
-	"IPA_SHARED_RT_RULE_ID must not collide with the auto-allocator range");
-#define IPA_CT_TBL_CANARY_SIZE 40
-#define IPA_MAX_TRAFFIC_CLASSES 16
-
-/* Cap on cached QoS rule configs (qos_config_list); a non-duplicate ADD
- * beyond this is rejected. */
-#define IPA_MAX_QOS_CACHE_RULES 250
-
-#define NON_IHL_EQ_OFFSET_FROM_L2(x) (x | 0x80)
-#define NON_IHL_EQ_OFFSET_FROM_L3(x) (x & 0x7F)
-#define IHL_EQ_OFFSET_FROM_L3(x) (x | 0x80)
-#define IHL_EQ_OFFSET_FROM_L4(x) (x & 0x7F)
-
-#define IPA_AP_CB_WLAN_END_MAPPING 0x20000000
-
-#define NUM_VARS_FOR_BITS(type, bits) \
-	(((bits) + (sizeof(type) * BITS_PER_BYTE - 1)) / (sizeof(type) * BITS_PER_BYTE))
-
-#define IPA_EP_ARR_SIZE NUM_VARS_FOR_BITS(u32, IPA7_PIPES_NUM)
-#define IPA_EP_PER_REG 32
-
 
 /* ULSO Constants */
 enum {
@@ -185,9 +109,6 @@ enum {
 };
 
 #define QMAP_HDR_LEN 8
-
-/* Name of the common empty (hdr_len=0) HPC header shared by ULSO CONS pipes */
-#define IPA_ULSO_EMPTY_HDR_NAME "ipa_ulso_empty"
 
 #define IPA_HOLB_TMR_DIS 0x0
 #define IPA_HOLB_TMR_EN 0x1
@@ -217,17 +138,20 @@ enum {
 #define IPA_MAX_NAPI_SORT_PAGE_THRSHLD 3
 #define IPA_MAX_PAGE_WQ_RESCHED_TIME 2
 
+#define MAX_RETRY_ALLOC 10
+#define ALLOC_MIN_SLEEP_RX 50000
+#define ALLOC_MAX_SLEEP_RX 100000
+
 #define IPA_WDI2_OVER_GSI() (ipa3_ctx->ipa_wdi2_over_gsi \
 		&& (ipa_get_wdi_version() == IPA_WDI_2))
 
-#define WLAN_IPA_CONNECT_EVENT(m) (m == WLAN_STA_CONNECT || \
-	m == WLAN_AP_CONNECT || \
-	m == WLAN_CLIENT_CONNECT_EX || \
-	m == WLAN_CLIENT_CONNECT)
-
-#define WLAN_IPA_DISCONNECT_EVENT(m) (m == WLAN_STA_DISCONNECT || \
-	m == WLAN_AP_DISCONNECT || \
-	m == WLAN_CLIENT_DISCONNECT)
+#define WLAN_IPA_EVENT(m) (m == WLAN_STA_CONNECT || \
+		m == WLAN_AP_CONNECT || \
+		m == WLAN_CLIENT_CONNECT_EX || \
+		m == WLAN_CLIENT_CONNECT || \
+		m == WLAN_STA_DISCONNECT || \
+		m == WLAN_AP_DISCONNECT || \
+		m == WLAN_CLIENT_DISCONNECT)
 
 #define IPADBG(fmt, args...) \
 	do { \
@@ -238,20 +162,14 @@ enum {
 			IPA_IPC_LOGGING(ipa3_ctx->logbuf_low, \
 				DRV_NAME " %s:%d " fmt, ## args); \
 		} \
-		ipa3_diag_log_write(IPA_DIAG_LVL_DBG, DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPADBG_LOW(fmt, args...) \
 	do { \
 		pr_debug(DRV_NAME " %s:%d " fmt, __func__, __LINE__, ## args);\
-		if (ipa3_ctx && ipa3_ctx->logbuf_low) { \
+		if (ipa3_ctx) \
 			IPA_IPC_LOGGING(ipa3_ctx->logbuf_low, \
 				DRV_NAME " %s:%d " fmt, ## args); \
-			ipa3_diag_log_write(IPA_DIAG_LVL_LOW, \
-				DRV_NAME " %s:%d " fmt, \
-				__func__, __LINE__, ## args); \
-		} \
 	} while (0)
 
 #define IPADBG_CLK(fmt, args...) \
@@ -271,8 +189,6 @@ enum {
 			IPA_IPC_LOGGING(ipa3_ctx->logbuf_low, \
 				DRV_NAME " %s:%d " fmt, ## args); \
 		} \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPAERR_RL(fmt, args...) \
@@ -285,8 +201,6 @@ enum {
 			IPA_IPC_LOGGING(ipa3_ctx->logbuf_low, \
 				DRV_NAME " %s:%d " fmt, ## args); \
 		} \
-		ipa3_diag_log_write(IPA_DIAG_LVL_ERR, DRV_NAME " %s:%d " fmt, \
-			__func__, __LINE__, ## args); \
 	} while (0)
 
 #define IPALOG_VnP_ADDRS(ptr) \
@@ -304,6 +218,15 @@ enum {
 		(size_p) = roundup((size) + (pa) - (pa_p), PAGE_SIZE); \
 	} while (0)
 
+#define IPA_EVENT_LOG(fmt, args...) \
+	do { \
+		char log_buffer[256]; \
+		int ret; \
+		snprintf(log_buffer, sizeof(log_buffer), \
+				EVENT_LOG_NAME " %s:%d " fmt, __func__, __LINE__, ## args); \
+		ret = ipa3_send_opt_log_msg(log_buffer); \
+	} while (0)
+
 #define WLAN_AMPDU_TX_EP 15
 #define WLAN_PROD_TX_EP  19
 #define WLAN1_CONS_RX_EP  14
@@ -315,10 +238,8 @@ enum {
 	IPA_MEM_PART(nat_tbl_ofst)
 #define IPA_RAM_NAT_SIZE \
 	IPA_MEM_PART(nat_tbl_size)
-#define IPA_RAM_IPV6CT_OFST \
-	IPA_MEM_PART(ct_tbl_ofst)
-#define IPA_RAM_IPV6CT_SIZE \
-	IPA_MEM_PART(ct_tbl_size)
+#define IPA_RAM_IPV6CT_OFST 0
+#define IPA_RAM_IPV6CT_SIZE 0
 #define IPA_MEM_CANARY_VAL 0xdeadbeef
 
 #define IS_IPV6CT_MEM_DEV(d) \
@@ -349,21 +270,12 @@ enum {
 #define IPA_HDR_BIN3 3
 #define IPA_HDR_BIN4 4
 #define IPA_HDR_BIN5 5
-#define IPA_HDR_BIN6 6
-#define IPA_HDR_BIN_MAX 7
+#define IPA_HDR_BIN_MAX 6
 
 enum hdr_tbl_storage {
 	HDR_TBL_LCL,
-	HDR_TBL_LCL_EXT,
 	HDR_TBL_SYS,
-	HDR_TBL_PROC,
 	HDR_TBLS_TOTAL,
-};
-
-enum hpc_tbl_storage {
-	HPC_TBL_LCL,
-	HPC_TBL_SYS,
-	HPC_TBLS_TOTAL,
 };
 
 #define IPA_HDR_TO_DDR_PATTERN 0x2DDA
@@ -389,11 +301,6 @@ enum hpc_tbl_storage {
 
 #define IPA_GSI_CHANNEL_STOP_MAX_RETRY 10
 #define IPA_GSI_CHANNEL_STOP_PKT_SIZE 1
-
-#define IPA_MSGQ_MIN_SLEEP 10000
-#define IPA_MSGQ_MAX_SLEEP 20000
-#define IPA_MSGQ_MAX_RETRY 20
-
 
 #define IPA_GSI_CHANNEL_EMPTY_MAX_RETRY 15
 #define IPA_GSI_CHANNEL_EMPTY_SLEEP_MIN_USEC (1000)
@@ -442,66 +349,13 @@ enum {
 #define IPA_WDI_CE2_RING_RES           17
 #define IPA_WDI_CE2_DB_RES             18
 #define IPA_WDI_TX2_DB_RES             19
-#define IPA_WDI_RX3_RING_RES           20
-#define IPA_WDI_RX3_RING_RP_RES        21
-#define IPA_WDI_RX3_COMP_RING_RES      22
-#define IPA_WDI_RX3_COMP_RING_WP_RES   23
-#define IPA_WDI_RX4_RING_RES           24
-#define IPA_WDI_RX4_RING_RP_RES        25
-#define IPA_WDI_RX4_COMP_RING_RES      26
-#define IPA_WDI_RX4_COMP_RING_WP_RES   27
-#define IPA_WDI_TX3_RING_RES           28
-#define IPA_WDI_CE3_RING_RES           29
-#define IPA_WDI_CE3_DB_RES             30
-#define IPA_WDI_TX3_DB_RES             31
-#define IPA_WDI_RX5_RING_RES           32
-#define IPA_WDI_RX5_RING_RP_RES        33
-#define IPA_WDI_RX5_COMP_RING_RES      34
-#define IPA_WDI_RX5_COMP_RING_WP_RES   35
-#define IPA_WDI_RX6_RING_RES           36
-#define IPA_WDI_RX6_RING_RP_RES        37
-#define IPA_WDI_RX6_COMP_RING_RES      38
-#define IPA_WDI_RX6_COMP_RING_WP_RES   39
-#define IPA_WDI_MAX_RES                40
+#define IPA_WDI_MAX_RES                20
 
-#define IPA_WDI3_TX2_DIR	4
-#define IPA_WDI3_TX3_DIR	5
-#define IPA_WDI3_RX2_DIR	6
-#define IPA_WDI3_RX3_DIR	7
-#define IPA_WDI3_RX4_DIR	8
-#define IPA_WDI3_RX5_DIR	9
-#define IPA_WDI3_RX6_DIR	10
-
-/* ipa_tiering_mode - Enable/Disable IPA HW features. */
-#define	IPA_TIERING_DISABLE_NAT 	(1)
-#define	IPA_TIERING_DISABLE_IPSEC 	(1 << 1)
-#define	IPA_TIERING_DISABLE_WIFI 	(1 << 2)
-#define	IPA_TIERING_DISABLE_ETH 	(1 << 3)
-#define	IPA_TIERING_DISABLE_USB 	(1 << 4)
+#define IPA_WDI3_TX2_DIR 4
+#define IPA_WDI3_RX2_DIR 5
 
 /* use QMAP header reserved bit to identify tethered traffic */
 #define IPA_QMAP_TETH_BIT (1 << 30)
-
-/* metadata bit 29 marks backhaul-offloaded (ethernet-backhaul) flows */
-#define IPA_METADATA_BE_FLOW_BIT (1 << 29)
-
-/* global routing table used by NAT/conn-track exception suppression */
-#define IPA_NAT_EXC_RT_TBL_NAME "ipa_nat_exc_rt"
-
-/*
- * LAN side rules of IPA_NAT_EXC_RT_TBL_NAME, installed once at probe by
- * ipa3_setup_nat_exc_rt_lan_rules().  Array order is the HW match order.
- *
- * Every one of them matches on metadata bit 29 (IPA_METADATA_BE_FLOW_BIT), so
- * only backhaul-offloaded flows are steered to the LAN pipes.  rmnet_ipa
- * appends the WAN rules behind these when the WAN comes up.
- */
-enum ipa3_nat_exc_rt_lan_rule {
-	IPA_NAT_EXC_RT_LAN_COAL_TCP = 0,
-	IPA_NAT_EXC_RT_LAN_COAL_UDP,
-	IPA_NAT_EXC_RT_LAN_META_OTHER,
-	IPA_NAT_EXC_RT_LAN_RULES_TOTAL,
-};
 
 #ifdef CONFIG_ARM64
 /* Outer caches unsupported on ARM64 platforms */
@@ -572,9 +426,6 @@ enum ipa3_nat_exc_rt_lan_rule {
  * As new hardware platforms are added into the emulation environment,
  * please add the appropriate paths here for their firmwares.
  */
-
-#define IPA_LOG_MAX_SNAPSHOTS 25
-
 #define IPA_FWS_PATH_4_0     "ipa/4.0/ipa_fws.elf"
 #define IPA_FWS_PATH_3_5_1   "ipa/3.5.1/ipa_fws.elf"
 #define IPA_FWS_PATH_4_5     "ipa/4.5/ipa_fws.elf"
@@ -592,16 +443,148 @@ enum ipa3_nat_exc_rt_lan_rule {
 
 #define IPA_MEM_INIT_VAL 0xFFFFFFFF
 
+#ifdef CONFIG_COMPAT
+#define IPA_IOC_COAL_EVICT_POLICY32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_COAL_EVICT_POLICY, \
+					compat_uptr_t)
+#define IPA_IOC_ADD_HDR32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_ADD_HDR, \
+					compat_uptr_t)
+#define IPA_IOC_DEL_HDR32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_DEL_HDR, \
+					compat_uptr_t)
+#define IPA_IOC_ADD_RT_RULE32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_ADD_RT_RULE, \
+					compat_uptr_t)
+#define IPA_IOC_DEL_RT_RULE32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_DEL_RT_RULE, \
+					compat_uptr_t)
+#define IPA_IOC_ADD_FLT_RULE32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_ADD_FLT_RULE, \
+					compat_uptr_t)
+#define IPA_IOC_DEL_FLT_RULE32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_DEL_FLT_RULE, \
+					compat_uptr_t)
+#define IPA_IOC_GET_RT_TBL32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_GET_RT_TBL, \
+				compat_uptr_t)
+#define IPA_IOC_COPY_HDR32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_COPY_HDR, \
+				compat_uptr_t)
+#define IPA_IOC_QUERY_INTF32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_QUERY_INTF, \
+				compat_uptr_t)
+#define IPA_IOC_QUERY_INTF_TX_PROPS32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_QUERY_INTF_TX_PROPS, \
+				compat_uptr_t)
+#define IPA_IOC_QUERY_INTF_RX_PROPS32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_QUERY_INTF_RX_PROPS, \
+					compat_uptr_t)
+#define IPA_IOC_QUERY_INTF_EXT_PROPS32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_QUERY_INTF_EXT_PROPS, \
+					compat_uptr_t)
+#define IPA_IOC_GET_HDR32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_GET_HDR, \
+				compat_uptr_t)
+#define IPA_IOC_ALLOC_NAT_MEM32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_ALLOC_NAT_MEM, \
+				compat_uptr_t)
+#define IPA_IOC_ALLOC_NAT_TABLE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_ALLOC_NAT_TABLE, \
+				compat_uptr_t)
+#define IPA_IOC_ALLOC_IPV6CT_TABLE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_ALLOC_IPV6CT_TABLE, \
+				compat_uptr_t)
+#define IPA_IOC_V4_INIT_NAT32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_V4_INIT_NAT, \
+				compat_uptr_t)
+#define IPA_IOC_INIT_IPV6CT_TABLE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_INIT_IPV6CT_TABLE, \
+				compat_uptr_t)
+#define IPA_IOC_TABLE_DMA_CMD32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_TABLE_DMA_CMD, \
+				compat_uptr_t)
+#define IPA_IOC_V4_DEL_NAT32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_V4_DEL_NAT, \
+				compat_uptr_t)
+#define IPA_IOC_DEL_NAT_TABLE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_DEL_NAT_TABLE, \
+				compat_uptr_t)
+#define IPA_IOC_DEL_IPV6CT_TABLE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_DEL_IPV6CT_TABLE, \
+				compat_uptr_t)
+#define IPA_IOC_NAT_MODIFY_PDN32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_NAT_MODIFY_PDN, \
+				compat_uptr_t)
+#define IPA_IOC_GET_NAT_OFFSET32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_GET_NAT_OFFSET, \
+				compat_uptr_t)
+#define IPA_IOC_PULL_MSG32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_PULL_MSG, \
+				compat_uptr_t)
+#define IPA_IOC_RM_ADD_DEPENDENCY32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_RM_ADD_DEPENDENCY, \
+				compat_uptr_t)
+#define IPA_IOC_RM_DEL_DEPENDENCY32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_RM_DEL_DEPENDENCY, \
+				compat_uptr_t)
+#define IPA_IOC_GENERATE_FLT_EQ32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_GENERATE_FLT_EQ, \
+				compat_uptr_t)
+#define IPA_IOC_QUERY_RT_TBL_INDEX32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_QUERY_RT_TBL_INDEX, \
+				compat_uptr_t)
+#define IPA_IOC_WRITE_QMAPID32  _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_WRITE_QMAPID, \
+				compat_uptr_t)
+#define IPA_IOC_MDFY_FLT_RULE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_MDFY_FLT_RULE, \
+				compat_uptr_t)
+#define IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_ADD32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_NOTIFY_WAN_UPSTREAM_ROUTE_ADD, \
+				compat_uptr_t)
+#define IPA_IOC_NOTIFY_WAN_UPSTREAM_ROUTE_DEL32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_NOTIFY_WAN_UPSTREAM_ROUTE_DEL, \
+				compat_uptr_t)
+#define IPA_IOC_NOTIFY_WAN_EMBMS_CONNECTED32 _IOWR(IPA_IOC_MAGIC, \
+					IPA_IOCTL_NOTIFY_WAN_EMBMS_CONNECTED, \
+					compat_uptr_t)
+#define IPA_IOC_ADD_HDR_PROC_CTX32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_ADD_HDR_PROC_CTX, \
+				compat_uptr_t)
+#define IPA_IOC_DEL_HDR_PROC_CTX32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_DEL_HDR_PROC_CTX, \
+				compat_uptr_t)
+#define IPA_IOC_MDFY_RT_RULE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_MDFY_RT_RULE, \
+				compat_uptr_t)
+#define IPA_IOC_GET_NAT_IN_SRAM_INFO32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_GET_NAT_IN_SRAM_INFO, \
+				compat_uptr_t)
+#define IPA_IOC_APP_CLOCK_VOTE32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_APP_CLOCK_VOTE, \
+				compat_uptr_t)
+#define IPA_IOC_ADD_EoGRE_MAPPING32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_ADD_EoGRE_MAPPING, \
+				compat_uptr_t)
+#define IPA_IOC_DEL_EoGRE_MAPPING32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_DEL_EoGRE_MAPPING, \
+				compat_uptr_t)
+#define IPA_IOC_SET_NAT_EXC_RT_TBL_IDX32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_SET_NAT_EXC_RT_TBL_IDX, \
+				compat_uptr_t)
+#define IPA_IOC_SET_CONN_TRACK_EXC_RT_TBL_IDX32 _IOWR(IPA_IOC_MAGIC, \
+				IPA_IOCTL_SET_CONN_TRACK_EXC_RT_TBL_IDX, \
+				compat_uptr_t)
+#endif /* #ifdef CONFIG_COMPAT */
+
 #define IPA_TZ_UNLOCK_ATTRIBUTE 0x0C0311
 
 #define MBOX_TOUT_MS 100
 
+#define IPA_RULE_CNT_MAX 512
+
 /* miscellaneous for rmnet_ipa and qmi_service */
-#define WWAN_METADATA_SHFT 24
-#define WWAN_METADATA_MASK 0xFF000000
-
-#define IPA_RULE_CNT_MAX 0xFFFFFFFF
-
 enum ipa_type_mode {
 	IPA_HW_TYPE,
 	PLATFORM_TYPE,
@@ -621,8 +604,6 @@ enum ipa_icc_level {
 	IPA_ICC_SVS,
 	IPA_ICC_NOMINAL,
 	IPA_ICC_TURBO,
-	IPA_ICC_TURBO_L1,
-	IPA_ICC_TURBO_L3,
 	IPA_ICC_LVL_MAX,
 };
 
@@ -631,7 +612,6 @@ enum ipa_icc_path {
 	IPA_ICC_LLCC_TO_EBIL,
 	IPA_ICC_IPA_TO_IMEM,
 	IPA_ICC_APSS_TO_IPA,
-	IPA_ICC_IPACOREMASTER_TO_IPACORESLAVE,
 	IPA_ICC_PATH_MAX,
 };
 
@@ -639,78 +619,6 @@ enum ipa_icc_type {
 	IPA_ICC_AB,
 	IPA_ICC_IB,
 	IPA_ICC_TYPE_MAX,
-};
-
-enum flt_rule_category {
-	IPA_FLT_RULE_CAT_NONE,
-	IPA_FLT_RULE_CAT_SW,
-	IPA_FLT_RULE_CAT_DEFAULT,
-	IPA_FLT_RULE_CAT_LAN2LAN,
-	IPA_FLT_RULE_CAT_PRIVATE_SUBNET,
-	IPA_FLT_RULE_CAT_MTU,
-	IPA_FLT_RULE_CAT_ETH_BH_CATCHALL,
-	IPA_FLT_RULE_CAT_UPLINK,
-	IPA_FLT_RULE_CAT_XLAT,
-	IPA_FLT_RULE_CAT_DOWNLINK,
-	IPA_FLT_RULE_CAT_MAX
-};
-
-enum rule_sub_category {
-	IPA_RULE_SUB_CAT_NONE,
-	IPA_RULE_PRIORITY_0,
-	IPA_RULE_PRIORITY_1,
-	IPA_RULE_PRIORITY_2,
-	IPA_RULE_PRIORITY_3,
-	IPA_RULE_PRIORITY_4,
-	IPA_RULE_PRIORITY_5,
-	IPA_RULE_PRIORITY_6,
-	IPA_RULE_PRIORITY_7,
-	IPA_RULE_PRIORITY_8,
-	IPA_RULE_PRIORITY_9,
-	IPA_RULE_PRIORITY_10,
-	IPA_RULE_PRIORITY_11,
-	IPA_RULE_PRIORITY_12,
-	IPA_RULE_PRIORITY_13,
-	IPA_RULE_PRIORITY_14,
-	IPA_RULE_PRIORITY_15,
-	IPA_RULE_PRIORITY_16,
-	IPA_RULE_PRIORITY_17,
-	IPA_RULE_PRIORITY_18,
-	IPA_RULE_PRIORITY_19,
-	IPA_RULE_PRIORITY_20,
-	IPA_RULE_PRIORITY_21,
-	IPA_RULE_PRIORITY_22,
-	IPA_RULE_PRIORITY_23,
-	IPA_RULE_PRIORITY_24,
-	IPA_RULE_PRIORITY_25,
-	IPA_RULE_PRIORITY_26,
-	IPA_RULE_PRIORITY_27,
-	IPA_RULE_PRIORITY_28,
-	IPA_RULE_PRIORITY_29,
-	IPA_RULE_PRIORITY_30,
-	IPA_RULE_PRIORITY_31,
-	IPA_RULE_SUB_CAT_MAX
-};
-
-/* QoS uses two non-overlapping sub_cat bands so autonomous filters always
- * sort behind user filters: user rules take IPA_RULE_PRIORITY_0 + tc,
- * autonomous rules IPA_RULE_SUB_CAT_MAX + tc (see
- * ipa_be_qos_install_one_rule()). The autonomous band deliberately lies
- * above the last named enumerator; do not add a sub_cat range check
- * without accounting for it.
- */
-static_assert(IPA_RULE_PRIORITY_0 + IPA_MAX_TRAFFIC_CLASSES <=
-	      IPA_RULE_SUB_CAT_MAX,
-	"rule_sub_category needs IPA_MAX_TRAFFIC_CLASSES priority slots for the "
-	"user QoS band");
-
-enum rt_rule_category {
-	IPA_RT_RULE_CAT_NONE,
-	IPA_RT_RULE_CAT_QOS,
-	IPA_RT_RULE_CAT_LAN2LAN,
-	IPA_RT_RULE_CAT_CLIENT,
-	IPA_RT_RULE_CAT_CATCH_ALL,
-	IPA_RT_RULE_CAT_MAX
 };
 
 #define IPA_ICC_MAX (IPA_ICC_PATH_MAX*IPA_ICC_TYPE_MAX)
@@ -757,12 +665,6 @@ struct ipa3_client_names {
 	int length;
 };
 
-struct ipa_smmu_cb_mapping {
-	phys_addr_t m_pa;
-	unsigned long m_iova;
-	size_t m_size;
-};
-
 struct ipa_smmu_cb_ctx {
 	bool valid;
 	struct device *dev;
@@ -776,12 +678,6 @@ struct ipa_smmu_cb_ctx {
 	bool shared;
 	bool is_cache_coherent;
 	bool done;
-	/**
-	 * todo: make this a list.
-	 */
-	struct ipa_smmu_cb_mapping
-		m_map[IPA_ETH_INST_ID_MAX]
-		[IPA_ETH_PIPE_DIR_MAX][IPA_ETH_MAX_TX_DMA_CHANNEL_QOS];
 };
 
 /**
@@ -874,16 +770,6 @@ struct ipa_rt_rule_add_ext_i {
 };
 
 /**
- * struct ipa3_init_flt_rule_hdl - node for init filter rule handle list
- * @link: list node
- * @hdl: filter rule handle
- */
-struct ipa3_init_flt_rule_hdl {
-	struct list_head link;
-	u32 hdl;
-};
-
-/**
  * struct ipa3_flt_entry - IPA filtering table entry
  * @link: entry's link in global filtering enrties list
  * @rule: filter rule
@@ -897,7 +783,6 @@ struct ipa3_init_flt_rule_hdl {
  * @rule_id: rule 10bit ID to be returned in packet status
  * @cnt_idx: stats counter index
  * @ipacm_installed: indicate if installed by ipacm
- * @ip_type: IP type (IPv4 or IPv6) for this filter entry
  */
 struct ipa3_flt_entry {
 	struct list_head link;
@@ -909,51 +794,8 @@ struct ipa3_flt_entry {
 	int id;
 	u16 prio;
 	u16 rule_id;
-	u16 cnt_idx;
+	u8 cnt_idx;
 	bool ipacm_installed;
-	u32 flt_hdl;
-	enum flt_rule_category cat;
-	enum rule_sub_category sub_cat;
-	enum ipa_ip_type ip_type;
-};
-
-/**
- * struct ipa3_lan2lan_ep_hdl - one endpoint holding a lan2lan HW rule
- * @link:    link into the owning ipa3_lan2lan_flt_ref's @ep_list
- * @ep:      IPA endpoint (physical pipe) the rule is installed on
- * @flt_hdl: HW filter rule handle to delete when the last ref drops
- *
- * The lan2lan HW rule is keyed on the physical pipe. On a WLAN AP many
- * client interfaces map to one pipe, so a single (dst, ip_type) can have a
- * rule on several distinct eps. One of these nodes exists per ep that
- * currently holds the rule for the parent (dst, ip_type).
- */
-struct ipa3_lan2lan_ep_hdl {
-	struct list_head link;
-	int ep;
-	int flt_hdl;
-};
-
-/**
- * struct ipa3_lan2lan_flt_ref - global per-(dst host IP, ip type) lan2lan refcount
- * @link:       link into the global ipa3_ctx->lan2lan_flt_list
- * @ip_type:    IPv4 or IPv6
- * @dst_addr:   destination host IP (word 0 for v4; all 4 words for v6)
- * @global_ref: number of live connections to this dst host across all eps
- * @ep_list:    struct ipa3_lan2lan_ep_hdl nodes - the eps that physically
- *              hold the HW rule for this dst
- *
- * lan2lan filters are refcounted globally per (dst host IP, ip type). Each
- * connection bumps @global_ref; the HW rule is installed on an ep only when
- * that ep does not yet hold it (@ep_list is the presence set). When
- * @global_ref reaches 0 the rule is torn down on every ep in @ep_list.
- */
-struct ipa3_lan2lan_flt_ref {
-	struct list_head link;
-	enum ipa_ip_type ip_type;
-	u32 dst_addr[4];
-	u32 global_ref;
-	struct list_head ep_list;
 };
 
 /**
@@ -1008,7 +850,6 @@ struct ipa3_rt_tbl {
  * @user_deleted: is the header deleted by the user?
  * @ipacm_installed: indicate if installed by ipacm
  * @is_lcl: is the entry in the SRAM?
- * @in_apps_headers_ext: header is in headers extension section in SRAM?
  */
 struct ipa3_hdr_entry {
 	struct list_head link;
@@ -1018,8 +859,6 @@ struct ipa3_hdr_entry {
 	char name[IPA_RESOURCE_NAME_MAX];
 	enum ipa_hdr_l2_type type;
 	u8 is_partial;
-	bool is_hdr_proc_ctx;
-	dma_addr_t phys_base;
 	struct ipa3_hdr_proc_ctx_entry *proc_ctx;
 	struct ipa_hdr_offset_entry *offset_entry;
 	u32 ref_cnt;
@@ -1029,7 +868,6 @@ struct ipa3_hdr_entry {
 	bool user_deleted;
 	bool ipacm_installed;
 	bool is_lcl;
-	bool in_apps_headers_ext;
 };
 
 /**
@@ -1082,19 +920,13 @@ struct ipa3_hdr_proc_ctx_entry {
 	enum ipa_hdr_proc_type type;
 	struct ipa_l2tp_hdr_proc_ctx_params l2tp_params;
 	struct ipa_eogre_hdr_proc_ctx_params eogre_params;
-	struct ipa_ipsec_params ipsec_params;
 	struct ipa_eth_II_to_eth_II_ex_procparams generic_params;
-	struct ipa_wwan_to_eth_II_ex_procparams generic_params_v2;
-	struct ipa_producer_cookie_procparams cookie_params;
-	struct ipa_pdn_dscp_procparams pdn_dscp_params;
-	bool is_cookie_valid;
 	struct ipa3_hdr_proc_ctx_offset_entry *offset_entry;
 	struct ipa3_hdr_entry *hdr;
 	u32 ref_cnt;
 	int id;
 	bool user_deleted;
 	bool ipacm_installed;
-	bool is_lcl;
 };
 
 /**
@@ -1173,10 +1005,8 @@ struct ipa3_rt_entry {
 	u16 prio;
 	u16 rule_id;
 	u16 rule_id_valid;
-	u16 cnt_idx;
+	u8 cnt_idx;
 	bool ipacm_installed;
-	enum rt_rule_category cat;
-	enum rule_sub_category sub_cat;
 };
 
 /**
@@ -1296,11 +1126,8 @@ struct ipa3_ep_context {
 	atomic_t avail_fifo_desc;
 	u32 dflt_flt4_rule_hdl;
 	u32 dflt_flt6_rule_hdl;
-	struct list_head init_flt4_rule_hdl_list; /* fragment, TCP SYN, ICMP, multicast, broadcast */
-	struct list_head init_flt6_rule_hdl_list; /* fragment, TCP SYN (eq), ICMPv6, multicast, link-scoped, IETF, unique local */
-	/* Populated by echo 1 > /sys/kernel/debug/ipa/sw_routing; drained by echo 0. */
-	struct list_head sw_routing_flt4_hdl_list;
-	struct list_head sw_routing_flt6_hdl_list;
+	u32 dl_flt4_rule_hdl;
+	u32 dl_flt6_rule_hdl;
 	bool skip_ep_cfg;
 	bool keep_ipa_awake;
 	struct ipa3_wlan_stats wstats;
@@ -1310,8 +1137,6 @@ struct ipa3_ep_context {
 	u32 qmi_request_sent;
 	u32 eot_in_poll_err;
 	bool ep_delay_set;
-	bool ast_update;
-	void (*ast_notify)(void *client_priv, unsigned long data);
 
 	/* sys MUST be the last element of this struct */
 	struct ipa3_sys_context *sys;
@@ -1431,7 +1256,6 @@ struct ipa3_sys_context {
 	u32 page_order;
 	bool ext_ioctl_v2;
 	bool common_buff_pool;
-	struct ipa3_sys_context *common_sys;
 	atomic_t page_avilable;
 	u32 napi_sort_page_thrshld_cnt;
 
@@ -1449,10 +1273,9 @@ struct ipa3_sys_context {
 	u32 pm_hdl;
 	struct ipa3_page_repl_ctx *page_recycle_repl;
 	struct workqueue_struct *freepage_wq;
-	unsigned int napi_sch_cnt;
-	unsigned int napi_comp_cnt;
 	struct delayed_work freepage_work;
 	struct tasklet_struct tasklet_find_freepage;
+	struct ipa3_sys_context *common_sys;
 	/* ordering is important - other immutable fields go below */
 };
 
@@ -1685,41 +1508,6 @@ struct ipa3_nat_mem_loc_data {
 };
 
 /**
- * struct ipa3_ct_mem_loc_data - memory specific info per table memory type
- * @is_mapped: has the memory been mapped?
- * @io_vaddr: the virtual address in the sram memory
- * @vaddr: the virtual address in the system memory
- * @dma_handle: the system memory DMA handle
- * @phys_addr: physical sram memory location
- * @table_alloc_size: size (bytes) of table
- * @table_entries: number of entries in table
- * @expn_table_entries: number of entries in expansion table
- * @base_address: same as vaddr above
- * @base_table_addr: base table address
- * @expansion_table_addr: base table's expansion table address
- */
-struct ipa3_ct_mem_loc_data {
-	bool          is_mapped;
-
-	void __iomem *io_vaddr;
-
-	void         *vaddr;
-	dma_addr_t    dma_handle;
-
-	unsigned long phys_addr;
-
-	size_t        table_alloc_size;
-
-	u32           table_entries;
-	u32           expn_table_entries;
-
-	void         *base_address;
-
-	char         *base_table_addr;
-	char         *expansion_table_addr;
-};
-
-/**
  * struct ipa3_nat_mem - IPA NAT memory description
  * @dev: the memory device structure
  * @public_ip_addr: ip address of nat table
@@ -1756,30 +1544,9 @@ struct ipa3_nat_mem {
 /**
  * struct ipa3_ipv6ct_mem - IPA IPv6 connection tracking memory description
  * @dev: the memory device structure
- * @is_tmp_mem_allocated: indicate if tmp mem has been allocated
- * @last_alloc_loc: last memory type allocated
- * @active_table: which table memory type is currently active
- * @switch2ddr_cnt: how many times we've switched focust to ddr
- * @switch2sram_cnt: how many times we've switched focust to sram
- * @ddr_in_use: is there table in ddr
- * @sram_in_use: is there table in sram
- * @mem_loc: memory specific info per table memory type
  */
 struct ipa3_ipv6ct_mem {
 	struct ipa3_nat_ipv6ct_common_mem dev; /* this item must be first */
-
-	bool                         is_tmp_mem_allocated;
-
-	enum ipa3_nat_mem_in         last_alloc_loc;
-
-	enum ipa3_nat_mem_in         active_table;
-	u32                          switch2ddr_cnt;
-	u32                          switch2sram_cnt;
-
-	bool                         ddr_in_use;
-	bool                         sram_in_use;
-
-	struct ipa3_ct_mem_loc_data mem_loc[IPA_NAT_MEM_IN_MAX];
 };
 
 /**
@@ -1852,9 +1619,8 @@ struct lan_coal_stats {
 struct ipa3_stats {
 	u32 tx_sw_pkts;
 	u32 tx_hw_pkts;
-	u32 tx_queue_fail_pkts;
 	u32 rx_pkts;
-	u32 rx_excp_pkts[MAX_RC_CLIENTS][IPAHAL_PKT_STATUS_EXCEPTION_MAX];
+	u32 rx_excp_pkts[IPAHAL_PKT_STATUS_EXCEPTION_MAX];
 	u32 rx_repl_repost;
 	u32 tx_pkts_compl;
 	u32 rx_q_len;
@@ -1864,10 +1630,8 @@ struct ipa3_stats {
 	u32 aggr_close;
 	u32 wan_aggr_close;
 	u32 wan_rx_empty;
-	u32 wan_rx_empty_ipsec;
 	u32 wan_rx_empty_coal;
 	u32 wan_repl_rx_empty;
-	u32 wan_repl_rx_empty_ipsec;
 	u32 rmnet_ll_rx_empty;
 	u32 rmnet_ll_repl_rx_empty;
 	u32 lan_rx_empty;
@@ -1878,23 +1642,12 @@ struct ipa3_stats {
 	u32 flow_enable;
 	u32 flow_disable;
 	u32 tx_non_linear;
-	u32 ulso_tx_wlan_gso_pkts;
-	u32 ulso_tx_wlan_nongso_pkts;
-	u32 ulso_tx_eth_gso_pkts;
-	u32 ulso_tx_nongso_pkts;
-	u32 ulso_tx_icmp_wlan_pkts;
-	u32 ulso_tx_icmp_eth_pkts;
-	u32 ulso_wlan_pm_fail_pkts;
-	u32 ulso_wlan_tx_fail_pkts;
-	u32 ulso_eth_tx_fail_pkts;
-	u32 dma_map_recycle;
-	u32 dma_map_new;
 	u32 rx_page_drop_cnt;
 	u64 lower_order;
 	u32 pipe_setup_fail_cnt;
-	struct ipa3_page_recycle_stats page_recycle_stats[IPA_APPS_IN_PIPES_NUM];
-	struct ipa3_cache_recycle_stats cache_recycle_stats[IPA_APPS_IN_PIPES_NUM];
-	u64 page_recycle_cnt[IPA_APPS_IN_PIPES_NUM][IPA_PAGE_POLL_THRESHOLD_MAX];
+	struct ipa3_page_recycle_stats page_recycle_stats[3];
+	struct ipa3_cache_recycle_stats cache_recycle_stats[3];
+	u64 page_recycle_cnt[3][IPA_PAGE_POLL_THRESHOLD_MAX];
 	atomic_t num_buff_above_thresh_for_def_pipe_notified;
 	atomic_t num_buff_above_thresh_for_coal_pipe_notified;
 	atomic_t num_buff_below_thresh_for_def_pipe_notified;
@@ -1903,14 +1656,12 @@ struct ipa3_stats {
 	atomic_t num_buff_below_thresh_for_ll_pipe_notified;
 	atomic_t num_free_page_task_scheduled;
 	struct lan_coal_stats coal;
-	u64 num_sort_tasklet_sched[IPA_APPS_IN_PIPES_NUM];
+	u64 num_sort_tasklet_sched[3];
 	u64 num_of_times_wq_reschd;
 	u64 page_recycle_cnt_in_tasklet;
 	u32 ttl_cnt;
-#if defined(CONFIG_IPA_IPSEC)
-	atomic_t ipsec_enacp_excp;
-	atomic_t ipsec_decap_excp;
-#endif
+	u64 ssr_mem_alloc_atomic;
+	u64 ssr_mem_alloc_non_atomic;
 };
 
 /* offset for each stats */
@@ -1962,7 +1713,6 @@ enum ipa_ees {
 	IPA_EE_AP = 0,
 	IPA_EE_Q6 = 1,
 	IPA_EE_UC = 2,
-	IPA_EE_V2X = 4,
 };
 
 /**
@@ -2032,8 +1782,6 @@ enum ipa3_hw_flags {
  * @uc_error_timestamp: tag timer sampled after uC crashed
  * @ipa_use_uc_holb_monitor: Indicates if uC HOLB feature is enabled
  * @ipa_holb_monitor: Struct with all info needed for uC HOLB feature
- * @curr_cmd: If cesta_enable it has the last MHI channel info sent to uC.
- * @ipsec_next_iv_wa_ready: Boolean to indicate the NextIV uC readiness
  */
 struct ipa3_uc_ctx {
 	bool uc_inited;
@@ -2066,8 +1814,6 @@ struct ipa3_uc_ctx {
 	u32 ering_rp;
 	bool ipa_use_uc_holb_monitor;
 	struct ipa_holb_monitor holb_monitor;
-	struct IpaMhiChInfo_t curr_cmd;
-	bool ipsec_next_iv_wa_ready;
 };
 
 /**
@@ -2087,8 +1833,6 @@ struct ipa3_uc_wdi_ctx {
 #ifdef IPA_WAN_MSG_IPv6_ADDR_GW_LEN
 	ipa_wdi_meter_notifier_cb stats_notify;
 #endif
-	struct list_head ready_cb_list;
-	struct mutex lock;
 };
 
 /**
@@ -2210,13 +1954,10 @@ struct ipa_quota_stats {
 	u64 num_ipv6_bytes;
 	u32 num_ipv4_pkts;
 	u32 num_ipv6_pkts;
-	/* IPA 7.0+ tethering Non-IP counters; zero unless the pair's bit is set */
-	u64 num_nonip_bytes;
-	u32 num_nonip_pkts;
 };
 
 struct ipa_quota_stats_all {
-	struct ipa_quota_stats client[IPA_MAX_NUM_PIPES];
+	struct ipa_quota_stats client[IPA5_PIPES_NUM];
 };
 
 struct ipa_drop_stats {
@@ -2235,8 +1976,8 @@ struct ipa_hw_stats_quota {
 
 struct ipa_hw_stats_teth {
 	struct ipahal_stats_init_tethering init;
-	struct ipa_quota_stats_all prod_stats_sum[IPA_MAX_NUM_PIPES];
-	struct ipa_quota_stats_all prod_stats[IPA_MAX_NUM_PIPES];
+	struct ipa_quota_stats_all prod_stats_sum[IPA5_PIPES_NUM];
+	struct ipa_quota_stats_all prod_stats[IPA5_PIPES_NUM];
 };
 
 struct ipa_hw_stats_flt_rt {
@@ -2251,17 +1992,12 @@ struct ipa_hw_stats_drop {
 	struct ipa_drop_stats_all stats;
 };
 
-struct ipa_hw_stats_nat_ct {
-	struct ipahal_stats_init_nat_ct init;
-};
-
 struct ipa_hw_stats {
 	bool enabled;
 	struct ipa_hw_stats_quota quota;
 	struct ipa_hw_stats_teth teth;
 	struct ipa_hw_stats_flt_rt flt_rt;
 	struct ipa_hw_stats_drop drop;
-	struct ipa_hw_stats_nat_ct nat_ct;
 	bool teth_stats_enabled;
 };
 
@@ -2274,73 +2010,15 @@ enum ipa_smmu_cb_type {
 	IPA_SMMU_CB_AP,
 	IPA_SMMU_CB_WLAN,
 	IPA_SMMU_CB_WLAN1,
-	IPA_SMMU_CB_WLAN2,
 	IPA_SMMU_CB_UC,
 	IPA_SMMU_CB_11AD,
 	IPA_SMMU_CB_ETH,
 	IPA_SMMU_CB_ETH1,
-	IPA_SMMU_CB_ETH2,
-	IPA_SMMU_CB_V2X,
 	IPA_SMMU_CB_MAX
 };
 
 #define VALID_IPA_SMMU_CB_TYPE(t) \
 	((t) >= IPA_SMMU_CB_AP && (t) < IPA_SMMU_CB_MAX)
-
-static inline enum ipa_smmu_cb_type ipa_get_client_smmu_cb_type(const enum ipa_client_type client)
-{
-	switch (client) {
-	case IPA_CLIENT_AQC_ETHERNET_PROD:
-	case IPA_CLIENT_AQC_ETHERNET_CONS:
-	case IPA_CLIENT_RTK_ETHERNET_PROD:
-	case IPA_CLIENT_RTK_ETHERNET_CONS:
-	case IPA_CLIENT_ETHERNET_PROD:
-	case IPA_CLIENT_ETHERNET_CONS:
-	case IPA_CLIENT_ETHERNET_PROD1:
-	case IPA_CLIENT_ETHERNET_LOW_LAT_CONS:
-	case IPA_CLIENT_ETHERNET_CONS1:
-	case IPA_CLIENT_ETHERNET_PROD2:
-	case IPA_CLIENT_ETHERNET_CONS2:
-	case IPA_CLIENT_ETHERNET_PROD3:
-	case IPA_CLIENT_ETHERNET_CONS3:
-	case IPA_CLIENT_ETHERNET_PROD4:
-	case IPA_CLIENT_ETHERNET_CONS4:
-	case IPA_CLIENT_ETHERNET_QOS_PROD:
-	case IPA_CLIENT_ETHERNET_QOS_CONS:
-	case IPA_CLIENT_ETHERNET_QOS2_CONS:
-		return IPA_SMMU_CB_ETH;
-	case IPA_CLIENT_ETHERNET2_PROD:
-	case IPA_CLIENT_ETHERNET2_CONS:
-	case IPA_CLIENT_ETHERNET2_QOS_PROD:
-	case IPA_CLIENT_ETHERNET2_QOS_CONS:
-	case IPA_CLIENT_ETHERNET2_QOS2_CONS:
-		return IPA_SMMU_CB_ETH1;
-	case IPA_CLIENT_ETHERNET3_PROD:
-	case IPA_CLIENT_ETHERNET3_CONS:
-	case IPA_CLIENT_ETHERNET3_QOS_PROD:
-	case IPA_CLIENT_ETHERNET3_QOS_CONS:
-	case IPA_CLIENT_ETHERNET3_QOS2_CONS:
-		return IPA_SMMU_CB_ETH2;
-	case IPA_CLIENT_WLAN1_QOS_PROD:
-	case IPA_CLIENT_WLAN1_PROD:
-	case IPA_CLIENT_WLAN1_CONS:
-	case IPA_CLIENT_WLAN1_QOS_CONS:
-		return IPA_SMMU_CB_WLAN2;
-	case IPA_CLIENT_WLAN2_QOS_PROD:
-	case IPA_CLIENT_WLAN2_PROD:
-	case IPA_CLIENT_WLAN2_CONS:
-	case IPA_CLIENT_WLAN2_CONS1:
-	case IPA_CLIENT_WLAN2_QOS_CONS:
-		return IPA_SMMU_CB_WLAN;
-	case IPA_CLIENT_WLAN3_QOS_PROD:
-	case IPA_CLIENT_WLAN3_PROD:
-	case IPA_CLIENT_WLAN3_CONS:
-	case IPA_CLIENT_WLAN3_QOS_CONS:
-		return IPA_SMMU_CB_WLAN1;
-	default:
-		return IPA_SMMU_CB_AP;
-	}
-}
 
 enum ipa_client_cb_type {
 	IPA_USB_CLNT,
@@ -2396,10 +2074,6 @@ enum ipa_fw_load_event {
 
 struct ipa_fw_load_data {
 	enum ipa_fw_load_state state;
-#ifdef CONFIG_ECM_CONVERGENCE
-	u8 num_retry_ini;
-	bool is_ipa_ini_init_done;
-#endif
 	struct mutex lock;
 };
 
@@ -2421,109 +2095,39 @@ struct ipa3_eth_info {
 	struct ipa_eth_client_mapping map[IPA_MAX_CH_STATS_SUPPORTED];
 };
 
-struct ipa3_eth_dma_config {
-	bool enable;
-	enum ipa_client_type dst;
-};
-
 struct ipa3_eth_error_stats {
 	int rp;
 	int wp;
 	u32 err;
 };
 
-/*
- * ; +------------------------------------------------------+
- * ; | NTN3 RX Channel Scratch                              |
- * ; +-------------+--------------------------------+-------+
- * ; | 32-bit word | Field                          | Bits  |
- * ; +-------------+--------------------------------+-------+
- * ; | 0           | RX_DATA_BUFFERS_BASE_ADDR_LSB  | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | 1           | RX_DATA_BUFFERS_BASE_ADDR_MSB  | 0-7   |
- * ; |             | NTN_DATA_BUFFER_SIZE_POWER_OF_2| 8-11  |
- * ; |             | NTN_CHAIN                      | 12-12 |
- * ; +-------------+--------------------------------+-------+
- * ; | 2           | IOC_MOD_THRESHOLD              | 0-15  |
- * ; |             | IOC_MOD_COUNTER                | 16-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 3           | NTN_LAST_DB_VALUE              | 0-15  |
- * ; +-------------+--------------------------------+-------+
- * ; | 4           | NTN_NEXT_RE                    | 0-15  |
- * ; |             | INVALID_OWN_BIT                | 17-17 |
- * ; |             | STOP_IN_PROGRESS_STM           | 28-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 5           | INVALID_OWN_BIT_RETRIES        | 0-7   |
- * ; |             | NTN_MALFORMED_TRE_IND          | 8-8   |
- * ; |             | NTN_WP_INDEX_IN_MALFORMED_TRE  | 16-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 6           | RX_ZERO_LENGTH_PACKET_COUNTER  | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | 7           | NTN_RX_ERROR_CNT               | 0-13  |
- * ; |             | NTN_RX_CRC_ERROR_CNT           | 14-22 |
- * ; |             | NTN_RX_ERROR_BMAP              | 23-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 8           | NTN_INVALID_TRE_COUNTER        | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | 9           | STATS_EN                       | 31-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | FOR_SEQ_LOW | NTN_ROLLBACKS_COUNTER          | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | FOR_SEQ_HIGH| OUTSTANDING_TLVS_COUNTER       | 0-15  |
- * ; +-------------+--------------------------------+-------+
- */
 struct ipa_ntn3_stats_rx {
 	int rp;
 	int wp;
-	struct ipa_lnx_ntn_gsi_rx_debug_stats ntn_stats;
+	bool pending_db_after_rollback;
+	u32 msi_db_idx;
+	u32 chain_cnt;
 	u32 err_cnt;
+	u32 tres_handled;
+	u32 rollbacks_cnt;
+	u32 msi_db_cnt;
 };
 
-/*
- * ; +------------------------------------------------------+
- * ; | NTN3 TX Channel Scratch                              |
- * ; +-------------+--------------------------------+-------+
- * ; | 32-bit word | Field                          | Bits  |
- * ; +-------------+--------------------------------+-------+
- * ; | 1           | NTN_DATA_BUFFER_SIZE_POWER_OF_2| 8-11  |
- * ; |             | NTN_CHAIN                      | 12-12 |
- * ; +-------------+--------------------------------+-------+
- * ; | 2           | IOC_MOD_THRESHOLD              | 0-15  |
- * ; |             | IOC_MOD_COUNTER                | 16-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 3           | NTN_LAST_DB_VALUE              | 0-15  |
- * ; +-------------+--------------------------------+-------+
- * ; | 4           | NTN_NEXT_RE                    | 0-15  |
- * ; |             | INVALID_OWN_BIT                | 17-17 |
- * ; |             | STOP_IN_PROGRESS_STM           | 28-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 5           | INVALID_OWN_BIT_RETRIES        | 0-7   |
- * ; |             | NTN_MALFORMED_TRE_IND          | 8-8   |
- * ; |             | NTN_WP_INDEX_IN_MALFORMED_TRE  | 16-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | 6           | TX_DERR_COUNTER                | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | 8           | NTN_INVALID_TRE_COUNTER        | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | 9           | STATS_EN                       | 31-31 |
- * ; +-------------+--------------------------------+-------+
- * ; | FOR_SEQ_LOW | NTN_ROLLBACKS_COUNTER          | 0-31  |
- * ; +-------------+--------------------------------+-------+
- * ; | FOR_SEQ_HIGH| OUTSTANDING_TLVS_COUNTER       | 0-15  |
- * ; +-------------+--------------------------------+-------+
- */
 struct ipa_ntn3_stats_tx {
 	int rp;
 	int wp;
-	struct ipa_lnx_ntn_gsi_tx_debug_stats ntn_stats;
+	bool pending_db_after_rollback;
+	u32 msi_db_idx;
 	u32 derr_cnt;
+	u32 oob_cnt;
+	u32 tres_handled;
+	u32 rollbacks_cnt;
+	u32 msi_db_cnt;
 };
 
 struct ipa_ntn3_client_stats {
 	struct ipa_ntn3_stats_rx rx_stats;
-	struct ipa_ntn3_stats_rx rx1_stats;
 	struct ipa_ntn3_stats_tx tx_stats;
-	struct ipa_ntn3_stats_tx tx1_stats;
 };
 #if defined(CONFIG_IPA_TSP)
 struct ipa3_tsp_ctx {
@@ -2545,6 +2149,11 @@ struct ipa_minidump_data {
 	struct va_md_entry data;
 };
 #endif
+
+struct ipa_notifier_block_data {
+	struct list_head entry;
+	struct notifier_block ipa_rmnet_notifier;
+};
 
 /* Peripheral stats for Q6, should be in the same order, defined by Q6 */
 enum ipa_per_stats_type_e {
@@ -2624,160 +2233,6 @@ enum ipa_per_usb_enum_type_e {
 	IPA_PER_USB_ENUM_TYPE_MAX
 };
 
-#ifdef CONFIG_GH_MSGQ
-/**
- * enum ipa_msg_type_e - mesage types
- */
-enum ipa_msg_type_e {
-	IPA_MSG_TYPE_V2X_VM_INIT_DONE_IND,
-	IPA_MSG_TYPE_CLK_VOTE_REQ,
-	IPA_MSG_TYPE_CLK_VOTE_RESP,
-	IPA_MSG_TYPE_CLK_DEVOTE_REQ,
-	IPA_MSG_TYPE_CLK_DEVOTE_RESP,
-	IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_REQ,
-	IPA_MSG_TYPE_SSR_BEFORE_SHUTDOWN_RESP,
-	IPA_MSG_TYPE_SSR_AFTER_POWERUP_REQ,
-	IPA_MSG_TYPE_SSR_AFTER_POWERUP_RESP,
-	IPA_MSG_TYPE_MAX,
-};
-
-/**
- * struct ipa_msg_hdr: The header for all IPA VM messages
- * @msg_type: The type of message.
- * @msg_size: The size of message.
- */
-struct ipa_msg_hdr {
-	u32 msg_type;
-	u32 msg_size;
-} __packed;
-
-/**
- * struct ipa_msg:
- * @msg_hdr: message header
- * @data: user data
- */
-struct ipa_msg {
-	struct ipa_msg_hdr msg_hdr;
-	int data;
-};
-
-/**
- * struct ipa_msgq_desc - inter-VM communication
- * @gunyah_label: gh_msgq label
- * @msgq_hdl: gh_msgq handle
- * @recv_thread: receive thread
- * @req_complete: request complete
- */
-struct ipa_msgq_desc {
-	u32 gunyah_label;
-	void *msgq_hdl;
-	struct task_struct *recv_thread;
-	struct completion req_complete;
-	struct workqueue_struct *msgq_wq;
-};
-#endif /* CONFIG_GH_MSGQ */
-
-/* ctx for ETH PDU mode*/
-struct ipa3_eth_pdu_ctx {
-	bool eth_pdu_mode_enabled;
-	enum ipa_eth_hw_config_enum_v01 eth_pdu_vlan_mode;
-	int eth_pdu_tx_ep_id[2]; /* best effort and low latency pipes */
-	int eth_pdu_rx_ep_id; /* best effort pipe only currently */
-
-};
-
-/* ETH QOS Type*/
-enum ipa_eth_qos_type_e {
-	IPA_ETH_QOS_DISABLE = 0,
-	IPA_ETH_QOS_ENABLE = 1,
-	IPA_ETH_QOS_MAX
-};
-
-struct ipa3_ip_pass_msg {
-	struct ipa_ioc_pdn_config ippass_config;
-	struct list_head link;
-};
-
-/* Fatal Error IRQ Debug Registers */
-struct ipa_fatal_err_irq_regs {
-	u32 ipa_irq_stts_ee_error_fatal;
-	u32 ipa_fec_fatal_addr_ee;
-	u32 ipa_fec_fatal_addr_msb_ee;
-	u32 ipa_fec_fatal_attr_ee;
-	u32 ipa_snoc_fec_ee;
-};
-
-struct ipa3_qos_config_node {
-	struct list_head list;
-	struct ipa_ioc_qos_config config;
-	uint32_t qos_id; /**< Stable unique ID, assigned once at ADD, used for handle-based delete */
-	uint32_t refcount; /**< Number of userspace ADDs against this node; decremented on DELETE.
-			    *  HW rule is removed only when refcount drops to 0. */
-};
-
-struct ipa_ep_flt_data {
-	u32 count;
-	struct ipa3_flt_entry *rules;
-};
-
-struct ipa_flt_snapshot {
-	u64 timestamp[IPA_IP_MAX];
-	/* Arranged by Endpoint Index [0..IPA_MAX_FLT_TBLS] */
-	struct ipa_ep_flt_data ep_flt_data[IPA_IP_MAX][IPA_MAX_FLT_TBLS];
-};
-
-struct ipa_tbl_rt_data {
-	u32 count;
-	char name[IPA_RESOURCE_NAME_MAX]; /* table name for crash-dump context */
-	struct ipa3_rt_entry *rules;
-};
-
-struct ipa_rt_snapshot {
-	u64 timestamp[IPA_IP_MAX];
-	u32 v4_count;
-	u32 v6_count;
-	struct ipa_tbl_rt_data *tbl_rt_data[IPA_IP_MAX];
-};
-
-struct ipa_tbl_hdr_data {
-	u32 count;
-	struct ipa3_hdr_entry *entries;
-};
-
-struct ipa_hdr_snapshot {
-	u64 timestamp;
-	struct ipa_tbl_hdr_data tbl_hdr_data[HDR_TBLS_TOTAL];
-};
-struct ipa_tbl_proc_ctx_hdr_data {
-	u32 count;
-	struct ipa3_hdr_proc_ctx_entry *entries;
-};
-
-struct ipa_proc_ctx_hdr_snapshot {
-	u64 timestamp;
-	struct ipa_tbl_proc_ctx_hdr_data tbl_proc_ctx_hdr_data[HPC_TBLS_TOTAL];
-};
-
-/* Global Debug Context*/
-struct ipa_debug_ctx {
-	/* Filter Buffer */
-	u32 curr_v4_flt_idx;
-	u32 curr_v6_flt_idx;
-	struct ipa_flt_snapshot flt_snaps[IPA_LOG_MAX_SNAPSHOTS];
-
-	/* Routing Buffer */
-	u32 curr_v4_rt_idx;
-	u32 curr_v6_rt_idx;
-	struct ipa_rt_snapshot rt_snaps[IPA_LOG_MAX_SNAPSHOTS];
-
-	/* Header Buffer */
-	u32 curr_hdr_idx;
-	struct ipa_hdr_snapshot hdr_snaps[IPA_LOG_MAX_SNAPSHOTS];
-
-	u32 curr_proc_ctx_hdr_idx;
-	struct ipa_proc_ctx_hdr_snapshot proc_ctx_hdr_snaps[IPA_LOG_MAX_SNAPSHOTS];
-};
-
 /**
  * struct ipa3_context - IPA context
  * @cdev: cdev context
@@ -2816,14 +2271,11 @@ struct ipa_debug_ctx {
  * @ipv6ct_mem: IPv6CT memory
  * @excp_hdr_hdl: exception header handle
  * @dflt_v4_rt_rule_hdl: default v4 routing rule handle
- * @dflt_lan_coal_v4_udp_rt_rule_hdl: default LAN Coalescing v4 UDP routing rule handle
- * @dflt_lan_coal_v4_tcp_rt_rule_hdl: default LAN Coalescing v4 TCP routing rule handle
  * @dflt_v6_rt_rule_hdl: default v6 routing rule handle
- * @dflt_lan_coal_v6_udp_rt_rule_hdl: default LAN Coalescing v6 UDP routing rule handle
- * @dflt_lan_coal_v6_tcp_rt_rule_hdl: default LAN Coalescing v6 TCP routing rule handle
  * @aggregation_type: aggregation type used on USB client endpoint
  * @aggregation_byte_limit: aggregation byte limit used on USB client endpoint
  * @aggregation_time_limit: aggregation time limit used on USB client endpoint
+ * @hdr_proc_ctx_tbl_lcl: where proc_ctx tbl resides true-local, false-system
  * @hdr_mem: header memory
  * @hdr_proc_ctx_mem: processing context memory
  * @ip4_rt_tbl_lcl: where ip4 rt tables reside 1-local; 0-system
@@ -2841,7 +2293,6 @@ struct ipa_debug_ctx {
  * @ipa_hw_type_index: index of IPA HW type (e.g. IPA_4_0, IPA_4_0_MHI etc')
  * @ipa3_hw_mode: mode of IPA HW mode (e.g. Normal, Virtual or over PCIe)
  * @gsi_ver: version of GSI
- * @ipa_config_is_rdkb: is this RDKB platform
  * @use_ipa_teth_bridge: use tethering bridge driver
  * @modem_cfg_emb_pipe_flt: modem configure embedded pipe filtering rules
  * @logbuf: ipc log buffer for high priority messages
@@ -2901,27 +2352,19 @@ struct ipa_debug_ctx {
  * @eth_info: ethernet client mapping
  * @max_num_smmu_cb: number of smmu s1 cb supported
  * @non_hash_flt_lcl_sys_switch: number of times non-hash flt table moved
- * @mhi_ctrl_state: state of mhi ctrl pipes
- * @is_mhi_coal_set: indicate if mhi coal pipe is connected/set
- * @mhi_lock: lock to protect above mhi states
+ * mhi_ctrl_state: state of mhi ctrl pipes
  * @per_stats_smem_pa: Peripheral stats physical address to be passed to Q6
  * @per_stats_smem_va: Peripheral stats virtual address to update stats from Apps
- * @cesta_enable: flag which holds if cesta_enabled or not in DTSI
- * @eth_pdu_ctx: ETH PDU ctx
- * @ipa_tiering_value: IPA tiering value to support multiple SKUs
- * @lan_stats_enabled: flag to check if stats is enabled or not.
- * @ippt_pdninfo_refcnt:ippt_pdninfo_refcnt refcnt for ipacm restart scenarios
- * @debug_log: Debug Log buffer to capture filter/routing/header rules snapshot
  */
 struct ipa3_context {
 	bool coal_stopped;
 	struct ipa3_char_device_context cdev;
-	struct ipa3_ep_context ep[IPA_MAX_NUM_PIPES];
-	bool skip_ep_cfg_shadow[IPA_MAX_NUM_PIPES];
+	struct ipa3_ep_context ep[IPA5_MAX_NUM_PIPES];
+	bool skip_ep_cfg_shadow[IPA5_MAX_NUM_PIPES];
 	u64 ep_flt_bitmap;
 	u32 ep_flt_num;
 	bool resume_on_connect[IPA_CLIENT_MAX];
-	struct ipa3_flt_tbl flt_tbl[IPA_MAX_FLT_TBLS][IPA_IP_MAX];
+	struct ipa3_flt_tbl flt_tbl[IPA5_MAX_NUM_PIPES][IPA_IP_MAX];
 	struct idr flt_rule_ids[IPA_IP_MAX];
 	void __iomem *mmio;
 	u32 ipa_wrapper_base;
@@ -2929,7 +2372,7 @@ struct ipa3_context {
 	u32 ipa_cfg_offset;
 	bool set_evict_reg;
 	struct ipa3_hdr_tbl hdr_tbl[HDR_TBLS_TOTAL];
-	struct ipa3_hdr_proc_ctx_tbl hdr_proc_ctx_tbl[HPC_TBLS_TOTAL];
+	struct ipa3_hdr_proc_ctx_tbl hdr_proc_ctx_tbl;
 	struct ipa3_rt_tbl_set rt_tbl_set[IPA_IP_MAX];
 	struct ipa3_rt_tbl_set reap_rt_tbl_set[IPA_IP_MAX];
 	struct kmem_cache *flt_rule_cache;
@@ -2944,23 +2387,20 @@ struct ipa3_context {
 	struct kmem_cache *rx_pkt_wrapper_cache;
 	unsigned long rt_idx_bitmap[IPA_IP_MAX];
 	struct mutex lock;
-	u32 smem_sz;
+	u16 smem_sz;
 	u16 smem_restricted_bytes;
-	u32 smem_reqd_sz;
+	u16 smem_reqd_sz;
 	struct ipa3_nat_mem nat_mem;
 	struct ipa3_ipv6ct_mem ipv6ct_mem;
 	u32 excp_hdr_hdl;
 	u32 dflt_v4_rt_rule_hdl;
-	u32 dflt_lan_coal_v4_udp_rt_rule_hdl;
-	u32 dflt_lan_coal_v4_tcp_rt_rule_hdl;
 	u32 dflt_v6_rt_rule_hdl;
-	u32 dflt_lan_coal_v6_udp_rt_rule_hdl;
-	u32 dflt_lan_coal_v6_tcp_rt_rule_hdl;
 	uint aggregation_type;
 	uint aggregation_byte_limit;
 	uint aggregation_time_limit;
+	bool hdr_proc_ctx_tbl_lcl;
 	struct ipa_mem_buffer hdr_sys_mem;
-	struct ipa_mem_buffer hdr_proc_ctx_sys_mem;
+	struct ipa_mem_buffer hdr_proc_ctx_mem;
 	bool rt_tbl_hash_lcl[IPA_IP_MAX];
 	bool rt_tbl_nhash_lcl[IPA_IP_MAX];
 	bool flt_tbl_hash_lcl[IPA_IP_MAX];
@@ -2980,24 +2420,11 @@ struct ipa3_context {
 	spinlock_t disconnect_lock;
 	u8 a5_pipe_index;
 	struct list_head intf_list;
-	/* Guards intf_list add/del vs. the vpnum fast-path lookups
-	 * (ipa3_get_cookie_vpnum() etc.) called from WDI6 TX softirq context.
-	 * All acquirers (register/deregister and the lookup helpers, whether
-	 * called from process or softirq context) use the _bh variant: once
-	 * any user can run in softirq, every user must disable BH, or a
-	 * process-context holder can deadlock against the softirq on the
-	 * same CPU.
-	 */
-	spinlock_t intf_list_vpnum_lock;
-	struct list_head lan2lan_flt_list; /* global per-(dst,ip_type) lan2lan refcounts */
 	struct list_head msg_list;
 	struct list_head pull_msg_list;
 	struct mutex msg_lock;
 	struct list_head msg_wlan_client_list;
 	struct mutex msg_wlan_client_lock;
-	struct list_head msg_lan_list;
-	struct list_head msg_ippt_list;
-	struct mutex msg_lan_lock;
 	wait_queue_head_t msg_waitq;
 	enum ipa_hw_type ipa_hw_type;
 	u8 hw_type_index;
@@ -3005,27 +2432,15 @@ struct ipa3_context {
 	enum gsi_ver gsi_ver;
 	enum ipa3_platform_type platform_type;
 	bool ipa_config_is_mhi;
-	bool ipa_config_is_rdkb;
-	bool ipa_config_is_ipsec;
-	bool use_ipv6_nat_config;
 	bool use_ipa_teth_bridge;
 	bool modem_cfg_emb_pipe_flt;
 	bool ipa_wdi2;
 	bool ipa_config_is_auto;
 	bool ipa_wdi2_over_gsi;
 	bool ipa_wdi3_over_gsi;
+	bool ipa_wdi_opt_dpath;
 	bool ipa_endp_delay_wa;
 	bool lan_coal_enable;
-	/*
-	 * Set while the AP driver owns the NAT/conn-track exception
-	 * suppression routing table index.  Taken at probe, when
-	 * ipa3_setup_nat_exc_rt_lan_rules() points the engine at
-	 * IPA_NAT_EXC_RT_TBL_NAME, and never given back - the table is
-	 * populated further by rmnet_ipa but the index never changes.
-	 */
-	bool nat_exc_rt_tbl_ap_owned;
-	/* handles of the LAN side IPA_NAT_EXC_RT_TBL_NAME rules, per IP version */
-	u32 nat_exc_rt_lan_hdl[IPA_IP_MAX][IPA_NAT_EXC_RT_LAN_RULES_TOTAL];
 	bool ipa_fltrt_not_hashable;
 	bool use_xbl_boot;
 	bool use_64_bit_dma_mask;
@@ -3040,20 +2455,16 @@ struct ipa3_context {
 	struct platform_device *master_pdev;
 	struct device *pdev;
 	struct device *uc_pdev;
-	struct qmp *qmp;
 	spinlock_t idr_lock;
 	u32 enable_clock_scaling;
-	u32 standard_output_en;
 	u32 enable_napi_chain;
 	u32 curr_ipa_clk_rate;
 	bool q6_proxy_clk_vote_valid;
 	struct mutex q6_proxy_clk_vote_mutex;
 	u32 q6_proxy_clk_vote_cnt;
 	u32 ipa_num_pipes;
-	dma_addr_t pkt_init_imm[IPA_MAX_NUM_PIPES];
+	dma_addr_t pkt_init_imm[IPA5_MAX_NUM_PIPES];
 	u32 pkt_init_imm_opcode;
-
-	u32 wkup_enable;
 
 	struct ipa3_wlan_comm_memb wc_memb;
 
@@ -3062,10 +2473,6 @@ struct ipa3_context {
 	struct ipa3_uc_wdi_ctx uc_wdi_ctx;
 	struct ipa3_uc_ntn_ctx uc_ntn_ctx;
 	struct ipa3_uc_wigig_ctx uc_wigig_ctx;
-#if defined(CONFIG_IPA_IPSEC)
-	struct ipa_ipsec_ctx *ipsec;
-	u8 ipsec_debug;
-#endif
 	u32 wan_rx_ring_size;
 	u32 lan_rx_ring_size;
 	bool skip_uc_pipe_reset;
@@ -3081,13 +2488,12 @@ struct ipa3_context {
 	bool gsi_ch20_wa;
 	bool s1_bypass_arr[IPA_SMMU_CB_MAX];
 	u32 wdi_map_cnt;
-	u32 eth_map_cnt;
 	struct wakeup_source *w_lock;
 	struct ipa3_wakelock_ref_cnt wakelock_ref_cnt;
 	/* RMNET_IOCTL_INGRESS_FORMAT_AGG_DATA */
 	bool ipa_client_apps_wan_cons_agg_gro;
 	/* M-release support to know client pipes */
-	struct ipa3cm_client_info ipacm_client[IPA_MAX_NUM_PIPES];
+	struct ipa3cm_client_info ipacm_client[IPA5_MAX_NUM_PIPES];
 	bool tethered_flow_control;
 	bool ipa_initialization_complete;
 	struct list_head ipa_ready_cb_list;
@@ -3104,10 +2510,6 @@ struct ipa3_context {
 	int num_ipa_cne_evt_req;
 	struct mutex ipa_cne_evt_lock;
 	bool vlan_mode_iface[IPA_VLAN_IF_MAX];
-	bool spcl_iface[IPA_VLAN_IF_MAX];
-	bool tsn_iface;
-	enum ipa_eth_qos_type_e eth_qos;
-	bool lan_stats_enabled;
 	bool wdi_over_pcie;
 	u32 entire_ipa_block_size;
 	bool do_register_collection_on_crash;
@@ -3125,11 +2527,11 @@ struct ipa3_context {
 	struct ipa3_aqc_ctx aqc_ctx;
 	struct ipa3_rtk_ctx rtk_ctx;
 	struct ipa3_ntn_ctx ntn_ctx;
-	struct ipa3_uc_dbg_stats iemac_dbg_stats;
 #if defined(CONFIG_IPA_TSP)
 	struct ipa3_tsp_ctx tsp;
 #endif
 	atomic_t ipa_clk_vote;
+	bool gsi_status;
 
 	int (*client_lock_unlock[IPA_MAX_CLNT])(bool is_lock);
 
@@ -3143,17 +2545,12 @@ struct ipa3_context {
 	struct IpaHwOffloadStatsAllocCmdData_t
 		gsi_info[IPA_HW_PROTOCOL_MAX];
 	bool ipa_wan_skb_page;
-	bool ipa_lan_skb_page;
 	struct ipacm_fnr_info fnr_info;
 	/* dummy netdev for lan RX NAPI */
 	bool lan_rx_napi_enable;
 	bool tx_napi_enable;
 	bool tx_poll;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0))
 	struct net_device generic_ndev;
-#else
-	struct net_device *generic_ndev;
-#endif
 	struct napi_struct napi_lan_rx;
 	u32 icc_num_cases;
 	u32 icc_num_paths;
@@ -3166,25 +2563,25 @@ struct ipa3_context {
 	struct ipa_mem_buffer ulso_wa_cmd;
 	u32 tx_wrapper_cache_max_size;
 	u32 ipa_gen_rx_cmn_page_pool_sz_factor;
-        u32 ipa_gen_rx_cmn_temp_pool_sz_factor;
+	u32 ipa_gen_rx_cmn_temp_pool_sz_factor;
+	u32 ipa_gen_rx_ll_pool_sz_factor;
+	atomic_t ipa_temp_pool_capacity;
 	struct ipa3_app_clock_vote app_clock_vote;
 	bool clients_registered;
 	bool ipa_gpi_event_rp_ddr;
 	bool rmnet_ctl_enable;
 	bool rmnet_ll_enable;
-	bool is_reboot_complete;
 	char *gsi_fw_file_name;
 	char *uc_fw_file_name;
 	struct ipa3_eth_info
 		eth_info[IPA_ETH_CLIENT_MAX][IPA_ETH_INST_ID_MAX];
-	struct ipa3_eth_dma_config ipa3_eth_dma_cfg[IPA_ETH_INST_ID_MAX];
 	u32 ipa_wan_aggr_pkt_cnt;
 	bool ipa_mhi_proxy;
-	bool ipa_mhi_eth;
 	u32 num_smmu_cb_probed;
 	u32 max_num_smmu_cb;
 	u32 ipa_wdi3_2g_holb_timeout;
 	u32 ipa_wdi3_5g_holb_timeout;
+	bool is_wdi3_tx1_needed;
 	bool ipa_endp_delay_wa_v2;
 	u32 pkt_init_ex_imm_opcode;
 	struct ipa_mem_buffer pkt_init_mem;
@@ -3194,18 +2591,9 @@ struct ipa3_context {
 	bool ulso_supported;
 	u16 ulso_ip_id_min;
 	u16 ulso_ip_id_max;
-	/*
-	 * Common empty (hdr_len=0) HPC header shared by all ULSO consumer
-	 * pipes (ETH, WLAN, ...). Added once at boot; every ULSO CONS points
-	 * its pkt_init_ex at it (via ipa3_cfg_ep) so HW inserts no L2 header
-	 * ahead of the ULSO frame's own Ethernet header.
-	 */
-	u32 ulso_empty_hdr_hdl;
-	bool ulso_empty_hdr_valid;
 	bool use_pm_wrapper;
 	u8 page_poll_threshold;
 	bool wan_common_page_pool;
-	bool lan_common_page_pool;
 	bool use_tput_est_ep;
 	struct ipa_ioc_eogre_info eogre_cache;
 	bool eogre_enabled;
@@ -3214,7 +2602,7 @@ struct ipa3_context {
 	u64 gsi_msi_addr;
 	spinlock_t notifier_lock;
 	struct raw_notifier_head *ipa_rmnet_notifier_list_internal;
-	struct notifier_block ipa_rmnet_notifier;
+	struct list_head notifier_block_list_head;
 	bool ipa_rmnet_notifier_enabled;
 	bool buff_above_thresh_for_def_pipe_notified;
 	bool buff_above_thresh_for_coal_pipe_notified;
@@ -3223,21 +2611,13 @@ struct ipa3_context {
 	bool buff_below_thresh_for_coal_pipe_notified;
 	bool buff_below_thresh_for_ll_pipe_notified;
 	bool free_page_task_scheduled;
-	struct ipa_ioc_dscp_pcp_map_info dscp_pcp_map_info_cache;
-	struct ipa_ioc_pdn_dscp_map_info pdn_dscp_map_info_cache;
 	u8 mhi_ctrl_state;
-	bool is_mhi_coal_set;
-	struct mutex mhi_lock;
 	struct ipa_mem_buffer uc_act_tbl;
 	bool uc_act_tbl_valid;
 	struct mutex act_tbl_lock;
 	int uc_act_tbl_total;
-	int uc_act_tbl_socksv5_total;
-	int uc_act_tbl_ipv6_nat_total;
 	int uc_act_tbl_next_index;
 	int ipa_pil_load;
-	bool is_dual_pine_config;
-	bool is_dual_wkk_config;
 	u32 ipa_max_napi_sort_page_thrshld;
 	u32 page_wq_reschd_time;
 	bool coal_ipv4_id_ignore;
@@ -3245,46 +2625,16 @@ struct ipa3_context {
 	phys_addr_t per_stats_smem_pa;
 	void *per_stats_smem_va;
 	u32 ipa_smem_size;
-	bool cesta_enable;
-	struct ipa3_eth_pdu_ctx eth_pdu_ctx;
-	struct mutex ssr_lock;
-	bool iemac_exist;
-	u32 ipa_tiering_value;
-	bool ipa_v2x_vm;
-	u32 pvm_v2x_pm_hdl;
-	atomic_t v2x_vm_ready;
-#ifdef CONFIG_GH_MSGQ
-	struct ipa_msgq_desc msgq_desc;
-#endif
+	bool is_dual_pine_config;
 	struct workqueue_struct *collect_recycle_stats_wq;
 	struct ipa_lnx_pipe_page_recycling_stats recycle_stats;
 	struct ipa3_page_recycle_stats prev_coal_recycle_stats;
 	struct ipa3_page_recycle_stats prev_default_recycle_stats;
 	struct ipa3_page_recycle_stats prev_low_lat_data_recycle_stats;
 	struct mutex recycle_stats_collection_lock;
-	u16 filter_start_id;
-	uint32_t num_qos_configs;
-	uint32_t qos_id_counter;
-	struct list_head qos_config_list;
-	u8 ippt_pdninfo_refcnt;
-	struct mutex msg_qos_param_lock;
-	struct list_head msg_qos_param_list;
-	struct ipa_fatal_err_irq_regs ipa_fatal_err_irq_regs;
-	u32 max_ipv4_accel_conn;
-	u32 max_ipv6_accel_conn;
-	bool ipa_disable_per_flow_stats;
-	bool nat_stats_mode;
-	u16 nat_stats_max_counters_v4;
-	u16 nat_stats_max_counters_v6;
-	/*
-	 * Sticky flag toggled by ipa3_sw_routing_enable() / _disable().
-	 * Reported via debugfs and used as the idempotency guard for those
-	 * paths. Mirrors IPACM's ipa_sw_rt_enable.
-	 */
-	bool ipa_sw;
-	u64 disable_flow_control_mask;
-	bool is_rc_log_enabled;
-	struct ipa_debug_ctx *debug_log;
+	struct mutex ssr_lock;
+	bool rmnet_napi_enable;
+	atomic_t is_suspend_mode_enabled;
 };
 
 struct ipa3_plat_drv_res {
@@ -3355,7 +2705,8 @@ struct ipa3_plat_drv_res {
 	const char *uc_fw_file_name;
 	u32 tx_wrapper_cache_max_size;
 	u32 ipa_gen_rx_cmn_page_pool_sz_factor;
-        u32 ipa_gen_rx_cmn_temp_pool_sz_factor;
+	u32 ipa_gen_rx_cmn_temp_pool_sz_factor;
+	u32 ipa_gen_rx_ll_pool_sz_factor;
 	u32 ipa_wan_aggr_pkt_cnt;
 	bool ipa_mhi_proxy;
 	u32 max_num_smmu_cb;
@@ -3368,39 +2719,9 @@ struct ipa3_plat_drv_res {
 	bool use_pm_wrapper;
 	bool use_tput_est_ep;
 	bool ulso_wa;
-	bool is_dual_pine_config;
-	bool is_dual_wkk_config;
+	bool ipa_wdi_opt_dpath;
 	u8 coal_ipv4_id_ignore;
-	bool cesta_enable;
-	bool iemac_exist;
-	bool ipa_v2x_vm;
-	u32 gunyah_label;
-	u32 filter_start_id;
-	bool use_vlan_eth_emac_config;
-	bool use_vlan_eth0_config;
-	bool use_vlan_eth1_config;
-	bool use_vlan_rndis_config;
-	bool use_vlan_ecm_config;
-	bool use_vlan_mhi_eth_config;
-	bool use_mhi_config;
-	bool use_mhi_eth_config;
-	bool use_rdkb_config;
-	bool use_tsn_config;
-	bool use_ezmesh_config;
-	bool use_eth_qos_config;
-	bool use_ipsec_config;
-	bool nat_stats_mode;
-	u16 nat_stats_max_counters_v4;
-	u16 nat_stats_max_counters_v6;
-	bool use_ipv6_nat_config;
-	u32 max_ipv4_stats_accel_conn;
-	u32 max_ipv6_stats_accel_conn;
-	bool ipa_disable_per_flow_stats;
-	u64 disable_flow_control_mask;
 };
-
-/* Accessor for the driver's parsed ipa3_plat_drv_res (e.g. for debugfs). */
-struct ipa3_plat_drv_res *ipa3_get_plat_drv_res(void);
 
 /**
  * struct ipa3_mem_partition - represents IPA RAM Map as read from DTS
@@ -3469,8 +2790,6 @@ struct ipa3_plat_drv_res *ipa3_get_plat_drv_res(void);
  * +-------------------------+
  * |  APPS HDR (IPA4.5)      |
  * +-------------------------+
- * |  APPS HDR Ext(IPA6.0)   |
- * +-------------------------+
  * |    CANARY               |
  * +-------------------------+
  * |    CANARY               |
@@ -3501,8 +2820,6 @@ struct ipa3_plat_drv_res *ipa3_get_plat_drv_res(void);
  * +-------------------------+
  * | QUOTA STATS             |
  * +-------------------------+
- * | PERIPHERAL STATS (IPA6.0)|
- * +-------------------------+
  * | TETH STATS              |
  * +-------------------------+
  * | FnR STATS               |
@@ -3515,19 +2832,12 @@ struct ipa3_plat_drv_res *ipa3_get_plat_drv_res(void);
  * +-------------------------+
  * | MODEM MEM               |
  * +-------------------------+
- * | NAT TABLE               |
+ * |    Dummy (IPA4.5)       |
  * +-------------------------+
- * | CANARY                  |
+ * |    CANARY (IPA4.5)      |
  * +-------------------------+
- * | CT TABLE  (IPA6.0)      |
+ * | UC DESC RAM (IPA3.5)    |
  * +-------------------------+
- * | CANARY                  |
- * +-------------------------+
- * | PDN CONFIG              |
- * +-------------------------+
- * | SA CONTEXTS (IPA6.0)    |
- * +-------------------------+
-
  */
 struct ipa3_mem_partition {
 	u32 ofst_start;
@@ -3570,8 +2880,6 @@ struct ipa3_mem_partition {
 	u32 apps_hdr_ofst;
 	u32 apps_hdr_size;
 	u32 apps_hdr_size_ddr;
-	u32 apps_hdr_ext_ofst;
-	u32 apps_hdr_ext_size;
 	u32 modem_hdr_proc_ctx_ofst;
 	u32 modem_hdr_proc_ctx_size;
 	u32 apps_hdr_proc_ctx_ofst;
@@ -3579,8 +2887,6 @@ struct ipa3_mem_partition {
 	u32 apps_hdr_proc_ctx_size_ddr;
 	u32 nat_tbl_ofst;
 	u32 nat_tbl_size;
-	u32 ct_tbl_ofst;
-	u32 ct_tbl_size;
 	u32 modem_comp_decomp_ofst;
 	u32 modem_comp_decomp_size;
 	u32 modem_ofst;
@@ -3612,8 +2918,6 @@ struct ipa3_mem_partition {
 	u32 stats_quota_q6_size;
 	u32 stats_quota_ap_ofst;
 	u32 stats_quota_ap_size;
-	u32 stats_peripheral_prod_ofst;
-	u32 stats_peripheral_prod_size;
 	u32 stats_tethering_ofst;
 	u32 stats_tethering_size;
 	u32 stats_fnr_ofst;
@@ -3630,65 +2934,13 @@ struct ipa3_mem_partition {
 	u32 stats_rt_v4_size;
 	u32 stats_rt_v6_ofst;
 	u32 stats_rt_v6_size;
-	/* End of Irrelevant */
 
-	u32 ap_stats_drop_ofst;
-	u32 ap_stats_drop_size;
-	u32 q6_stats_drop_ofst;
-	u32 q6_stats_drop_size;
-	u32 pre_sa_contexts_canary_ofst;
-	u32 pre_sa_contexts_canary_size;
-	u32 sa_contexts_ofst;
-	u32 sa_contexts_size;
-
-	u32 apps_fltrt_empty_tbl_ofst;
-	u32 apps_fltrt_empty_tbl_size;
-
-	/* New Counters for IPAv7.0 */
-
-	u32 tethering_drop_stats_ofst;
-	u32 tethering_drop_stats_size;
-
-	u32 nat_ct_stats_counters_ofst;
-	u32 nat_ct_stats_counters_size;
-
-	u32 nat_ct_stats_cfg_ofst;
-	u32 nat_ct_stats_cfg_size;
-
-	u32 nat_ct_drop_stats_counters_ofst;
-	u32 nat_ct_drop_stats_counters_size;
-
-	u32 nat_ct_drop_stats_cfg_ofst;
-	u32 nat_ct_drop_stats_cfg_size;
-
-	u32 fnr_drop_counters_ofst;
-	u32 fnr_drop_counters_size;
-	u32 policing_drop_counters_ofst;
-	u32 policing_drop_counters_size;
-	u32 shaping_drop_counters_ofst;
-	u32 shaping_drop_counters_size;
-	u32 shaping_drop_pkt_byte_counters_ofst;
-	u32 shaping_drop_pkt_byte_counters_size;
-
-	/* Starting IPA7.0 */
-	u32 stats_tethering_cfg_ofst;
-	u32 stats_tethering_cfg_size;
-	u32 stats_flt_nonip_ofst;
-	u32 stats_flt_nonip_size;
-	u32 stats_rt_nonip_ofst;
-	u32 stats_rt_nonip_size;
-	u32 stats_fnr_cfg_ofst;
-	u32 stats_fnr_cfg_size;
-	u32 stats_flt_nonip_cfg_ofst;
-	u32 stats_flt_nonip_cfg_size;
-	u32 stats_rt_nonip_cfg_ofst;
-	u32 stats_rt_nonip_cfg_size;
+	u32 stats_drop_ofst;
+	u32 stats_drop_size;
 };
 
 struct ipa3_controller {
 	struct ipa3_mem_partition *mem_partition;
-	u32 ipa_clk_rate_turbo_l3;
-	u32 ipa_clk_rate_turbo_l1;
 	u32 ipa_clk_rate_turbo;
 	u32 ipa_clk_rate_nominal;
 	u32 ipa_clk_rate_svs;
@@ -3744,23 +2996,8 @@ struct coal_packet_status_info {
  */
 #define MAX_COAL_PACKETS            (48)
 
-/*
- * struct ipa_tx_suspend_irq_data - interrupt data for IPA_TX_SUSPEND_IRQ
- * @endpoints: bitmask of endpoints which case IPA_TX_SUSPEND_IRQ interrupt
- * @dma_addr: DMA address of this Rx packet
- */
-struct ipa_tx_suspend_irq_data {
-	u32 endpoints[IPA_EP_ARR_SIZE];
-};
-
 extern struct ipa3_context *ipa3_ctx;
 extern bool ipa_net_initialized;
-
-static inline u16 ipa3_get_max_flt_rt_rule_cnt_index(void)
-{
-	return ipa3_ctx->ipa_hw_type >= IPA_HW_v7_0 ?
-		IPA_MAX_FLT_RT_CNT_INDEX_V7 : IPA_FLT_RT_HW_COUNTER;
-}
 
 /* public APIs */
 /* Generic GSI channels functions */
@@ -3813,8 +3050,6 @@ int ipa3_cfg_ep_hdr(u32 clnt_hdl, const struct ipa_ep_cfg_hdr *ipa_ep_cfg);
 int ipa3_cfg_ep_hdr_ext(u32 clnt_hdl,
 			const struct ipa_ep_cfg_hdr_ext *ipa_ep_cfg);
 
-enum ipa_mode_type ipa3_get_ep_traffic_mode(enum ipa_client_type client);
-
 int ipa3_cfg_ep_mode(u32 clnt_hdl, const struct ipa_ep_cfg_mode *ipa_ep_cfg);
 
 int ipa3_cfg_ep_aggr(u32 clnt_hdl, const struct ipa_ep_cfg_aggr *ipa_ep_cfg);
@@ -3825,8 +3060,6 @@ int ipa3_cfg_ep_deaggr(u32 clnt_hdl,
 int ipa3_cfg_ep_route(u32 clnt_hdl, const struct ipa_ep_cfg_route *ipa_ep_cfg);
 
 int ipa3_cfg_ep_holb(u32 clnt_hdl, const struct ipa_ep_cfg_holb *ipa_ep_cfg);
-
-int ipa3_cfg_ep_holb_uS(u32 clnt_hdl, const struct ipa_ep_cfg_holb *ipa_ep_cfg);
 
 void ipa3_cal_ep_holb_scale_base_val(u32 tmr_val,
 				struct ipa_ep_cfg_holb *ep_holb);
@@ -3840,27 +3073,12 @@ int ipa3_force_cfg_ep_holb(u32 clnt_hdl, struct ipa_ep_cfg_holb *ipa_ep_cfg);
 int ipa3_cfg_ep_metadata_mask(u32 clnt_hdl,
 		const struct ipa_ep_cfg_metadata_mask *ipa_ep_cfg);
 
-int ipa3_cfg_ep_metadata(u32 clnt_hdl, const struct ipa_ep_cfg_metadata *ep_md);
-
 int ipa3_cfg_ep_holb_by_client(enum ipa_client_type client,
 				const struct ipa_ep_cfg_holb *ipa_ep_cfg);
 
 int ipa3_cfg_ep_ulso(u32 clnt_hdl, const struct ipa_ep_cfg_ulso *ep_ulso);
 
 int ipa3_setup_uc_act_tbl(void);
-
-int ipa3_add_socksv5_conn(struct ipa_socksv5_info *info);
-
-int ipa3_del_socksv5_conn(uint32_t handle);
-
-int ipa3_add_socksv5_conn_usr(struct ipa_kernel_tests_socksv5_uc_tmpl *tmpl);
-
-int ipa3_add_ipv6_nat_uc_activation_entry(
-	struct ipa_ioc_ipv6_nat_uc_act_entry *entry);
-
-int ipa3_del_ipv6_nat_uc_activation_entry(uint16_t index);
-
-int ipa3_del_uc_act_entry(uint16_t index);
 
 /*
  * Header removal / addition
@@ -3905,7 +3123,6 @@ int ipa3_add_rt_rule_after_v2(struct ipa_ioc_add_rt_rule_after_v2
 int ipa3_get_rt_tbl(struct ipa_ioc_get_rt_tbl *lookup);
 
 int ipa3_query_rt_index(struct ipa_ioc_get_rt_tbl_indx *in);
-int ipa3_get_rt_tbl_hdl(enum ipa_ip_type ip, const char *name, u32 *hdl_out);
 
 int ipa3_mdfy_rt_rule(struct ipa_ioc_mdfy_rt_rule *rules);
 
@@ -3941,8 +3158,6 @@ int ipa3_reset_flt(enum ipa_ip_type ip, bool user_only);
 
 int ipa_flt_sram_set_client_prio_high(enum ipa_client_type client);
 
-int ipa_flt_get_nxt_rnd_idx(u32 tbl_id);
-
 /*
  * NAT
  */
@@ -3954,7 +3169,6 @@ int ipa3_allocate_nat_table(
 	struct ipa_ioc_nat_ipv6ct_table_alloc *table_alloc);
 int ipa3_allocate_ipv6ct_table(
 	struct ipa_ioc_nat_ipv6ct_table_alloc *table_alloc);
-int ipa3_nat_cleanup_cmd(void);
 int ipa3_nat_get_sram_info(struct ipa_nat_in_sram_info *info_ptr);
 int ipa3_app_clk_vote(enum ipa_app_clock_vote_type vote_type);
 void ipa3_get_default_evict_values(
@@ -3965,18 +3179,11 @@ int ipa3_set_evict_policy(
 void start_coalescing( void );
 void stop_coalescing( void );
 bool lan_coal_enabled( void );
-int ipa3_ct_get_sram_info(struct ipa_nat_in_sram_info *info_ptr);
-int ipa3_nat_ct_timestamp_flush( void );
 
 /*
  * Messaging
  */
 int ipa3_resend_wlan_msg(void);
-int ipa3_resend_lan_msg(void);
-int ipa3_resend_driver_msg(void);
-int ipa3_ippt_resend_msg(void);
-int ipa3_copy_ip_pass_pdn_info(
-	struct ipa_ioc_pdn_config *pdn_info);
 int ipa3_register_pull_msg(struct ipa_msg_meta *meta, ipa_msg_pull_fn callback);
 int ipa3_deregister_pull_msg(struct ipa_msg_meta *meta);
 
@@ -3985,8 +3192,7 @@ int ipa3_deregister_pull_msg(struct ipa_msg_meta *meta);
  */
 int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
 		       const struct ipa_rx_intf *rx,
-		       const struct ipa_ext_intf *ext,
-			   int intf_idx);
+		       const struct ipa_ext_intf *ext);
 
 /*
  * To transfer multiple data packets
@@ -3996,47 +3202,10 @@ int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
 int ipa3_tx_dp_mul(enum ipa_client_type dst,
 			struct ipa_tx_data_desc *data_desc);
 
-void ipa3_free_skb(struct ipa_rx_data *data);
-
-#if defined(CONFIG_IPA_IPSEC)
-int xmit_ipsec_frag_ul(struct sk_buff *skb);
-#endif
-
 /*
  * System pipes
  */
-static inline void ipa3_configure_ipsec_apps_wan_cons(
-	struct ipa_sys_connect_params *sys_in)
-{
-	sys_in->bypass_agg = true;
-	sys_in->ipa_ep_cfg.hdr.hdr_len = 8;
-	sys_in->ipa_ep_cfg.hdr.hdr_ofst_metadata_valid = 1;
-	sys_in->ipa_ep_cfg.hdr.hdr_ofst_metadata = 1;
-	sys_in->ipa_ep_cfg.hdr.hdr_ofst_pkt_size_valid = 1;
-	sys_in->ipa_ep_cfg.hdr.hdr_ofst_pkt_size = 2;
-	sys_in->ipa_ep_cfg.hdr_ext.hdr_total_len_or_pad_valid = true;
-	sys_in->ipa_ep_cfg.hdr_ext.hdr_total_len_or_pad = 0;
-	sys_in->ipa_ep_cfg.hdr_ext.hdr_payload_len_inc_padding = true;
-	sys_in->ipa_ep_cfg.hdr_ext.hdr_total_len_or_pad_offset = 0;
-	sys_in->ipa_ep_cfg.hdr_ext.hdr_little_endian = 0;
-	sys_in->ipa_ep_cfg.metadata_mask.metadata_mask = 0xFF000000;
-}
-
 int ipa3_setup_tput_pipe(void);
-
-int ipa3_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl);
-
-int ipa3_teardown_sys_pipe(u32 clnt_hdl);
-
-void ipa3_v2x_vm_ssr_teardown_sys_pipe(enum ipa_client_type client);
-
-int ipa3_connect_wdi_pipe(struct ipa_wdi_in_params *in,
-		struct ipa_wdi_out_params *out);
-int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
-		struct ipa_wdi_out_params *out);
-
-int ipa3_disconnect_wdi_pipe(u32 clnt_hdl);
-int ipa3_enable_wdi_pipe(u32 clnt_hdl);
 int ipa_pm_wrapper_wdi_set_perf_profile_internal(struct ipa_wdi_perf_profile *profile);
 int ipa_pm_wrapper_connect_wdi_pipe(struct ipa_wdi_in_params *in,
 			struct ipa_wdi_out_params *out);
@@ -4056,6 +3225,7 @@ int ipa3_get_rtk_gsi_stats(struct ipa_uc_dbg_ring_stats *stats);
 int ipa3_get_ntn_gsi_stats(struct ipa_uc_dbg_ring_stats *stats);
 u16 ipa3_get_smem_restr_bytes(void);
 
+int ipa3_wigig_init_debugfs_i(struct dentry *dent);
 
 /*
  * To register uC ready callback if uC not ready
@@ -4064,14 +3234,9 @@ u16 ipa3_get_smem_restr_bytes(void);
  */
 int ipa3_uc_reg_rdyCB(struct ipa_wdi_uc_ready_params *param);
 /*
- * To de-register uC ready callback.
+ * To de-register uC ready callback
  */
 int ipa3_uc_dereg_rdyCB(void);
-
-/*
- * To deregister uc callback per instance basis.
- */
-int ipa3_uc_dereg_per_inst_rdyCB(int);
 
 int ipa_create_uc_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		phys_addr_t pa, struct sg_table *sgt, size_t len, bool device,
@@ -4079,9 +3244,9 @@ int ipa_create_uc_smmu_mapping(int res_idx, bool wlan_smmu_en,
 
 int ipa_create_gsi_smmu_mapping(int res_idx, bool wlan_smmu_en,
 		phys_addr_t pa, struct sg_table *sgt, size_t len, bool device,
-		unsigned long *iova, enum ipa_smmu_cb_type cb_type);
+		unsigned long *iova);
 
-void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir, enum ipa_smmu_cb_type cb_type);
+void ipa3_release_wdi3_gsi_smmu_mappings(u8 dir);
 
 /*
  * Tethering bridge (Rmnet / MBIM)
@@ -4104,68 +3269,6 @@ int ipa3_inform_wlan_bw(struct ipa_inform_wlan_bw *wdi_bw);
  */
 int ipa3_dma_uc_memcpy(phys_addr_t dest, phys_addr_t src, int len);
 
-void ipa3_dma_destroy(void);
-
-int ipa_mhi_dma_memcpy_init(struct mhi_dma_function_params function);
-
-void ipa_mhi_dma_memcpy_destroy(struct mhi_dma_function_params function);
-
-int ipa_mhi_dma_sync_memcpy(u64 dest, u64 src, int len,
-		struct mhi_dma_function_params function);
-
-int ipa_mhi_dma_async_memcpy(u64 dest, u64 src, int len,
-		 struct mhi_dma_function_params function,
-		 void (*user_cb)(void *user1), void *user_param);
-
-int ipa_mhi_dma_memcpy_enable(struct mhi_dma_function_params function);
-
-int ipa_mhi_dma_memcpy_disable(struct mhi_dma_function_params function);
-
-
-
-/*
- * MHI
- */
-
-int ipa_mhi_dma_register_ready_cb(void (*mhi_ready_cb)(void *user_data),
-		void *user_data);
-
-int ipa_mhi_dma_init(struct mhi_dma_function_params function,
-                struct mhi_dma_init_params *params,
-                struct mhi_dma_init_out *out);
-
-int ipa_mhi_dma_start(struct mhi_dma_function_params function,
-		struct mhi_dma_start_params *params);
-
-int ipa_mhi_dma_connect_endp(struct mhi_dma_function_params function,
-		struct mhi_dma_connect_params *in, u32 *clnt_hdl);
-
-int ipa_mhi_dma_disconnect_endp(struct mhi_dma_function_params function,
-                struct mhi_dma_disconnect_params *in);
-
-int ipa_mhi_dma_suspend(struct mhi_dma_function_params function, bool force);
-
-int ipa_mhi_dma_resume(struct mhi_dma_function_params function);
-
-int ipa_mhi_dma_update_mstate(struct mhi_dma_function_params function,
-		enum mhi_dma_mstate mstate_info);
-
-void ipa_mhi_dma_destroy(struct mhi_dma_function_params function);
-
-int ipa_dma_mhi_provide_ops(void);
-
-/*
- * mux id
- */
-
-/*
- * interrupts
- */
-int ipa3_add_interrupt_handler(enum ipa_irq_type interrupt,
-		ipa_irq_handler_t handler,
-		bool deferred_flag,
-		void *private_data);
-
 /*
  * Miscellaneous
  */
@@ -4182,9 +3285,6 @@ bool ipa3_is_client_handle_valid(u32 clnt_hdl);
 
 enum ipa_client_type ipa3_get_client_mapping(int pipe_idx);
 enum ipa_client_type ipa3_get_client_by_pipe(int pipe_idx);
-enum ipa_client_type ipa3_get_real_client_by_pipe(int pipe_idx);
-int ipa3_get_chan_by_client(enum ipa_client_type client);
-int ipa3_get_ee_by_client(enum ipa_client_type client);
 
 void ipa_init_ep_flt_bitmap(void);
 
@@ -4228,23 +3328,10 @@ int ipa3_generate_hw_rule(enum ipa_ip_type ip,
 int ipa3_init_hw(void);
 struct ipa3_rt_tbl *__ipa3_find_rt_tbl(enum ipa_ip_type ip, const char *name);
 int ipa_set_single_ndp_per_mbim(bool enable);
-#ifdef CONFIG_DEBUG_FS
 void ipa3_debugfs_init(void);
 void ipa3_debugfs_remove(void);
 void ipa3_eth_debugfs_init(void);
 void ipa3_eth_debugfs_add(struct ipa_eth_client *client);
-void ipa3_eth_debugfs_add_node(struct ipa_eth_client *client);
-struct dentry *ipa_debugfs_get_root(void);
-int ipa3_wigig_init_debugfs_i(struct dentry *dent);
-int ipa_debugfs_init_stats(struct dentry *parent);
-#else
-int ipa_sysfs_init(void);
-void ipa_sysfs_deinit(void);
-int ipa_sysfs_init_stats(void);
-void ipa_sysfs_deinit_stats(void);
-int ipa3_wigig_init_sysfs_i(void);
-void ipa3_wigig_fini_sysfs_i(void);
-#endif
 
 void ipa3_dump_buff_internal(void *base, dma_addr_t phy_base, u32 size);
 
@@ -4283,17 +3370,14 @@ void ipa3_active_clients_log_inc(struct ipa_active_client_logging_info *id,
 int ipa3_active_clients_log_print_buffer(char *buf, int size);
 int ipa3_active_clients_log_print_table(char *buf, int size);
 void ipa3_active_clients_log_clear(void);
-int ipa3_interrupts_pre_init(u32 ee);
-int ipa3_interrupts_init(u32 ipa_irq, struct device *ipa_dev);
+int ipa3_interrupts_init(u32 ipa_irq, u32 ee, struct device *ipa_dev);
 void ipa3_interrupts_destroy(u32 ipa_irq, struct device *ipa_dev);
 int __ipa3_del_rt_rule(u32 rule_hdl);
-int __ipa_del_flt_rule(u32 rule_hdl);
 int __ipa3_del_hdr(u32 hdr_hdl, bool by_user);
 int __ipa3_release_hdr(u32 hdr_hdl);
 int __ipa3_release_hdr_proc_ctx(u32 proc_ctx_hdl);
 int _ipa_read_ep_reg_v3_0(char *buf, int max_len, int pipe);
 int _ipa_read_ep_reg_v4_0(char *buf, int max_len, int pipe);
-int _ipa_read_ep_reg_v7_0(char *buf, int max_len, int pipe);
 int _ipa_read_ipahal_regs(void);
 void _ipa_enable_clks_v3_0(void);
 void _ipa_disable_clks_v3_0(void);
@@ -4309,38 +3393,7 @@ int ipa3_pull_msg(struct ipa_msg_meta *meta, char *buff, size_t count);
 int ipa3_query_intf(struct ipa_ioc_query_intf *lookup);
 int ipa3_query_intf_tx_props(struct ipa_ioc_query_intf_tx_props *tx);
 int ipa3_query_intf_rx_props(struct ipa_ioc_query_intf_rx_props *rx);
-int ipa3_set_intf_tx_tc_bitmap(const char *name,
-			       uint8_t tx_index, uint32_t tc_bitmap);
-int ipa3_set_intf_tx_tc_bitmap_by_pipe(const char *name,
-				       enum ipa_client_type dst_pipe,
-				       uint32_t tc_bitmap);
 int ipa3_query_intf_ext_props(struct ipa_ioc_query_intf_ext_props *ext);
-int ipa3_find_intf_by_client(enum ipa_client_type client);
-
-/* Reprogram one interface's BE TX pipe HOLB timer based on QoS activity on
- * that interface (500us when active, 31ms restored when not). Implemented
- * in ipa_intf.c; must be called without msg_qos_param_lock held. */
-void ipa3_qos_retime_be_pipes(const char *dev_name, bool active);
-
-bool ipa3_query_iface(int intf_idx, struct ipa_ioc_query_intf *target_intf);
-int ipa3_update_intf_idx(const char *name, int intf_idx);
-int ipa3_get_ep_for_intf(int intf_idx);
-int ipa3_assign_qmapmux_intf_idx(int wan_iface);
-void ipa3_populate_cookie_vpnum(int intf_idx, struct ipa_sw_producer_cookie *cookie);
-bool ipa3_is_vpnum_valid(int intf_idx);
-bool ipa3_get_cookie_vpnum(int intf_idx, struct ipa_sw_producer_cookie *cookie);
-bool ipa3_query_ext_iface(int intf_idx, struct ipa_ioc_query_intf_ext_props *target_intf);
-bool ipa3_add_filter_rules_entry(int intf_idx, struct ipa3_flt_entry flt_entry);
-int ipa3_delete_filter_rules_entry(int intf_idx, struct ipa3_flt_entry flt_entry);
-int ipa3_delete_filter_rules_entry_snapshot(int intf_idx,
-		struct ipa3_flt_entry flt_entry, struct ipa3_flt_entry *out);
-int ipa3_delete_filter_rules_entry_by_hdl(int intf_idx, int flt_hdl);
-bool ipa3_lan2lan_flt_need_install(enum ipa_ip_type ip_type,
-	const u32 *dst_addr, int ep);
-void ipa3_lan2lan_flt_add(enum ipa_ip_type ip_type, const u32 *dst_addr,
-	int ep, int flt_hdl);
-int ipa3_lan2lan_flt_deref(enum ipa_ip_type ip_type, const u32 *dst_addr,
-	int *out_hdls, int max_hdls, int *out_num);
 
 int ipa3_get_max_pdn(void);
 
@@ -4367,20 +3420,16 @@ int __ipa_commit_hdr_v3_0(void);
 void ipa3_skb_recycle(struct sk_buff *skb);
 void ipa3_install_dflt_flt_rules(u32 ipa_ep_idx);
 void ipa3_delete_dflt_flt_rules(u32 ipa_ep_idx);
-void ipa3_init_flt_rule(u32 ipa_ep_idx, enum ipa_ip_type iptype, bool eogre_enabled);
-void ipa3_delete_init_flt_rule(u32 ipa_ep_idx, enum ipa_ip_type iptype);
-/* IPACM IPA_SW_ROUTING_{ENABLE,DISABLE} analogs, driven by ioctl. */
-int ipa3_sw_routing_enable(void);
-int ipa3_sw_routing_disable(void);
+void ipa3_install_dl_opt_wdi_dpath_flt_rules(u32 ipa_ep_idx, u32 rt_tbl_idx);
+void ipa3_delete_dl_opt_wdi_dpath_flt_rules(u32 ipa_ep_idx);
 
 int ipa3_remove_secondary_flow_ctrl(int gsi_chan_hdl);
 int ipa3_enable_data_path(u32 clnt_hdl);
 int ipa3_disable_data_path(u32 clnt_hdl);
 int ipa3_disable_gsi_data_path(u32 clnt_hdl);
 int ipa3_alloc_rule_id(struct idr *rule_ids);
-int ipa3_alloc_rt_rule_id(struct idr *rule_ids);
 int ipa3_alloc_counter_id(struct ipa_ioc_flt_rt_counter_alloc *counter);
-int ipa3_counter_remove_hdl(int hdl);
+void ipa3_counter_remove_hdl(int hdl);
 void ipa3_counter_id_remove_all(void);
 int ipa3_id_alloc(void *ptr);
 bool ipa3_check_idr_if_freed(void *ptr);
@@ -4408,8 +3457,7 @@ int ipa3_tag_process(struct ipa3_desc *desc, int num_descs,
 
 int ipa3_usb_init(void);
 void ipa3_usb_exit(void);
-
-int ipa3_qdss_init(void);
+int ipa3_usb_register_ready_cb(void);
 
 void ipa3_q6_pre_shutdown_cleanup(void);
 void ipa3_q6_post_shutdown_cleanup(void);
@@ -4428,7 +3476,6 @@ int ipa3_uc_register_ready_cb(struct notifier_block *nb);
 int ipa3_uc_unregister_ready_cb(struct notifier_block *nb);
 int ipa3_uc_send_cmd(u32 cmd, u32 opcode, u32 expected_status,
 		    bool polling_mode, unsigned long timeout_jiffies);
-int ipa3_uc_send_mhi_cesta_pipe_info(enum ipa_client_type clnt_type, bool connect);
 void ipa3_uc_register_handlers(enum ipa3_hw_features feature,
 			      struct ipa3_uc_hdlrs *hdlrs);
 int ipa3_uc_notify_clk_state(bool enabled);
@@ -4453,29 +3500,25 @@ int ipa3_uc_del_holb_monitor(uint16_t gsi_ch, uint8_t ee);
 int ipa3_uc_disable_holb_monitor(void);
 int ipa3_uc_setup_event_ring(void);
 void ipa3_tag_destroy_imm(void *user1, int user2);
-void ipa3_tag_destroy_reg_read_imm(void *user1, int user2);
-const struct ipa_gsi_ep_config *ipa3_get_gsi_ep_info
-	(enum ipa_client_type client);
 void ipa3_uc_rg10_write_reg(enum ipahal_reg_name reg, u32 n, u32 val);
 
 int ipa3_wigig_init_i(void);
+int ipa3_wigig_deinit_i(void);
 
 /* Hardware stats */
 
 #define IPA_STATS_MAX_PIPE_BIT 32
 
 struct ipa_teth_stats_endpoints {
-	u32 prod_mask[IPA_EP_ARR_SIZE];
-	u32 dst_ep_mask[IPA7_PIPES_NUM][IPA_EP_ARR_SIZE];
+	u32 prod_mask[IPA5_PIPE_REG_NUM];
+	u32 dst_ep_mask[IPA5_PIPES_NUM][IPA5_PIPE_REG_NUM];
 };
 
 int ipa_hw_stats_init(void);
 
 int ipa_init_flt_rt_stats(void);
 
-int ipa_rc_init(void);
-
-void ipa_rc_deinit(void);
+int ipa_debugfs_init_stats(struct dentry *parent);
 
 int ipa_init_quota_stats(u32 *pipe_bitmask);
 
@@ -4502,28 +3545,11 @@ int ipa_get_teth_stats(void);
 int ipa_query_teth_stats(enum ipa_client_type prod,
 	struct ipa_quota_stats_all *out, bool reset);
 
-int ipa_query_cumm_teth_prod_stats(enum ipa_client_type prod,
-	struct ipa_quota_stats *out);
-
-int ipa_query_cumm_teth_cons_stats(enum ipa_client_type cons,
-	struct ipa_quota_stats *out);
-
 int ipa_reset_teth_stats(enum ipa_client_type prod, enum ipa_client_type cons);
 
 int ipa_reset_all_cons_teth_stats(enum ipa_client_type prod);
 
 int ipa_reset_all_teth_stats(void);
-
-int ipa_init_nat_ct_stats(void);
-
-int ipa_get_nat_ct_stats(u16 counter_index,
-	struct ipahal_stats_nat_ct *out);
-
-int ipa_be_get_cum_stats(u16 all_pkts_cnt_index,
-	struct ipahal_stats_nat_ct *out);
-
-int ipa_set_nat_ct_stats(u16 counter_index,
-	struct ipahal_stats_nat_ct stats);
 
 int ipa_get_flt_rt_stats(struct ipa_ioc_flt_rt_query *query);
 
@@ -4540,10 +3566,8 @@ struct iommu_domain *ipa3_get_wlan_smmu_domain(void);
 struct iommu_domain *ipa3_get_wlan1_smmu_domain(void);
 struct iommu_domain *ipa3_get_eth_smmu_domain(void);
 struct iommu_domain *ipa3_get_eth1_smmu_domain(void);
-struct iommu_domain *ipa3_get_eth2_smmu_domain(void);
 struct iommu_domain *ipa3_get_smmu_domain_by_type
 	(enum ipa_smmu_cb_type cb_type);
-struct device *ipa3_get_wlan_device(void);
 int ipa3_iommu_map(struct iommu_domain *domain, unsigned long iova,
 	phys_addr_t paddr, size_t size, int prot);
 int ipa3_ap_suspend(struct device *dev);
@@ -4556,7 +3580,6 @@ int ipa3_create_wdi_mapping(u32 num_buffers, struct ipa_wdi_buffer_info *info);
 int ipa3_set_flt_tuple_mask(int pipe_idx, struct ipahal_reg_hash_tuple *tuple);
 int ipa3_set_rt_tuple_mask(int tbl_idx, struct ipahal_reg_hash_tuple *tuple);
 void ipa3_set_resorce_groups_min_max_limits(void);
-void ipa3_set_resorce_groups_min_max_limits_v7_0(void);
 void ipa3_set_resorce_groups_config(void);
 int ipa3_suspend_apps_pipes(bool suspend);
 void ipa3_force_close_coal(
@@ -4591,21 +3614,6 @@ int ipa3_setup_apps_low_lat_cons_pipe(bool rmnet_config,
 	struct rmnet_ingress_param *ingress_param);
 int ipa3_teardown_apps_low_lat_pipes(void);
 int ipa3_rmnet_ll_init(void);
-int ipa3_register_rmnet_ll_cb(
-	void (*ipa_rmnet_ll_ready_cb)(void *user_data1),
-	void *user_data1,
-	void (*ipa_rmnet_ll_stop_cb)(void *user_data2),
-	void *user_data2,
-	void (*ipa_rmnet_ll_rx_notify_cb)(
-	void *user_data3, void *rx_data),
-	void *user_data3);
-int ipa3_unregister_rmnet_ll_cb(void);
-int ipa3_rmnet_ll_xmit(struct sk_buff *skb);
-int ipa3_register_notifier(void *fn_ptr);
-int ipa3_unregister_notifier(void *fn_ptr);
-#ifndef CONFIG_DEBUG_FS
-void rmnet_ll_ipa3_sysfs_destroy(void);
-#endif
 int ipa3_setup_apps_low_lat_data_prod_pipe(
 	struct rmnet_egress_param *egress_param,
 	struct net_device *dev);
@@ -4623,6 +3631,7 @@ int ipa3_smmu_map_peer_buff(u64 iova, u32 size, bool map, struct sg_table *sgt,
 void ipa3_reset_freeze_vote(void);
 int ipa3_ntn_init(void);
 int ipa3_get_ntn_stats(struct Ipa3HwStatsNTNInfoData_t *stats);
+struct dentry *ipa_debugfs_get_root(void);
 bool ipa3_is_msm_device(void);
 void ipa3_enable_dcd(void);
 void ipa3_disable_prefetch(enum ipa_client_type client);
@@ -4636,8 +3645,6 @@ int ipa3_set_clock_plan_from_pm(int idx);
 void __ipa_gsi_irq_rx_scedule_poll(struct ipa3_sys_context *sys);
 void ipa3_init_imm_cmd_desc(struct ipa3_desc *desc,
 	struct ipahal_imm_cmd_pyld *cmd_pyld);
-int ipa3_is_vlan_mode(enum ipa_vlan_ifaces iface, bool *res);
-int ipa3_is_spcl_iface(enum ipa_vlan_ifaces iface, bool *res);
 uint ipa3_get_emulation_type(void);
 int ipa3_get_transport_info(
 	phys_addr_t *phys_addr_ptr,
@@ -4646,7 +3653,6 @@ irq_handler_t ipa3_get_isr(void);
 void ipa_pc_qmp_enable(void);
 u32 ipa3_get_r_rev_version(void);
 void ipa3_notify_clients_registered(void);
-void ipa3_lcl_mdm_reboot_cb(void);
 #if defined(CONFIG_IPA3_REGDUMP)
 int ipa_reg_save_init(u32 value);
 void ipa_save_registers(void);
@@ -4664,27 +3670,18 @@ void ipa_eth_exit(void);
 static inline int ipa_eth_init(void) { return 0; }
 static inline void ipa_eth_exit(void) { }
 #endif
-int ipa3_eth_update_dma_config(
-	int inst_id,
-	bool dma_enable,
-	enum ipa_client_type client_type);
+void ipa3_eth_debugfs_add_node(struct ipa_eth_client *client);
 int ipa3_eth_connect(
 	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	int inst_id,
-	u8 priority,
-	u8 pipe_idx);
+	enum ipa_client_type client_type);
 int ipa3_eth_disconnect(
 	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	u8 pipe_idx);
+	enum ipa_client_type client_type);
 #if IPA_ETH_API_VER < 2
 int ipa3_eth_client_conn_evt(struct ipa_ecm_msg *msg);
 int ipa3_eth_client_disconn_evt(struct ipa_ecm_msg *msg);
 #endif
 void ipa_eth_ntn3_get_status(struct ipa_ntn3_client_stats *s, unsigned inst_id);
-void __ipa_ntn3_cons_stats_get(struct ipa_ntn3_stats_tx *stats, enum ipa_client_type client);
-void __ipa_ntn3_prod_stats_get(struct ipa_ntn3_stats_rx *stats, enum ipa_client_type client);
 void ipa3_eth_get_status(u32 client, int scratch_id,
 	struct ipa3_eth_error_stats *stats);
 int ipa3_get_gsi_chan_info(struct gsi_chan_info *gsi_chan_info,
@@ -4693,7 +3690,6 @@ enum ipa_client_type ipa_eth_get_ipa_client_type_from_eth_type(
 	enum ipa_eth_client_type eth_client_type, enum ipa_eth_pipe_direction dir);
 
 bool ipa_eth_client_exist(enum ipa_eth_client_type eth_client_type, int inst_id);
-int ipa3_eth_tx_ring_db(void);
 
 int ipa3_disable_apps_wan_cons_deaggr(uint32_t agg_size, uint32_t agg_count);
 
@@ -4830,40 +3826,16 @@ int ipa3_add_dscp_vlan_pcp_map(
 int ipa3_send_eogre_info(
 	enum ipa_eogre_event etype,
 	struct ipa_ioc_eogre_info *info );
-/*
- * To send notification to ipacm to do eogre_down() and eogre_up()
- */
-int ipa3_send_eogre_notify(
-		enum ipa_eogre_event etype);
 
 /* update mhi ctrl pipe state */
 void ipa3_update_mhi_ctrl_state(u8 state, bool set);
-/* Send ctrl MHI endpoint info to modem using QMI indication message */
-int ipa_send_mhi_ctrl_endp_ind_to_modem(void);
-#ifdef IPA_CLIENT_MHI_COAL_CONS
-/* Send coal MHI endpoint info to modem using QMI indication message */
-int ipa_send_mhi_coal_endp_ind_to_modem(bool check_if_modem_is_up);
-#endif
+/* Send MHI endpoint info to modem using QMI indication message */
+int ipa_send_mhi_endp_ind_to_modem(void);
 
 /*
  * To pass macsec mapping to the IPACM
  */
 int ipa3_send_macsec_info(enum ipa_macsec_event event_type, struct ipa_macsec_map *map);
-/*
- * To send map information to uC
- */
-int ipa3_add_remove_dscp_pcp_map(
-	uint8_t *map, bool AddMapping );
-/*
- * To send tsn enable notification to uC
- */
-int ipa3_notify_uc_tsn_enable(void);
-
-/*
- * To send PDN<->DSCP map information to uC
- */
-int ipa3_add_remove_pdn_dscp_map(
-	uint8_t *map, bool AddMapping);
 
 /* Peripheral stats APIs */
 /* Non periodic/Event based stats update */
@@ -4875,43 +3847,5 @@ int ipa3_update_apps_per_stats(enum ipa_per_stats_type_e stats_type, uint32_t da
 /* Periodic stats update */
 int ipa3_update_client_holb_per_stats(enum ipa_per_stats_type_e stats_type, uint32_t data);
 int ipa3_update_dma_per_stats(enum ipa_per_stats_type_e stats_type, uint32_t data);
-void ipa3_update_eth_pdu_ep_index(int rx_idx, int tx_idx[]);
-void ipa3_set_eth_pdu_mode(bool enable, enum ipa_eth_hw_config_enum_v01 vlan);
-void ipa3_notify_ipacm_eth_pdu_enable(void);
-void ipa3_set_eth_pdu_ep_status(void);
-#ifdef CONFIG_GH_MSGQ
-int ipa3_msgq_send(enum ipa_msg_type_e msg_type, int data);
-#endif
-#ifdef CONFIG_ARCH_SA525_HOSTVM
-void ipa3_v2x_vm_shutdown_cleanup(void);
-#endif
-
-/* Send IPsec UL flt to IPACM */
-int ipa3_send_ipsec_ul_flt(enum ipa_ipsec_ul_flt_evt event_type,
-	struct ipa_ioc_ipsec_ul_flt_attr *uf);
-
-#if IPA_ETH_API_VER > 4
-int ipa3_eth_enable(
-	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	int inst_id,
-	u8 priority,
-	u8 pipe_idx);
-
-int ipa3_eth_disable(
-	struct ipa_eth_client_pipe_info *pipe,
-	enum ipa_client_type client_type,
-	u8 pipe_idx);
-#endif
-
-static inline bool ipa_is_proc_ctx_headerless(enum ipa_hdr_proc_type type)
-{
-	return (type == IPA_HDR_PROC_NXT_RND ||
-		type == IPA_HDR_PROC_IPSEC_DECAP ||
-		type == IPA_HDR_PROC_IPSEC_DECAP_NXT_RND);
-}
-
-int __ipa_del_rt_tbl(struct ipa3_rt_tbl *entry);
-void ipa3_nat_ipv6ct_free_mem(struct ipa3_nat_ipv6ct_common_mem *dev);
 
 #endif /* _IPA3_I_H_ */

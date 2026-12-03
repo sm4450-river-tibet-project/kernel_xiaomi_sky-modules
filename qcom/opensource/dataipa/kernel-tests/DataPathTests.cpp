@@ -25,10 +25,6 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 #include <stdio.h>
@@ -273,7 +269,7 @@ public:
 			goto fail;
 		}
 		LOG_MSG_DEBUG("Reading packet through Dummy Endpoint pipe in func %s\n", __func__);
-		ret = m_FromIPAPipe.Receive(output, PACKET_SIZE);
+		ret = m_IpaDriverPipe.Receive(output, PACKET_SIZE);
 		if (ret != 0) {
 			LOG_MSG_ERROR("Failed in reading buffer. %d error", ret);
 			free(input);
