@@ -8,14 +8,8 @@
 
 KBUILD_OPTIONS += MODNAME=xiaomi
 
-ccflags-y += -I$(srctree)/$(src)/include
-
-obj-m += xiaomi_touch.o
-obj-m += xiaomi_panel_notifier.o
-obj-m += xiaomi_touch_notifier.o
-obj-m += xiaomi_usb_touch_notifier.o
-obj-m += xiaomi_headset_touch_notifier.o
-obj-m += mi_thermal_interface.o
+# The module list lives in Kbuild (obj-y += <subdir>/) so the tree keeps the
+# upstream layout: fingerprint/, misc/, nfc/, power/, thermal/, touch/.
 
 modules modules_install clean:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) $@ $(KBUILD_OPTIONS)
