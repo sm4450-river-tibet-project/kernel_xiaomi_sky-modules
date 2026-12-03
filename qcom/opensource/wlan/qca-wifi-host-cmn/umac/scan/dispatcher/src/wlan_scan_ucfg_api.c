@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -75,6 +75,11 @@ void ucfg_scan_filter_valid_channel(struct wlan_objmgr_pdev *pdev,
 	uint32_t *chan_freq_list, uint32_t num_chan)
 {
 	scm_filter_valid_channel(pdev, chan_freq_list, num_chan);
+}
+
+uint32_t ucfg_scan_get_entry_frame_len(struct scan_cache_entry *scan_entry)
+{
+	return util_scan_entry_frame_len(scan_entry);
 }
 
 QDF_STATUS ucfg_scan_init(void)
@@ -822,6 +827,11 @@ wlan_scan_global_init(struct wlan_objmgr_psoc *psoc,
 
 	scan_obj->scan_def.skip_6g_and_indoor_freq =
 		cfg_get(psoc, CFG_SKIP_6GHZ_AND_INDOOR_FREQ_SCAN);
+	scan_obj->scan_def.last_scan_ageout_time =
+		cfg_get(psoc, CFG_LAST_SCAN_AGEOUT_TIME);
+	scan_obj->aux_mac_support = false;
+	scan_obj->scan_def.scan_cache_report_max_time_in_sec =
+		cfg_get(psoc, CFG_SCAN_CACHE_REPORT_MAX_TIME_IN_SEC);
 
 	/* init scan id seed */
 	qdf_atomic_init(&scan_obj->scan_ids);
@@ -1319,8 +1329,7 @@ scan_unregister_pmo_handler(void)
 }
 #endif
 
-QDF_STATUS
-ucfg_scan_psoc_open(struct wlan_objmgr_psoc *psoc)
+QDF_STATUS ucfg_scan_psoc_open(struct wlan_objmgr_psoc *psoc)
 {
 	struct wlan_scan_obj *scan_obj;
 
@@ -1344,8 +1353,7 @@ ucfg_scan_psoc_open(struct wlan_objmgr_psoc *psoc)
 	return QDF_STATUS_SUCCESS;
 }
 
-QDF_STATUS
-ucfg_scan_psoc_close(struct wlan_objmgr_psoc *psoc)
+QDF_STATUS ucfg_scan_psoc_close(struct wlan_objmgr_psoc *psoc)
 {
 	struct wlan_scan_obj *scan_obj;
 
@@ -1536,6 +1544,20 @@ bool ucfg_scan_wake_lock_in_user_scan(struct wlan_objmgr_psoc *psoc)
 	return scan_obj->scan_def.use_wake_lock_in_user_scan;
 }
 
+uint64_t
+ucfg_scan_get_scan_cache_report_max_time_in_sec(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_scan_obj *scan_obj;
+
+	scan_obj = wlan_psoc_get_scan_obj(psoc);
+	if (!scan_obj) {
+		scm_err("NULL scan obj");
+		return cfg_default(CFG_SCAN_CACHE_REPORT_MAX_TIME_IN_SEC);
+	}
+
+	return scan_obj->scan_def.scan_cache_report_max_time_in_sec;
+}
+
 bool ucfg_scan_is_connected_scan_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	struct wlan_scan_obj *scan_obj;
@@ -1601,16 +1623,6 @@ ucfg_scan_set_global_config(struct wlan_objmgr_psoc *psoc,
 		status = QDF_STATUS_E_INVAL;
 		break;
 	}
-
-	return status;
-}
-
-QDF_STATUS ucfg_scan_update_mlme_by_bssinfo(struct wlan_objmgr_pdev *pdev,
-		struct bss_info *bss_info, struct mlme_info *mlme)
-{
-	QDF_STATUS status;
-
-	status = scm_scan_update_mlme_by_bssinfo(pdev, bss_info, mlme);
 
 	return status;
 }

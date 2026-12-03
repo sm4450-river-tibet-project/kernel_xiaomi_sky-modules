@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -53,11 +53,6 @@ struct mac_context;
 #ifdef WLAN_FEATURE_11BE_MLO
 #include "wlan_mlo_mgr_public_structs.h"
 #endif
-
-/* The ini gDataInactivityTimeout is deprecated. So, definng a new macro
- * PS_DATA_INACTIVITY_TIMEOUT with the ini's default value.
- */
-#define PS_DATA_INACTIVITY_TIMEOUT (200)
 
 #define OFFSET_OF(structType, fldName)   (&((structType *)0)->fldName)
 #define WLAN_DOT11_BASIC_RATE_MASK (0x80)
@@ -590,7 +585,7 @@ struct register_mgmt_frame {
 	bool registerFrame;
 	uint16_t frameType;
 	uint16_t matchLen;
-	uint8_t matchData[1];
+	QDF_FLEX_ARRAY(uint8_t, matchData);
 };
 
 /* / Generic type for sending a response message */
@@ -645,13 +640,30 @@ typedef QDF_STATUS
 		     uint8_t session_id, uint8_t reason,
 		     enum wlan_cm_rso_control_requestor requestor);
 
+/**
+ * typedef set_ies_fn_t - Set IEs routine pointer
+ * @mac_ctx: Global MAC context
+ * @vdev_id: vdev id
+ * @dot11_mode: dot11 mode
+ * @opmode: device opmode
+ *
+ * This type is for callbacks registered with WMA to set the IEs for a
+ * given vdev id to the firmware.
+ *
+ * Return: Success or Failure
+ */
+typedef QDF_STATUS
+(*set_ies_fn_t)(struct mac_context *mac_ctx, uint8_t vdev_id,
+		uint16_t dot11_mode, enum QDF_OPMODE device_mode);
+
 /* / Definition for indicating all modules ready on STA */
 struct sme_ready_req {
 	uint16_t messageType;   /* eWNI_SME_SYS_READY_IND */
 	uint16_t length;
 	QDF_STATUS (*csr_roam_auth_event_handle_cb)(struct mac_context *mac,
 						    uint8_t vdev_id,
-						    struct qdf_mac_addr bssid);
+						    struct qdf_mac_addr bssid,
+						    uint32_t akm);
 	pe_roam_synch_fn_t pe_roam_synch_cb;
 	stop_roaming_fn_t stop_roaming_cb;
 	QDF_STATUS (*sme_msg_cb)(struct mac_context *mac,
@@ -661,6 +673,7 @@ struct sme_ready_req {
 					uint8_t *deauth_disassoc_frame,
 					uint16_t deauth_disassoc_frame_len,
 					uint16_t reason_code);
+	set_ies_fn_t pe_roam_set_ie_cb;
 };
 
 /**
@@ -791,43 +804,34 @@ struct bss_description {
 	/* offset of the ieFields from bssId. */
 	uint16_t length;
 	tSirMacAddr bssId;
-	unsigned long scansystimensec;
 	uint32_t timeStamp[2];
 	uint16_t beaconInterval;
 	uint16_t capabilityInfo;
 	tSirNwType nwType;      /* Indicates 11a/b/g */
 	int8_t rssi;
 	int8_t rssi_raw;
-	int8_t sinr;
 	/* channel frequency what peer sent in beacon/probersp. */
 	uint32_t chan_freq;
 	/* Based on system time, not a relative time. */
-	uint64_t received_time;
 	uint32_t parentTSF;
 	uint32_t startTSF[2];
 	uint8_t mdiePresent;
 	/* MDIE for 11r, picked from the beacons */
 	uint8_t mdie[SIR_MDIE_SIZE];
-#ifdef FEATURE_WLAN_ESE
-	uint16_t QBSSLoad_present;
-	uint16_t QBSSLoad_avail;
-#endif
 	/* whether it is from a probe rsp */
 	uint8_t fProbeRsp;
-	tSirMacSeqCtl seq_ctrl;
-	uint32_t tsf_delta;
 	struct scan_mbssid_info mbssid_info;
 #ifdef WLAN_FEATURE_FILS_SK
 	struct fils_ind_elements fils_info_element;
 #endif
-	uint32_t assoc_disallowed;
 	uint32_t adaptive_11r_ap;
 	uint32_t mbo_oce_enabled_ap;
 #if defined(WLAN_SAE_SINGLE_PMK) && defined(WLAN_FEATURE_ROAM_OFFLOAD)
 	uint32_t is_single_pmk;
 #endif
+	uint32_t is_ml_ap;
 	/* Please keep the structure 4 bytes aligned above the ieFields */
-	uint32_t ieFields[1];
+	QDF_FLEX_ARRAY(uint32_t, ieFields);
 };
 
 /* / Definition for response message to previously */
@@ -1024,7 +1028,9 @@ struct oem_channel_info {
 enum sir_sme_phy_mode {
 	SIR_SME_PHY_MODE_LEGACY = 0,
 	SIR_SME_PHY_MODE_HT = 1,
-	SIR_SME_PHY_MODE_VHT = 2
+	SIR_SME_PHY_MODE_VHT = 2,
+	SIR_SME_PHY_MODE_HE = 3,
+	SIR_SME_PHY_MODE_EHT = 4,
 };
 
 /* / Definition for Association indication from peer */
@@ -1080,6 +1086,7 @@ struct assoc_ind {
 	tDot11fIEHTCaps HTCaps;
 	tDot11fIEVHTCaps VHTCaps;
 	bool he_caps_present;
+	bool eht_caps_present;
 	tSirMacCapabilityInfo capability_info;
 	bool is_sae_authenticated;
 	const uint8_t *owe_ie;
@@ -1090,6 +1097,7 @@ struct assoc_ind {
 	uint16_t ft_status;
 	bool need_assoc_rsp_tx_cb;
 	tSirMacAddr peer_mld_addr;
+	bool is_fils_connection;
 };
 
 /**
@@ -1177,6 +1185,7 @@ struct disassoc_ind {
 	tSirResultCodes status_code;
 	struct qdf_mac_addr bssid;
 	struct qdf_mac_addr peer_macaddr;
+	struct qdf_mac_addr peer_mld_addr;
 	uint16_t staId;
 	uint32_t reasonCode;
 	bool from_ap;
@@ -1248,6 +1257,7 @@ struct deauth_ind {
 	tSirResultCodes status_code;
 	struct qdf_mac_addr bssid;      /* AP BSSID */
 	struct qdf_mac_addr peer_macaddr;
+	struct qdf_mac_addr peer_mld_addr;
 
 	uint16_t staId;
 	uint32_t reasonCode;
@@ -1304,17 +1314,6 @@ struct missed_beacon_ind {
 	uint16_t length;
 	uint8_t bss_idx;
 	int32_t rssi;
-};
-
-/* / Definition for Set Context request */
-/* / ---> MAC */
-struct set_context_req {
-	uint16_t messageType;   /* eWNI_SME_SET_CONTEXT_REQ */
-	uint16_t length;
-	uint8_t vdev_id;      /* vdev ID */
-	struct qdf_mac_addr peer_macaddr;
-	struct qdf_mac_addr bssid;      /* BSSID */
-	tSirKeyMaterial keyMaterial;
 };
 
 /* / Definition for Set Context response */
@@ -1522,16 +1521,6 @@ struct qos_map_set {
 	uint8_t dscp_range[QOS_MAP_RANGE_NUM][2];
 };
 
-typedef struct sSmeIbssPeerInd {
-	uint16_t mesgType;
-	uint16_t mesgLen;
-	uint8_t sessionId;
-
-	struct qdf_mac_addr peer_addr;
-
-	/* Beacon will be appended for new Peer indication. */
-} tSmeIbssPeerInd, *tpSmeIbssPeerInd;
-
 typedef struct sSmeMaxAssocInd {
 	uint16_t mesgType;      /* eWNI_SME_MAX_ASSOC_EXCEEDED */
 	uint16_t mesgLen;
@@ -1682,6 +1671,20 @@ struct sir_set_he_bss_color {
 };
 
 /**
+ * struct sir_cfg_obss_scan
+ * @message_type: SME message type
+ * @length: size of struct sir_cfg_obss_scan
+ * @vdev_id: vdev ID
+ * @is_scan_reconfig: true for NDP session
+ */
+struct sir_cfg_obss_scan {
+	uint16_t message_type;
+	uint16_t length;
+	uint8_t vdev_id;
+	bool is_scan_reconfig;
+};
+
+/**
  * struct sir_create_session - Used for creating session in monitor mode
  * @type: SME host message type.
  * @msg_len: Length of the message.
@@ -1764,9 +1767,10 @@ struct sir_host_offload_req {
 };
 
 /* Packet Types. */
-#define SIR_KEEP_ALIVE_NULL_PKT              1
-#define SIR_KEEP_ALIVE_UNSOLICIT_ARP_RSP     2
-#define SIR_KEEP_ALIVE_MGMT_FRAME            5
+#define SIR_KEEP_ALIVE_NULL_PKT			1
+#define SIR_KEEP_ALIVE_UNSOLICIT_ARP_RSP	2
+#define SIR_KEEP_ALIVE_GRAT_ARP			4
+#define SIR_KEEP_ALIVE_MGMT_FRAME		5
 
 /* Keep Alive request. */
 struct keep_alive_req {
@@ -1797,7 +1801,7 @@ typedef struct sSirSmeMgmtFrameInd {
 	uint8_t frameType;
 	int8_t rxRssi;
 	enum rxmgmt_flags rx_flags;
-	uint8_t frameBuf[1];    /* variable */
+	QDF_FLEX_ARRAY(uint8_t, frameBuf);
 } tSirSmeMgmtFrameInd, *tpSirSmeMgmtFrameInd;
 
 typedef void (*sir_mgmt_frame_ind_callback)(tSirSmeMgmtFrameInd *frame_ind);
@@ -1819,7 +1823,7 @@ typedef struct sSirSmeUnprotMgmtFrameInd {
 	uint8_t sessionId;
 	uint8_t frameType;
 	uint8_t frameLen;
-	uint8_t frameBuf[1];    /* variable */
+	QDF_FLEX_ARRAY(uint8_t, frameBuf);
 } tSirSmeUnprotMgmtFrameInd, *tpSirSmeUnprotMgmtFrameInd;
 
 #ifdef WLAN_FEATURE_EXTWOW_SUPPORT
@@ -1903,14 +1907,6 @@ struct pmkid_mode_bits {
 struct roam_init_params {
 	uint8_t vdev_id;
 	uint8_t enable;
-};
-
-/**
- * struct roam_sync_timeout_timer_info - Info related to roam sync timer
- * @vdev_id: Vdev id for which host waiting roam sync ind from fw
- */
-struct roam_sync_timeout_timer_info {
-	uint8_t vdev_id;
 };
 
 struct roam_offload_scan_rsp {
@@ -2060,11 +2056,6 @@ struct sir_antenna_mode_resp {
 	enum set_antenna_mode_status status;
 };
 
-typedef struct sSirWlanExcludeUnencryptParam {
-	bool excludeUnencrypt;
-	struct qdf_mac_addr bssid;
-} tSirWlanExcludeUnencryptParam, *tpSirWlanExcludeUnencryptParam;
-
 typedef enum {
 	P2P_SCAN_TYPE_SEARCH = 1,       /* P2P Search */
 	P2P_SCAN_TYPE_LISTEN    /* P2P Listen */
@@ -2139,7 +2130,7 @@ typedef struct sSirUpdateChan {
 	uint8_t vht_24_en;
 	bool he_en;
 	bool eht_en;
-	tSirUpdateChanParam chanParam[1];
+	QDF_FLEX_ARRAY(tSirUpdateChanParam, chanParam);
 } tSirUpdateChanList, *tpSirUpdateChanList;
 
 typedef enum eSirAddonPsReq {
@@ -2259,6 +2250,7 @@ typedef enum tUpdateIEsType {
 	eUPDATE_IE_PROBE_BCN,
 	eUPDATE_IE_PROBE_RESP,
 	eUPDATE_IE_ASSOC_RESP,
+	eUPDATE_IE_EDCA_PARAMS,
 
 	/* Add type above this line */
 	/* this is used to reset all buffer */
@@ -2310,6 +2302,29 @@ typedef struct sSirUpdateIEsInd {
 	eUpdateIEsType updateType;
 } tSirUpdateIEsInd, *tpSirUpdateIEsInd;
 
+/* struct ssirupdaternrie - RNRIE related information
+ * @vdev_id: vdev id
+ * @ieBufferlength: ie buffer actual length
+ * @piebuffer: ie buffer pointer
+ */
+struct ssirupdaternrie {
+	uint16_t vdev_id;
+	uint16_t iebufferlength;
+	uint8_t *piebuffer;
+};
+
+/* struct ssirupdaternriesind - Message format to update RNRIE message
+ * sent to PE.
+ * @msgtype: message type
+ * @msglen: message length
+ * @updateie: rnrie related information data structure
+ */
+struct ssirupdaternriesind {
+	uint16_t msgtype;
+	uint16_t msglen;
+	struct ssirupdaternrie updateie;
+};
+
 /* Message format for requesting channel switch announcement to lower layers */
 typedef struct sSirDfsCsaIeRequest {
 	uint16_t msgType;
@@ -2350,10 +2365,12 @@ typedef enum {
 	WLAN_WMA_THERMAL_LEVEL_1,
 	WLAN_WMA_THERMAL_LEVEL_2,
 	WLAN_WMA_THERMAL_LEVEL_3,
+	WLAN_WMA_THERMAL_LEVEL_4,
+	WLAN_WMA_THERMAL_LEVEL_5,
 	WLAN_WMA_MAX_THERMAL_LEVELS
 } t_thermal_level;
 
-#define WLAN_THROTTLE_DUTY_CYCLE_LEVEL_MAX (4)
+#define WLAN_THROTTLE_DUTY_CYCLE_LEVEL_MAX (6)
 
 typedef struct {
 	/* Array of thermal levels */
@@ -2369,34 +2386,6 @@ struct tx_power_limit {
 	/* Thermal limits for 2g and 5g */
 	uint32_t txPower2g;
 	uint32_t txPower5g;
-};
-
-enum bad_peer_thresh_levels {
-	WLAN_WMA_IEEE80211_B_LEVEL = 0,
-	WLAN_WMA_IEEE80211_AG_LEVEL,
-	WLAN_WMA_IEEE80211_N_LEVEL,
-	WLAN_WMA_IEEE80211_AC_LEVEL,
-	WLAN_WMA_IEEE80211_AX_LEVEL,
-	WLAN_WMA_IEEE80211_MAX_LEVEL,
-};
-
-#define NUM_OF_RATE_THRESH_MAX    (4)
-struct t_bad_peer_info {
-	uint32_t cond;
-	uint32_t delta;
-	uint32_t percentage;
-	uint32_t thresh[NUM_OF_RATE_THRESH_MAX];
-	uint32_t txlimit;
-};
-
-struct t_bad_peer_txtcl_config {
-	/* Array of thermal levels */
-	struct t_bad_peer_info threshold[WLAN_WMA_IEEE80211_MAX_LEVEL];
-	uint32_t enable;
-	uint32_t period;
-	uint32_t txq_limit;
-	uint32_t tgt_backoff;
-	uint32_t tgt_report_prd;
 };
 
 /* notify MODEM power state to FW */
@@ -2862,7 +2851,7 @@ typedef struct {
 
 	uint32_t peer_event_number;
 	/* Variable  length field - Do not add anything after this */
-	uint8_t results[0];
+	uint8_t results[];
 } tSirLLStatsResults, *tpSirLLStatsResults;
 
 #ifdef WLAN_FEATURE_LINK_LAYER_STATS
@@ -2885,6 +2874,7 @@ typedef struct {
 	uint32_t paramIdMask;
 	bool is_mlo_req;
 	uint32_t mlo_vdev_id_bitmap;
+	bool is_unified_ll_stats;
 } tSirLLStatsGetReq, *tpSirLLStatsGetReq;
 
 typedef struct {
@@ -3096,7 +3086,7 @@ struct wifi_peer_info {
 		uint32_t power_saving;
 		uint32_t num_rate;
 	};
-	struct wifi_rate_stat rate_stats[0];
+	struct wifi_rate_stat rate_stats[];
 };
 
 /**
@@ -3140,7 +3130,7 @@ struct wifi_interface_stats {
  */
 struct wifi_peer_stat {
 	uint32_t num_peers;
-	struct wifi_peer_info peer_info[0];
+	struct wifi_peer_info peer_info[];
 };
 
 /* wifi statistics bitmap  for getting statistics */
@@ -3727,7 +3717,7 @@ struct chip_pwr_save_fail_detected_params {
  */
 #define DEFAULT_SCAN_IE_ID 256
 
- /* MAX_DEFAULT_SCAN_IE_LEN - Maxmimum length of Default Scan IE's */
+ /* MAX_DEFAULT_SCAN_IE_LEN - Maximum length of Default Scan IE's */
 #define MAX_DEFAULT_SCAN_IE_LEN 2048
 
  /* Extended Capabilities IE header(IE Id + IE Length) length */
@@ -3816,6 +3806,20 @@ struct sir_nss_update_request {
 };
 
 /**
+ * struct sir_sap_ch_width_update
+ * @msgType: ch_width update msg type
+ * @msgLen: length of the msg
+ * @ch_width: channel width
+ * @vdev_id: vdev id
+ */
+struct sir_sap_ch_width_update {
+	uint16_t msgType;
+	uint16_t msgLen;
+	enum phy_ch_width ch_width;
+	uint32_t vdev_id;
+};
+
+/**
  * enum sir_bcn_update_reason: bcn update reason
  * @REASON_DEFAULT: reason default
  * @REASON_NSS_UPDATE: If NSS is updated
@@ -3835,6 +3839,7 @@ enum sir_bcn_update_reason {
 	REASON_CHANNEL_SWITCH = 5,
 	REASON_MLO_IE_UPDATE = 6,
 	REASON_RNR_UPDATE = 7,
+	REASON_CH_WIDTH_UPDATE = 8,
 };
 
 /**
@@ -4068,44 +4073,6 @@ struct sir_apf_get_offload {
 };
 
 #ifdef WLAN_FEATURE_NAN
-#define IFACE_NAME_SIZE 64
-
-/**
- * enum ndp_accept_policy - nan data path accept policy
- * @NDP_ACCEPT_POLICY_NONE: the framework will decide the policy
- * @NDP_ACCEPT_POLICY_ALL: accept policy offloaded to fw
- *
- */
-enum ndp_accept_policy {
-	NDP_ACCEPT_POLICY_NONE = 0,
-	NDP_ACCEPT_POLICY_ALL = 1,
-};
-
-/**
- * enum ndp_self_role - nan data path role
- * @NDP_ROLE_INITIATOR: initiator of nan data path request
- * @NDP_ROLE_RESPONDER: responder to nan data path request
- *
- */
-enum ndp_self_role {
-	NDP_ROLE_INITIATOR = 0,
-	NDP_ROLE_RESPONDER = 1,
-};
-
-/**
- * enum ndp_response_code - responder's response code to nan data path request
- * @NDP_RESPONSE_ACCEPT: ndp request accepted
- * @NDP_RESPONSE_REJECT: ndp request rejected
- * @NDP_RESPONSE_DEFER: ndp request deferred until later (response to follow
- * any time later)
- *
- */
-enum ndp_response_code {
-	NDP_RESPONSE_ACCEPT = 0,
-	NDP_RESPONSE_REJECT = 1,
-	NDP_RESPONSE_DEFER = 2,
-};
-
 /**
  * enum ndp_end_type - NDP end type
  * @NDP_END_TYPE_UNSPECIFIED: type is unspecified
@@ -4143,104 +4110,6 @@ enum nan_status_type {
 };
 
 /**
- * enum nan_reason_code - NDP command rsp reason code value
- * @NDP_UNSUPPORTED_CONCURRENCY: Will be used in unsupported concurrency cases
- * @NDP_NAN_DATA_IFACE_CREATE_FAILED: ndi create failed
- * @NDP_NAN_DATA_IFACE_DELETE_FAILED: ndi delete failed
- * @NDP_DATA_INITIATOR_REQ_FAILED: data initiator request failed
- * @NDP_DATA_RESPONDER_REQ_FAILED: data responder request failed
- * @NDP_INVALID_SERVICE_INSTANCE_ID: invalid service instance id
- * @NDP_INVALID_NDP_INSTANCE_ID: invalid ndp instance id
- * @NDP_INVALID_RSP_CODE: invalid response code in ndp responder request
- * @NDP_INVALID_APP_INFO_LEN: invalid app info length
- * @NDP_NMF_REQ_FAIL: OTA nan mgmt frame failure for data request
- * @NDP_NMF_RSP_FAIL: OTA nan mgmt frame failure for data response
- * @NDP_NMF_CNF_FAIL: OTA nan mgmt frame failure for confirm
- * @NDP_END_FAILED: ndp end failed
- * @NDP_NMF_END_REQ_FAIL: OTA nan mgmt frame failure for data end
- * @NDP_VENDOR_SPECIFIC_ERROR: other vendor specific failures
- */
-enum nan_reason_code {
-	NDP_UNSUPPORTED_CONCURRENCY = 9000,
-	NDP_NAN_DATA_IFACE_CREATE_FAILED = 9001,
-	NDP_NAN_DATA_IFACE_DELETE_FAILED = 9002,
-	NDP_DATA_INITIATOR_REQ_FAILED = 9003,
-	NDP_DATA_RESPONDER_REQ_FAILED = 9004,
-	NDP_INVALID_SERVICE_INSTANCE_ID = 9005,
-	NDP_INVALID_NDP_INSTANCE_ID = 9006,
-	NDP_INVALID_RSP_CODE = 9007,
-	NDP_INVALID_APP_INFO_LEN = 9008,
-	NDP_NMF_REQ_FAIL = 9009,
-	NDP_NMF_RSP_FAIL = 9010,
-	NDP_NMF_CNF_FAIL = 9011,
-	NDP_END_FAILED = 9012,
-	NDP_NMF_END_REQ_FAIL = 9013,
-	/* 9500 onwards vendor specific error codes */
-	NDP_VENDOR_SPECIFIC_ERROR = 9500,
-};
-
-/**
- * struct ndp_cfg - ndp configuration
- * @tag: unique identifier
- * @ndp_cfg_len: ndp configuration length
- * @ndp_cfg: variable length ndp configuration
- *
- */
-struct ndp_cfg {
-	uint32_t tag;
-	uint32_t ndp_cfg_len;
-	uint8_t *ndp_cfg;
-};
-
-/**
- * struct ndp_qos_cfg - ndp qos configuration
- * @tag: unique identifier
- * @ndp_qos_cfg_len: ndp qos configuration length
- * @ndp_qos_cfg: variable length ndp qos configuration
- *
- */
-struct ndp_qos_cfg {
-	uint32_t tag;
-	uint32_t ndp_qos_cfg_len;
-	uint8_t ndp_qos_cfg[];
-};
-
-/**
- * struct ndp_app_info - application info shared during ndp setup
- * @tag: unique identifier
- * @ndp_app_info_len: ndp app info length
- * @ndp_app_info: variable length application information
- *
- */
-struct ndp_app_info {
-	uint32_t tag;
-	uint32_t ndp_app_info_len;
-	uint8_t *ndp_app_info;
-};
-
-/**
- * struct ndp_scid - structure to hold sceurity context identifier
- * @scid_len: length of scid
- * @scid: scid
- *
- */
-struct ndp_scid {
-	uint32_t scid_len;
-	uint8_t *scid;
-};
-
-/**
- * struct ndp_pmk - structure to hold pairwise master key
- * @pmk_len: length of pairwise master key
- * @pmk: buffer containing pairwise master key
- *
- */
-struct ndp_pmk {
-	uint32_t pmk_len;
-	uint8_t *pmk;
-};
-
-/**
  * struct ndi_create_rsp - ndi create response params
  * @status: request status
  * @reason: reason if any
@@ -4264,157 +4133,6 @@ struct ndi_delete_rsp {
 };
 
 /**
- * struct ndp_initiator_req - ndp initiator request params
- * @transaction_id: unique identifier
- * @vdev_id: session id of the interface over which ndp is being created
- * @channel: suggested channel for ndp creation
- * @channel_cfg: channel config, 0=no channel, 1=optional, 2=mandatory
- * @service_instance_id: Service identifier
- * @peer_discovery_mac_addr: Peer's discovery mac address
- * @self_ndi_mac_addr: self NDI mac address
- * @ndp_config: ndp configuration params
- * @ndp_info: ndp application info
- * @ncs_sk_type: indicates NCS_SK_128 or NCS_SK_256
- * @pmk: pairwise master key
- *
- */
-struct ndp_initiator_req {
-	uint32_t transaction_id;
-	uint32_t vdev_id;
-	uint32_t channel;
-	uint32_t channel_cfg;
-	uint32_t service_instance_id;
-	struct qdf_mac_addr peer_discovery_mac_addr;
-	struct qdf_mac_addr self_ndi_mac_addr;
-	struct ndp_cfg ndp_config;
-	struct ndp_app_info ndp_info;
-	uint32_t ncs_sk_type;
-	struct ndp_pmk pmk;
-};
-
-/**
- * struct ndp_initiator_rsp - response event from FW
- * @transaction_id: unique identifier
- * @vdev_id: session id of the interface over which ndp is being created
- * @ndp_instance_id: locally created NDP instance ID
- * @status: status of the ndp request
- * @reason: reason for failure if any
- *
- */
-struct ndp_initiator_rsp {
-	uint32_t transaction_id;
-	uint32_t vdev_id;
-	uint32_t ndp_instance_id;
-	uint32_t status;
-	uint32_t reason;
-};
-
-/**
- * struct ndp_indication_event - create ndp indication on the responder
- * @vdev_id: session id of the interface over which ndp is being created
- * @service_instance_id: Service identifier
- * @peer_discovery_mac_addr: Peer's discovery mac address
- * @peer_mac_addr: Peer's NDI mac address
- * @ndp_initiator_mac_addr: NDI mac address of the peer initiating NDP
- * @ndp_instance_id: locally created NDP instance ID
- * @role: self role for NDP
- * @ndp_accept_policy: accept policy configured by the upper layer
- * @ndp_config: ndp configuration params
- * @ndp_info: ndp application info
- * @ncs_sk_type: indicates NCS_SK_128 or NCS_SK_256
- * @scid: security context identifier
- *
- */
-struct ndp_indication_event {
-	uint32_t vdev_id;
-	uint32_t service_instance_id;
-	struct qdf_mac_addr peer_discovery_mac_addr;
-	struct qdf_mac_addr peer_mac_addr;
-	uint32_t ndp_instance_id;
-	enum ndp_self_role role;
-	enum ndp_accept_policy policy;
-	struct ndp_cfg ndp_config;
-	struct ndp_app_info ndp_info;
-	uint32_t ncs_sk_type;
-	struct ndp_scid scid;
-};
-
-/**
- * struct ndp_responder_req - responder's response to ndp create request
- * @transaction_id: unique identifier
- * @vdev_id: session id of the interface over which ndp is being created
- * @ndp_instance_id: locally created NDP instance ID
- * @ndp_rsp: response to the ndp create request
- * @ndp_config: ndp configuration params
- * @ndp_info: ndp application info
- * @pmk: pairwise master key
- * @ncs_sk_type: indicates NCS_SK_128 or NCS_SK_256
- *
- */
-struct ndp_responder_req {
-	uint32_t transaction_id;
-	uint32_t vdev_id;
-	uint32_t ndp_instance_id;
-	enum ndp_response_code ndp_rsp;
-	struct ndp_cfg ndp_config;
-	struct ndp_app_info ndp_info;
-	struct ndp_pmk pmk;
-	uint32_t ncs_sk_type;
-};
-
-/**
- * struct ndp_responder_rsp_event - response to responder's request
- * @transaction_id: unique identifier
- * @vdev_id: session id of the interface over which ndp is being created
- * @status: command status
- * @reason: reason for failure if any
- * @peer_mac_addr: Peer's mac address
- * @create_peer: Flag to indicate to create peer
- */
-struct ndp_responder_rsp_event {
-	uint32_t transaction_id;
-	uint32_t vdev_id;
-	uint32_t status;
-	uint32_t reason;
-	struct qdf_mac_addr peer_mac_addr;
-	bool create_peer;
-};
-
-/**
- * struct ndp_confirm_event - ndp confirmation event from FW
- * @vdev_id: session id of the interface over which ndp is being created
- * @ndp_instance_id: ndp instance id for which confirm is being generated
- * @reason_code : reason code(opaque to driver)
- * @num_active_ndps_on_peer: number of ndp instances on peer
- * @peer_ndi_mac_addr: peer NDI mac address
- * @rsp_code: ndp response code
- * @ndp_info: ndp application info
- *
- */
-struct ndp_confirm_event {
-	uint32_t vdev_id;
-	uint32_t ndp_instance_id;
-	uint32_t reason_code;
-	uint32_t num_active_ndps_on_peer;
-	struct qdf_mac_addr peer_ndi_mac_addr;
-	enum ndp_response_code rsp_code;
-	struct ndp_app_info ndp_info;
-};
-
-/**
- * struct ndp_end_req - ndp end request
- * @transaction_id: unique transaction identifier
- * @num_ndp_instances: number of ndp instances to be terminated
- * @ndp_ids: pointer to array of ndp_instance_id to be terminated
- *
- */
-struct ndp_end_req {
-	uint32_t transaction_id;
-	uint32_t num_ndp_instances;
-	uint32_t *ndp_ids;
-};
-
-/**
  * struct peer_ndp_map  - mapping of NDP instances to peer to VDEV
  * @vdev_id: session id of the interface over which ndp is being created
  * @peer_ndi_mac_addr: peer NDI mac address
@@ -4433,76 +4151,6 @@ struct peer_ndp_map {
 	uint32_t ndp_instance_id;
 };
 
-/**
- * struct ndp_end_rsp_event  - firmware response to ndp end request
- * @transaction_id: unique identifier for the request
- * @status: status of operation
- * @reason: reason(opaque to host driver)
- *
- */
-struct ndp_end_rsp_event {
-	uint32_t transaction_id;
-	uint32_t status;
-	uint32_t reason;
-};
-
-/**
- * struct ndp_end_indication_event - ndp termination notification from FW
- * @num_ndp_ids: number of NDP ids
- * @ndp_map: mapping of NDP instances to peer and vdev
- *
- */
-struct ndp_end_indication_event {
-	uint32_t num_ndp_ids;
-	struct peer_ndp_map ndp_map[];
-};
-
-/**
- * struct ndp_schedule_update_req - ndp schedule update request
- * @transaction_id: unique identifier
- * @vdev_id: session id of the interface over which ndp is being created
- * @ndp_instance_id: ndp instance id for which schedule update is requested
- * @ndp_qos: new set of qos parameters
- *
- */
-struct ndp_schedule_update_req {
-	uint32_t transaction_id;
-	uint32_t vdev_id;
-	uint32_t ndp_instance_id;
-	struct ndp_qos_cfg ndp_qos;
-};
-
-/**
- * struct ndp_schedule_update_rsp - ndp schedule update response
- * @transaction_id: unique identifier
- * @vdev_id: session id of the interface over which ndp is being created
- * @status: status of the request
- * @reason: reason code for failure if any
- *
- */
-struct ndp_schedule_update_rsp {
-	uint32_t transaction_id;
-	uint32_t vdev_id;
-	uint32_t status;
-	uint32_t reason;
-};
-
-/**
- * struct sme_ndp_peer_ind - ndp peer indication
- * @msg_type: message id
- * @msg_len: message length
- * @session_id: session id
- * @peer_mac_addr: peer mac address
- * @sta_id: station id
- *
- */
-struct sme_ndp_peer_ind {
-	uint16_t msg_type;
-	uint16_t msg_len;
-	uint8_t session_id;
-	struct qdf_mac_addr peer_mac_addr;
-	uint16_t sta_id;
-};
 #endif /* WLAN_FEATURE_NAN */
 
 /**
@@ -4601,28 +4249,6 @@ struct sme_tx_fail_cnt_threshold {
 };
 
 /**
- * struct sme_short_retry_limit - transmission retry limit for short frames.
- * @session_id: Session id
- * @short_retry_limit: transmission retry limit for short frame.
- *
- */
-struct sme_short_retry_limit {
-	uint8_t session_id;
-	uint32_t short_retry_limit;
-};
-
-/**
- * struct sme_long_retry_limit - transmission retry limit for long frames
- * @session_id: Session id
- * @short_retry_limit: transmission retry limit for long frames.
- *
- */
-struct sme_long_retry_limit {
-	uint8_t session_id;
-	uint32_t long_retry_limit;
-};
-
-/**
  * struct sme_addba_accept - Allow/reject the addba request frame
  * @session_id: Session id
  * @addba_accept: Allow/reject the addba request frame
@@ -4641,6 +4267,16 @@ struct sme_addba_accept {
 struct sme_sta_inactivity_timeout {
 	uint8_t session_id;
 	uint32_t sta_inactivity_timeout;
+};
+
+/**
+ * struct sme_vdev_pause - Pause vdev for a defined time interval
+ * @session_id: Session id
+ * @vdev_pause_duration: vdev pause duration
+ */
+struct sme_vdev_pause {
+	uint8_t session_id;
+	uint8_t vdev_pause_duration;
 };
 
 /*
@@ -4682,6 +4318,8 @@ QDF_STATUS umac_send_mb_message_to_mac(void *msg);
  * @rx_clear_count: rx clear count
  * @tx_frame_count: TX frame count
  * @clock_freq: clock frequence MHZ
+ * @cca_busy_subband_info: CCA busy for each possible 20Mhz subbands
+ * of the wideband scan channel
  */
 struct scan_chan_info {
 	uint32_t freq;
@@ -4691,6 +4329,7 @@ struct scan_chan_info {
 	uint32_t rx_clear_count;
 	uint32_t tx_frame_count;
 	uint32_t clock_freq;
+	struct wide_band_scan_chan_info subband_info;
 };
 
 /**
@@ -4740,22 +4379,24 @@ struct wow_enable_params {
 #define HE_LTF_1X	0
 #define HE_LTF_2X	1
 #define HE_LTF_4X	2
-
 #define HE_LTF_ALL	0x7
-#define HE_SGI_MASK	0xFF00
 
 #define AUTO_RATE_GI_400NS	8
 #define AUTO_RATE_GI_800NS	9
 #define AUTO_RATE_GI_1600NS	10
 #define AUTO_RATE_GI_3200NS	11
 
-#define AUTO_RATE_LDPC_DIS_BIT	16
+#define HE_LTF_INDEX	0
+#define HE_LTF_NUM_BITS	3
 
-#define SET_AUTO_RATE_SGI_VAL(set_val, bit_mask) \
-	(set_val = (set_val & HE_LTF_ALL) | bit_mask)
+#define HE_SGI_INDEX	8
+#define HE_SGI_NUM_BITS	8
 
-#define SET_AUTO_RATE_HE_LTF_VAL(set_val, bit_mask) \
-	(set_val = (set_val & HE_SGI_MASK) | bit_mask)
+#define AUTO_RATE_LDPC_DIS_BIT		16
+#define AUTO_RATE_LDPC_DIS_NUM_BITS	1
+
+#define AUTO_RATE_STBC_DIS_BIT		17
+#define AUTO_RATE_STBC_DIS_NUM_BITS	1
 
 #define MSCS_OUI_TYPE "\x58"
 #define MSCS_OUI_SIZE 1
@@ -5067,6 +4708,7 @@ struct sir_peer_set_rx_blocksize {
  * @source: Source of adding the BSSID to DLM
  * @original_timeout: original timeout sent by the AP
  * @received_time: Timestamp when the AP was added to the Denylist
+ * @reject_mlo_ap_info: reject mlo ap info
  */
 struct sir_rssi_disallow_lst {
 	qdf_list_node_t node;
@@ -5078,6 +4720,9 @@ struct sir_rssi_disallow_lst {
 	enum dlm_reject_ap_source source;
 	uint32_t original_timeout;
 	qdf_time_t received_time;
+#ifdef WLAN_FEATURE_11BE_MLO
+	struct reject_mlo_ap_info reject_mlo_ap_info;
+#endif
 };
 
 /**
@@ -5143,6 +4788,7 @@ struct sir_roam_scan_stats {
  * @vdev_id: vdev id
  * @peer_mac_addr: peer MAC address
  * @ssid: SSID
+ * @akm: key mgmt suite used
  */
 struct sir_sae_info {
 	uint16_t msg_type;
@@ -5150,6 +4796,7 @@ struct sir_sae_info {
 	uint32_t vdev_id;
 	struct qdf_mac_addr peer_mac_addr;
 	tSirMacSSid ssid;
+	uint32_t akm;
 };
 
 /**
@@ -5236,6 +4883,7 @@ struct sir_update_session_txq_edca_param {
  * @sec_ch_offset: second channel offset
  * @center_freq_seg0: channel center freq 0
  * @center_freq_seg1: channel center freq 1
+ * @target_punc_bitmap: New channel puncturing bitmap
  * @dot11mode: dot11 mode
  * @nw_type: nw type
  * @cac_duration_ms:  cac duration in ms
@@ -5250,6 +4898,9 @@ struct channel_change_req {
 	enum phy_ch_width ch_width;
 	uint8_t center_freq_seg0;
 	uint8_t center_freq_seg1;
+#ifdef WLAN_FEATURE_11BE
+	uint16_t target_punc_bitmap;
+#endif
 	uint32_t dot11mode;
 	tSirNwType nw_type;
 	uint32_t cac_duration_ms;
@@ -5282,6 +4933,8 @@ struct channel_change_req {
  * @beacon_tx_rate: Tx rate for beacon
  * @cac_duration_ms: cac duration in ms
  * @dfs_regdomain: dfs regdomain
+ * @rnrie: rnr ie
+ * @curr_conn_count: current policy mgr conn count
  */
 struct start_bss_config {
 	uint8_t vdev_id;
@@ -5311,6 +4964,8 @@ struct start_bss_config {
 	uint16_t beacon_tx_rate;
 	uint32_t cac_duration_ms;
 	uint32_t dfs_regdomain;
+	struct ssirrnrie rnrie;
+	uint8_t curr_conn_count;
 };
 
 #endif /* __SIR_API_H */

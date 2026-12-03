@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -73,6 +73,10 @@
 #include "wlan_cfr_tgt_api.h"
 #endif
 
+#ifdef WLAN_WIFI_RADAR_ENABLE
+#include "wlan_wifi_radar_tgt_api.h"
+#endif
+
 #ifdef WIFI_POS_CONVERGED
 #include "wifi_pos_api.h"
 #endif
@@ -81,6 +85,7 @@
 
 #ifdef WLAN_FEATURE_11BE_MLO
 #include "wlan_mlo_mgr_cmn.h"
+#include <wlan_mlo_t2lm.h>
 #endif
 
 #include <wlan_twt_tgt_if_rx_api.h>
@@ -179,8 +184,23 @@ wlan_target_if_dcs_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 #endif /* DCS_INTERFERENCE_DETECTION */
 
 #ifdef WLAN_ATF_ENABLE
+#ifdef WLAN_ATF_INCREASED_STA
+static void
+wlan_lmac_if_atf_rx_ops_max_clients(struct wlan_lmac_if_atf_rx_ops *atf_rx_ops)
+{
+	atf_rx_ops->atf_set_fw_max_client_512_support =
+				tgt_atf_set_fw_cap_max_client_512_support;
+}
+#else
+static void
+wlan_lmac_if_atf_rx_ops_max_clients(struct wlan_lmac_if_atf_rx_ops *atf_rx_ops)
+{
+}
+#endif /* WLAN_ATF_INCREASED_STA */
+
 /**
  * wlan_lmac_if_atf_rx_ops_register() - Function to register ATF RX ops.
+ * @rx_ops: Pointer to wlan_lmac_if_rx_ops
  */
 static void
 wlan_lmac_if_atf_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
@@ -190,6 +210,7 @@ wlan_lmac_if_atf_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	/* ATF rx ops */
 	atf_rx_ops->atf_get_fmcap = tgt_atf_get_fmcap;
 	atf_rx_ops->atf_get_mode = tgt_atf_get_mode;
+	atf_rx_ops->atf_is_enabled = tgt_atf_is_enabled;
 	atf_rx_ops->atf_get_msdu_desc = tgt_atf_get_msdu_desc;
 	atf_rx_ops->atf_get_max_vdevs = tgt_atf_get_max_vdevs;
 	atf_rx_ops->atf_get_peers = tgt_atf_get_peers;
@@ -218,6 +239,7 @@ wlan_lmac_if_atf_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	atf_rx_ops->atf_process_tx_ppdu_stats = tgt_atf_process_tx_ppdu_stats;
 	atf_rx_ops->atf_process_rx_ppdu_stats = tgt_atf_process_rx_ppdu_stats;
 	atf_rx_ops->atf_is_stats_enabled = tgt_atf_is_stats_enabled;
+	wlan_lmac_if_atf_rx_ops_max_clients(atf_rx_ops);
 }
 #else
 static void
@@ -251,6 +273,7 @@ wlan_lmac_if_fd_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 #ifdef WLAN_SA_API_ENABLE
 /**
  * wlan_lmac_if_sa_api_rx_ops_register() - Function to register SA_API RX ops.
+ * @rx_ops: Pointer to wlan_lmac_if_rx_ops
  */
 static void
 wlan_lmac_if_sa_api_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
@@ -287,9 +310,33 @@ wlan_lmac_if_sa_api_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 }
 #endif
 
+#ifdef WLAN_WIFI_RADAR_ENABLE
+/**
+ * wlan_lmac_if_wifi_radar_rx_ops_register() - Function to register
+ *					       wifi radar RX ops
+ * @rx_ops: Pointer to wlan_lmac_if_rx_ops
+ */
+static void
+wlan_lmac_if_wifi_radar_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	struct wlan_lmac_if_wifi_radar_rx_ops *wifi_radar_rx_ops =
+			&rx_ops->wifi_radar_rx_ops;
+
+	/* wifi_radar rx ops */
+	wifi_radar_rx_ops->wifi_radar_support_set = tgt_wifi_radar_support_set;
+	wifi_radar_rx_ops->wifi_radar_info_send = tgt_wifi_radar_info_send;
+}
+#else
+static void
+wlan_lmac_if_wifi_radar_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif
+
 #ifdef WLAN_CFR_ENABLE
 /**
  * wlan_lmac_if_cfr_rx_ops_register() - Function to register CFR RX ops
+ * @rx_ops: Pointer to wlan_lmac_if_rx_ops
  */
 static void
 wlan_lmac_if_cfr_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
@@ -371,6 +418,15 @@ static void wlan_lmac_if_register_super_chan_display(
 		wlan_reg_display_super_chan_list;
 }
 
+static void wlan_lmac_if_register_both_psd_eirp_preferred(
+					struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->reg_rx_ops.reg_set_both_psd_eirp_support =
+				tgt_reg_set_both_psd_eirp_preferred_support;
+	rx_ops->reg_rx_ops.reg_get_both_psd_eirp_support =
+				tgt_reg_get_both_psd_eirp_preferred_support;
+}
+
 #ifdef CONFIG_AFC_SUPPORT
 static void wlan_lmac_if_register_afc_handlers(
 					struct wlan_lmac_if_rx_ops *rx_ops)
@@ -405,6 +461,11 @@ static inline void wlan_lmac_if_register_super_chan_display(
 					struct wlan_lmac_if_rx_ops *rx_ops)
 {
 }
+
+static inline void wlan_lmac_if_register_both_psd_eirp_preferred(
+					struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
 #endif
 
 #if defined(CONFIG_BAND_6GHZ)
@@ -428,7 +489,7 @@ static inline void wlan_lmac_if_register_6g_edge_chan_supp(
 /**
  * wlan_lmac_if_umac_reg_rx_ops_register_po() - Function to register Reg RX ops
  * for Partial Offload
- * rx_ops: Pointer to wlan_lmac_if_dfs_rx_ops
+ * @rx_ops: Pointer to wlan_lmac_if_rx_ops
  *
  * Return: void
  */
@@ -520,6 +581,14 @@ static void wlan_lmac_if_umac_reg_rx_ops_register(
 	wlan_lmac_if_register_afc_handlers(rx_ops);
 
 	wlan_lmac_if_register_super_chan_display(rx_ops);
+
+	wlan_lmac_if_register_both_psd_eirp_preferred(rx_ops);
+
+	rx_ops->reg_rx_ops.reg_r2p_table_update_response_handler =
+		tgt_reg_process_r2p_table_update_response;
+
+	rx_ops->reg_rx_ops.reg_is_5dot9_ghz_supported =
+		wlan_reg_is_5dot9_ghz_supported;
 }
 
 #ifdef CONVERGED_P2P_ENABLE
@@ -556,6 +625,8 @@ static void wlan_lmac_if_umac_rx_ops_register_p2p(
 	rx_ops->p2p.noa_ev_handler = tgt_p2p_noa_event_cb;
 	rx_ops->p2p.add_mac_addr_filter_evt_handler =
 		tgt_p2p_add_mac_addr_status_event_cb;
+	rx_ops->p2p.ap_assist_dfs_group_bmiss_ev_handler =
+			tgt_p2p_ap_assist_dfs_group_bmiss_ev_handler;
 	wlan_lmac_if_umac_rx_ops_register_p2p_mcc_quota(rx_ops);
 }
 #else
@@ -708,7 +779,7 @@ register_dfs_bw_expand_rx_ops(struct wlan_lmac_if_dfs_rx_ops *rx_ops)
 }
 #endif
 
-#ifdef QCA_DFS_BW_PUNCTURE
+#if defined(QCA_DFS_BW_PUNCTURE) && !defined(CONFIG_REG_CLIENT)
 /* register_dfs_puncture_rx_ops() - Register DFS Rx-Ops for DFS puncture.
  * @rx_ops: Pointer to wlan_lmac_if_dfs_rx_ops.
  */
@@ -740,6 +811,7 @@ wlan_lmac_if_mgmt_rx_reo_rx_ops_register(
 			tgt_mgmt_rx_reo_fw_consumed_event_handler;
 	mgmt_rx_reo_rx_ops->host_drop_handler =
 			tgt_mgmt_rx_reo_host_drop_handler;
+	mgmt_rx_reo_rx_ops->release_frames = tgt_mgmt_rx_reo_release_frames;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -952,6 +1024,22 @@ wlan_lmac_if_umac_ftm_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
+#ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+static inline void
+wlan_lmac_if_mlo_rx_link_switch_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->mlo_rx_ops.mlo_link_switch_request_handler =
+					mlo_mgr_link_switch_request_params;
+	rx_ops->mlo_rx_ops.mlo_link_state_switch_event_handler =
+					mlo_mgr_link_state_switch_info_handler;
+}
+#else
+static inline void
+wlan_lmac_if_mlo_rx_link_switch_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE */
+
 /**
  * wlan_lmac_if_mlo_mgr_rx_ops_register() - API to register mlo mgr Rx Ops
  * @rx_ops: pointer to lmac rx ops
@@ -966,6 +1054,14 @@ wlan_lmac_if_mlo_mgr_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	/* register handler for received mlo related events */
 	rx_ops->mlo_rx_ops.process_link_set_active_resp =
 		mlo_process_link_set_active_resp;
+	rx_ops->mlo_rx_ops.process_mlo_vdev_tid_to_link_map_event =
+		wlan_mlo_vdev_tid_to_link_map_event;
+	rx_ops->mlo_rx_ops.process_mlo_link_state_info_event =
+		wlan_handle_ml_link_state_info_event;
+	rx_ops->mlo_rx_ops.mlo_link_disable_request_handler =
+		wlan_mlo_link_disable_request_handler;
+
+	wlan_lmac_if_mlo_rx_link_switch_ops_register(rx_ops);
 }
 #else
 static void
@@ -1000,6 +1096,20 @@ wlan_lmac_if_dbam_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 }
 #endif /* WLAN_FEATURE_DBAM_CONFIG */
 
+#ifdef FEATURE_WLAN_ZERO_POWER_SCAN
+static inline void
+wlan_lmac_if_cached_scan_report_rx_ops_reg(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->scan.cached_scan_report_ev_handler =
+			tgt_scan_cached_scan_report_ev_handler;
+}
+#else
+static inline void
+wlan_lmac_if_cached_scan_report_rx_ops_reg(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif
+
 /**
  * wlan_lmac_if_umac_rx_ops_register() - UMAC rx handler register
  * @rx_ops: Pointer to rx_ops structure to be populated
@@ -1026,6 +1136,7 @@ wlan_lmac_if_umac_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	/* scan rx ops */
 	rx_ops->scan.scan_ev_handler = tgt_scan_event_handler;
 	rx_ops->scan.scan_set_max_active_scans = tgt_scan_set_max_active_scans;
+	wlan_lmac_if_cached_scan_report_rx_ops_reg(rx_ops);
 
 	wlan_lmac_if_atf_rx_ops_register(rx_ops);
 
@@ -1036,6 +1147,8 @@ wlan_lmac_if_umac_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	wlan_lmac_if_sa_api_rx_ops_register(rx_ops);
 
 	wlan_lmac_if_cfr_rx_ops_register(rx_ops);
+
+	wlan_lmac_if_wifi_radar_rx_ops_register(rx_ops);
 
 	wlan_lmac_if_crypto_rx_ops_register(rx_ops);
 	/* wifi_pos rx ops */
@@ -1072,17 +1185,6 @@ wlan_lmac_if_umac_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	return QDF_STATUS_SUCCESS;
 }
 
-/**
- * wlan_lmac_if_set_umac_txops_registration_cb() - tx registration
- * callback assignment
- * @dev_type: Dev type can be either Direct attach or Offload
- * @handler: handler to be called for LMAC tx ops registration
- *
- * API to assign appropriate tx registration callback handler based on the
- * device type(Offload or Direct attach)
- *
- * Return: QDF_STATUS_SUCCESS - in case of success
- */
 QDF_STATUS wlan_lmac_if_set_umac_txops_registration_cb(QDF_STATUS (*handler)
 				(struct wlan_lmac_if_tx_ops *))
 {
@@ -1091,17 +1193,6 @@ QDF_STATUS wlan_lmac_if_set_umac_txops_registration_cb(QDF_STATUS (*handler)
 }
 qdf_export_symbol(wlan_lmac_if_set_umac_txops_registration_cb);
 
-/**
- * wlan_lmac_if_set_umac_crypto_rxpn_ops_registration_cb() - crypto rxpn
- * registration callback assignment
- * @dev_type: Dev type can be either Direct attach or Offload
- * @handler: handler to be called for LMAC crypto rxpn ops registration
- *
- * API to assign appropriate crypto rxpn registration callback handler
- * based on the device type
- *
- * Return: QDF_STATUS_SUCCESS - in case of success
- */
 QDF_STATUS wlan_lmac_if_set_umac_crypto_rxpn_ops_registration_cb(
 		QDF_STATUS (*handler)(struct wlan_lmac_if_rx_ops *))
 {

@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -57,13 +58,23 @@
 # define RoamIdle_TriggerBand_default 3
 # define RoamIdle_MinRSSI_min -70
 # define RoamIdle_MinRSSI_max -50
-# define RoamIdle_MinRSSI_default -60
+# define RoamIdle_MinRSSI_default -65
 # define RoamIdle_RSSIVariation_min 0
 # define RoamIdle_RSSIVariation_max 10
-# define RoamIdle_RSSIVariation_default 5
+# define RoamIdle_RSSIVariation_default 8
 # define RoamIdle_InactivePacketCount_min 0
 # define RoamIdle_InactivePacketCount_max 20
 # define RoamIdle_InactivePacketCount_default 5
+# define CONBEACONLOSS_TIMEOUTONWAKEUP_MIN 0
+# define CONBEACONLOSS_TIMEOUTONWAKEUP_MAX 20
+# define CONBEACONLOSS_TIMEOUTONWAKEUP_DEFAULT 6
+# define CONBEACONLOSS_TIMEOUTONSLEEP_MIN 0
+# define CONBEACONLOSS_TIMEOUTONSLEEP_MAX 20
+# define CONBEACONLOSS_TIMEOUTONSLEEP_DEFAULT 10
+# define ROAMCU_6GRSSIRANGE_MIN -70
+# define ROAMCU_6GRSSIRANGE_MAX -50
+# define ROAMCU_6GRSSIRANGE_DEFAULT -70
+# define RoamIdle_InactiveTime_default 5
 #else
 # define RoamScan_ActiveCH_DwellTime_min 3
 # define RoamScan_ActiveCH_DwellTime_max 300
@@ -82,7 +93,7 @@
 # define RoamScan_AwayTime_default 0
 # define RoamRSSI_Trigger_min -100
 # define RoamRSSI_Trigger_max -50
-# define RoamRSSI_Trigger_default -78
+# define RoamRSSI_Trigger_default -76
 # define RoamCU_Trigger_min 0
 # define RoamCU_Trigger_max 100
 # define RoamCU_Trigger_default 70
@@ -104,8 +115,19 @@
 # define RoamIdle_InactivePacketCount_min 0
 # define RoamIdle_InactivePacketCount_max 0xFFFFFFFF
 # define RoamIdle_InactivePacketCount_default 10
+# define CONBEACONLOSS_TIMEOUTONWAKEUP_MIN 0
+# define CONBEACONLOSS_TIMEOUTONWAKEUP_MAX 20
+# define CONBEACONLOSS_TIMEOUTONWAKEUP_DEFAULT 3
+# define CONBEACONLOSS_TIMEOUTONSLEEP_MIN 0
+# define CONBEACONLOSS_TIMEOUTONSLEEP_MAX 20
+# define CONBEACONLOSS_TIMEOUTONSLEEP_DEFAULT 5
+# define ROAMCU_6GRSSIRANGE_MIN -120
+# define ROAMCU_6GRSSIRANGE_MAX 0
+# define ROAMCU_6GRSSIRANGE_DEFAULT -70
+# define RoamIdle_InactiveTime_default 10
 #endif
 
+# define Aggressive_RoamRSSI_Trigger_default -65
 /*
  * <ini>
  * RoamScan_PassiveCH_DwellTime - Set max channel time for roam passive scan
@@ -1358,6 +1380,67 @@
 
 /*
  * <ini>
+ * RoamRssiDiff6GHz - Enable roam to 6 GHz AP based on rssi
+ * @Min: 0
+ * @Max: 100
+ * @Default: 5
+ *
+ * This INI is used to decide whether to roam to 6 GHz AP or not based on RSSI.
+ * AP1 is the currently associated AP(2.4 GHz / 5 GHz) and AP2(6 GHz) is chosen
+ * for roaming. The Roaming will happen only if AP2 has better Signal Quality
+ * and it has a RSSI better than AP1. RoamRssiDiff6GHz is the number of units
+ * (typically measured in dB) AP2 is better than AP1.
+ *
+ * Related: None
+ *
+ * Supported Feature: Roaming
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_LFR_ROAM_RSSI_DIFF_6GHZ CFG_INI_UINT( \
+	"RoamRssiDiff6GHz", \
+	0, \
+	100, \
+	5, \
+	CFG_VALUE_OR_DEFAULT, \
+	"Enable 6 GHz roam based on rssi")
+
+/*
+ * <ini>
+ * roam_rssi_delta_from_6ghz_to_non_6ghz - Enable roam to  Non 6 GHz AP based
+ * on rssi
+ * @Min: 0
+ * @Max: 100
+ * @Default: 0
+ *
+ * This INI is used to decide whether to roam to Non 6 GHz AP or not based on
+ * RSSI. AP1 is the currently associated AP(6 GHz) and AP2(2.4 GHz / 5 GHz) is
+ * chosen for roaming. The Roaming will happen only if AP2 has better Signal
+ * Quality and it has a RSSI better than AP1.
+ * roam_rssi_delta_from_6ghz_to_non_6ghz is the number of dB units AP2 is
+ * better than AP1.
+ *
+ *
+ * Related: None
+ *
+ * Supported Feature: Roaming
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_LFR_ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ CFG_INI_UINT( \
+	"roam_rssi_delta_from_6ghz_to_non_6ghz", \
+	0, \
+	100, \
+	0, \
+	CFG_VALUE_OR_DEFAULT, \
+	"Enable 6 GHz to non 6 GHz roam based on rssi")
+
+/*
+ * <ini>
  * bg_rssi_threshold - To set RSSI Threshold for BG scan roaming
  * @Min: 0
  * @Max: 100
@@ -1511,9 +1594,9 @@
  * <ini>
  * gNeighborLookupThreshold/RoamRSSI_Trigger - Set neighbor lookup rssi
  * threshold
- * @Min: 50
- * @Max: 100
- * @Default: 78
+ * @Min: -100
+ * @Max: -50
+ * @Default: -76
  *
  * This is used to control the RSSI threshold for neighbor lookup.
  *
@@ -1530,6 +1613,32 @@
 	RoamRSSI_Trigger_min, \
 	RoamRSSI_Trigger_max, \
 	RoamRSSI_Trigger_default, \
+	CFG_VALUE_OR_DEFAULT, \
+	"Neighbor lookup rssi threshold")
+
+/*
+ * <ini>
+ * Aggressive_RoamRSSI_Trigger  - Set neighbor
+ * lookup rssi threshold
+ * @Min: -100
+ * @Max: -50
+ * @Default: -65
+ *
+ * This is used to control the Aggressive RSSI threshold for neighbor lookup.
+ *
+ * Related: None
+ *
+ * Supported Feature: LFR Scan
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_LFR_AGGRESSIVE_NEIGHBOR_LOOKUP_RSSI_THRESHOLD CFG_INI_INT( \
+	"Aggressive_RoamRSSI_Trigger", \
+	RoamRSSI_Trigger_min, \
+	RoamRSSI_Trigger_max, \
+	Aggressive_RoamRSSI_Trigger_default, \
 	CFG_VALUE_OR_DEFAULT, \
 	"Neighbor lookup rssi threshold")
 
@@ -1819,11 +1928,30 @@
  *
  * </ini>
  */
+
+/*
+ * <ini>
+ * BeaconLoss_TimeoutOnWakeUp - Consecutive Beaconloss timeout on wakeup to
+ * trigger timeout
+ * @Min: 0
+ * @Max: 20
+ * @Default: 6
+ *
+ * This ini is used to control the beacon miss timeout when the system is awake.
+ * On the timeout, BMISS event will be triggered by FW.
+ * The units of this timeout is in seconds.
+ *
+ * Related: None
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
 #define CFG_LFR_BEACONLOSS_TIMEOUT_ON_WAKEUP CFG_INI_UINT( \
 	"ConBeaconLoss_TimeoutOnWakeUp", \
-	0, \
-	20, \
-	3, \
+	CONBEACONLOSS_TIMEOUTONWAKEUP_MIN, \
+	CONBEACONLOSS_TIMEOUTONWAKEUP_MAX, \
+	CONBEACONLOSS_TIMEOUTONWAKEUP_DEFAULT, \
 	CFG_VALUE_OR_DEFAULT, \
 	"ConBeaconloss timeout on wakeup")
 
@@ -1846,11 +1974,31 @@
  *
  * </ini>
  */
+
+/*
+ * <ini>
+ * BeaconLoss_TimeoutOnSleep - Consecutive Beaconloss timeout on sleep to
+ * trigger timeout
+ * @Min: 0
+ * @Max: 20
+ * @Default: 10
+ *
+ * This ini is used to control the beacon miss timeout
+ * when the system is in sleep.
+ * On the timeout, BMISS event will be triggered by FW.
+ * The units of this timeout is in seconds.
+ *
+ * Related: None
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
 #define CFG_LFR_BEACONLOSS_TIMEOUT_ON_SLEEP CFG_INI_UINT( \
 	"ConBeaconLoss_TimeoutOnSleep", \
-	0, \
-	20, \
-	5, \
+	CONBEACONLOSS_TIMEOUTONSLEEP_MIN, \
+	CONBEACONLOSS_TIMEOUTONSLEEP_MAX, \
+	CONBEACONLOSS_TIMEOUTONSLEEP_DEFAULT, \
 	CFG_VALUE_OR_DEFAULT, \
 	"ConBeaconloss timeout on sleep")
 
@@ -1908,8 +2056,8 @@
  * <ini>
  * gRoamScanHiRssiDelta - Sets RSSI Delta for scan trigger
  * @Min: 0
- * @Max: 16
- * @Default: 10
+ * @Max: 40
+ * @Default: 23
  *
  * This INI is used to set change in RSSI at which scan is triggered
  * in 5GHz.
@@ -1925,8 +2073,8 @@
 #define CFG_LFR_ROAM_SCAN_HI_RSSI_DELTA CFG_INI_UINT( \
 	"gRoamScanHiRssiDelta", \
 	0, \
-	16, \
-	10, \
+	40, \
+	23, \
 	CFG_VALUE_OR_DEFAULT, \
 	"RSSI Delta for scan trigger")
 
@@ -2151,6 +2299,29 @@
 		CFG_VALUE_OR_DEFAULT, \
 		"bss load threshold")
 
+ /*
+  * <ini>
+  * bss_load_alpha - bss load multiplier value in percentage of the current
+  * channel utilization which should be used to calculate the bss load average
+  * @Min: 0
+  * @Max: 100
+  * @Default: 70
+  *
+  * Related: None
+  *
+  * Supported Feature: Roaming
+  *
+  * Usage: External
+  *
+  * </ini>
+  */
+#define CFG_BSS_LOAD_ALPHA CFG_INI_UINT( \
+		"bss_load_alpha", \
+		0, \
+		100, \
+		70, \
+		CFG_VALUE_OR_DEFAULT, \
+		"bss load alpha")
 /*
  * <ini>
  * bss_load_sample_time - Time in milliseconds for which the bss load values
@@ -2220,11 +2391,33 @@
  *
  * </ini>
  */
+
+/*
+ * <ini>
+ * bss_load_trigger_6g_rssi_threshold/RoamCU_6GRSSIRange -
+ * Current AP minimum RSSI in dBm below
+ * which roaming can be triggered if BSS load exceeds bss_load_threshold.
+ * @Min: -70
+ * @Max: -50
+ * @Default: -70
+ *
+ * If connected AP is in 6Ghz, then consider bss load roam triggered only if
+ * load % > bss_load_threshold && connected AP rssi is worse than
+ * bss_load_trigger_6g_rssi_threshold
+ *
+ * Related: "bss_load_threshold"
+ *
+ * Supported Feature: Roaming
+ *
+ * Usage: Internal/External
+ *
+ * </ini>
+ */
 #define CFG_BSS_LOAD_TRIG_6G_RSSI_THRES CFG_INI_INT( \
 	"bss_load_trigger_6g_rssi_threshold RoamCU_6GRSSIRange", \
-	-120, \
-	0, \
-	-70, \
+	ROAMCU_6GRSSIRANGE_MIN, \
+	ROAMCU_6GRSSIRANGE_MAX, \
+	ROAMCU_6GRSSIRANGE_DEFAULT, \
 	CFG_VALUE_OR_DEFAULT, \
 	"Minimum RSSI of current AP in 6GHz band for BSS load roam trigger")
 
@@ -2613,7 +2806,7 @@
 	"RoamIdle_InactiveTime", \
 	0, \
 	20, \
-	10, \
+	RoamIdle_InactiveTime_default, \
 	CFG_VALUE_OR_DEFAULT, \
 	"Configure RSSI delta to start idle roam")
 
@@ -3015,12 +3208,8 @@
  * firmware gets empty roam scan results during periodic roam scans.
  * 1. roam_scan_inactivity_time
  * 2. roam_inactive_data_count
- * 3. roam_scan_period_after_inactivity
  * The first two ini "roam_scan_inactivity_time" and "roam_inactive_data_count"
- * is frames the criteria to detect if the DUT is inactive. If the device is
- * identified to be inactive based on the above two ini, then the value,
- * "roam_scan_period_after_inactivity" will be used as periodic roam scan
- * duration.
+ * is frames the criteria to detect if the DUT is inactive.
  *
  * Related: roam_inactive_data_count
  *
@@ -3106,37 +3295,6 @@
 
 /*
  * <ini>
- * roam_scan_period_after_inactivity - Roam scan duration in ms after device is
- * out of inactivity state.
- *
- * @Min: 0
- * @Max: 0xFFFFFFFF
- * @Default: 120000
- *
- * If there is empty scan results during roam scan, firmware will move to
- * roam scan inactive state if roam_scan_inactivity and
- * roam_inactive_data_count criteria are met.
- * This ini is used to configure the roam scan duration in ms once the
- * inactivity is finished and roam scan can be started.
- *
- * Related: roam_scan_inactivity_time, roam_inactive_data_count
- *
- * Supported Feature: Roaming
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_POST_INACTIVITY_ROAM_SCAN_PERIOD CFG_INI_UINT( \
-	"roam_scan_period_after_inactivity", \
-	0, \
-	0xFFFFFFFF, \
-	120000, \
-	CFG_VALUE_OR_DEFAULT, \
-	"Roam scan period post inactivity")
-
-/*
- * <ini>
  * RoamScan_InactiveTimer - Roam scan duration in sec after device is
  * out of inactivity state.
  *
@@ -3196,6 +3354,57 @@
 #define ROAM_REASON_VSIE_ALL
 #endif
 
+/*
+ * <ini>
+ * groam_info_stats_num - number of wlan driver cache roam information
+ * @Min: 0
+ * @Max: 32
+ * @Default: 5
+ *
+ * This ini is used to set the cache number of enhanced roam
+ * information, including roam trigger, scan information and
+ * roam frame information.
+ * If ini set to 0, enhanced roam feature not support
+ *
+ * Related: LFR
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_LFR3_ROAM_INFO_STATS_NUM CFG_INI_UINT( \
+		"groam_info_stats_num", \
+		0, \
+		32, \
+		5, \
+		CFG_VALUE_OR_DEFAULT, \
+		"Roam information cache number in wlan driver")
+
+/*
+ * <ini>
+ * hs20_btm_offload_disable - To enable/disable BTM offload
+ * @Min: 0
+ * @Max: 1
+ * @Default: 1
+ *
+ * This ini is used to enable/disable BTM offload for Hotspot 2.0.
+ * Some solutions may not have Hotspot 2.0 certification
+ * and there is no need to forward the BTM frame to wpa_supplicant,
+ * in such solutions Let firmware handle the frame, in such cases by
+ * enabling btm_offload so that it doesn't wakeup the host.
+ * Firmware may roam to another AP upon BTM reception.
+ *
+ * Related: LFR
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_HS_20_BTM_OFFLOAD_DISABLE CFG_INI_BOOL( \
+		"hs20_btm_offload_disable", \
+		true, \
+		"To Enable/disable BTM offload for hotspot 2.0")
+
 #define CFG_LFR_ALL \
 	CFG(CFG_LFR_MAWC_ROAM_ENABLED) \
 	CFG(CFG_LFR_MAWC_ROAM_TRAFFIC_THRESHOLD) \
@@ -3242,6 +3451,8 @@
 	CFG(CFG_LFR_MAWC_FEATURE_ENABLED) \
 	CFG(CFG_LFR_FAST_TRANSITION_ENABLED) \
 	CFG(CFG_LFR_ROAM_RSSI_DIFF) \
+	CFG(CFG_LFR_ROAM_RSSI_DIFF_6GHZ) \
+	CFG(CFG_LFR_ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ) \
 	CFG(CFG_LFR_ROAM_BG_RSSI_TH) \
 	CFG(CFG_LFR_ENABLE_WES_MODE) \
 	CFG(CFG_LFR_ROAM_SCAN_OFFLOAD_ENABLED) \
@@ -3270,6 +3481,7 @@
 	CFG(CFG_LFR_DELAY_BEFORE_VDEV_STOP) \
 	CFG(CFG_ENABLE_BSS_LOAD_TRIGGERED_ROAM) \
 	CFG(CFG_BSS_LOAD_THRESHOLD) \
+	CFG(CFG_BSS_LOAD_ALPHA) \
 	CFG(CFG_BSS_LOAD_SAMPLE_TIME) \
 	CFG(CFG_ROAM_CU_MONITOR_TIME) \
 	CFG(CFG_LFR3_ROAM_HO_DELAY_FOR_RX) \
@@ -3283,7 +3495,6 @@
 	CFG(CFG_FT_IM_ROAMING) \
 	CFG(CFG_ROAM_INACTIVE_COUNT) \
 	CFG(CFG_ROAM_PASSIVE_MAX_CHANNEL_TIME) \
-	CFG(CFG_POST_INACTIVITY_ROAM_SCAN_PERIOD) \
 	CFG(CFG_ROAM_SCAN_INACTIVE_TIMER) \
 	CFG(CFG_BSS_LOAD_TRIG_6G_RSSI_THRES) \
 	CFG(CFG_BSS_LOAD_TRIG_5G_RSSI_THRES) \
@@ -3296,6 +3507,9 @@
 	SAE_SINGLE_PMK_ALL \
 	ROAM_REASON_VSIE_ALL \
 	CFG(CFG_LFR_BEACONLOSS_TIMEOUT_ON_WAKEUP) \
-	CFG(CFG_LFR_BEACONLOSS_TIMEOUT_ON_SLEEP)
+	CFG(CFG_LFR_BEACONLOSS_TIMEOUT_ON_SLEEP) \
+	CFG(CFG_LFR3_ROAM_INFO_STATS_NUM) \
+	CFG(CFG_HS_20_BTM_OFFLOAD_DISABLE) \
+	CFG(CFG_LFR_AGGRESSIVE_NEIGHBOR_LOOKUP_RSSI_THRESHOLD)
 
 #endif /* CFG_MLME_LFR_H__ */

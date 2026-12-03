@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -18,6 +18,7 @@
 #include "qdf_module.h"
 #include "dp_types.h"
 #include "hal_rx_flow.h"
+#include "qdf_ssr_driver_dump.h"
 
 /**
  * hal_rx_flow_get_cmem_fse() - Get FSE from CMEM
@@ -90,7 +91,8 @@ static inline void hal_rx_dump_fse(struct rx_flow_search_entry *fse, int index)
 		fse->msdu_count,
 		fse->msdu_byte_count,
 		fse->timestamp,
-#ifdef QCA_WIFI_KIWI_V2
+#if defined(QCA_WIFI_KIWI_V2) || defined(QCA_WIFI_WCN7750) || \
+	defined(QCA_WIFI_QCC2072)
 		fse->cumulative_ip_length_pmac1,
 #else
 		fse->cumulative_l4_checksum,
@@ -136,14 +138,6 @@ void hal_rx_dump_cmem_fse(hal_soc_handle_t hal_soc_hdl, uint32_t fse_offset,
 }
 #endif
 
-/**
- * hal_rx_flow_setup_fse() - Setup a flow search entry in HW FST
- * @fst: Pointer to the Rx Flow Search Table
- * @table_offset: offset into the table where the flow is to be setup
- * @flow: Flow Parameters
- *
- * Return: Success/Failure
- */
 void *
 hal_rx_flow_setup_fse(hal_soc_handle_t hal_soc_hdl,
 		      struct hal_rx_fst *fst, uint32_t table_offset,
@@ -161,15 +155,26 @@ hal_rx_flow_setup_fse(hal_soc_handle_t hal_soc_hdl,
 }
 qdf_export_symbol(hal_rx_flow_setup_fse);
 
-/**
- * hal_rx_flow_setup_cmem_fse() - Setup a flow search entry in HW CMEM FST
- * @hal_soc_hdl: HAL SOC handle
- * @cmem_ba: CMEM base address
- * @table_offset: offset into the table where the flow is to be setup
- * @flow: Flow Parameters
- *
- * Return: Success/Failure
- */
+void *
+hal_rx_flow_write_fse_metadata(hal_soc_handle_t hal_soc_hdl,
+			       struct hal_rx_fst *fst, uint32_t table_offset,
+			       struct hal_rx_flow *flow)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+	void *ret;
+
+	if (hal_soc->ops->hal_rx_flow_write_fse_metadata) {
+		ret =
+		hal_soc->ops->hal_rx_flow_write_fse_metadata((uint8_t *)fst,
+							     table_offset,
+							     (uint8_t *)flow);
+	}
+
+	return NULL;
+}
+
+qdf_export_symbol(hal_rx_flow_write_fse_metadata);
+
 uint32_t
 hal_rx_flow_setup_cmem_fse(hal_soc_handle_t hal_soc_hdl, uint32_t cmem_ba,
 			   uint32_t table_offset, struct hal_rx_flow *flow)
@@ -186,13 +191,22 @@ hal_rx_flow_setup_cmem_fse(hal_soc_handle_t hal_soc_hdl, uint32_t cmem_ba,
 }
 qdf_export_symbol(hal_rx_flow_setup_cmem_fse);
 
-/**
- * hal_rx_flow_get_cmem_fse_timestamp() - Get timestamp field from CMEM FSE
- * @hal_soc_hdl: HAL SOC handle
- * @fse_offset: CMEM FSE offset
- *
- * Return: Timestamp
- */
+QDF_STATUS
+hal_rx_flow_delete_cmem_fse(hal_soc_handle_t hal_soc_hdl, uint32_t cmem_ba,
+			    uint32_t table_offset)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_rx_flow_delete_cmem_fse) {
+		return hal_soc->ops->hal_rx_flow_delete_cmem_fse(hal_soc,
+								 cmem_ba,
+								 table_offset);
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+qdf_export_symbol(hal_rx_flow_delete_cmem_fse);
+
 uint32_t hal_rx_flow_get_cmem_fse_timestamp(hal_soc_handle_t hal_soc_hdl,
 					    uint32_t fse_offset)
 {
@@ -207,14 +221,6 @@ uint32_t hal_rx_flow_get_cmem_fse_timestamp(hal_soc_handle_t hal_soc_hdl,
 }
 qdf_export_symbol(hal_rx_flow_get_cmem_fse_timestamp);
 
-/**
- * hal_rx_flow_delete_entry() - Delete a flow from the Rx Flow Search Table
- * @hal_soc_hdl: HAL SOC handle
- * @fst: Pointer to the Rx Flow Search Table
- * @hal_rx_fse: Pointer to the Rx Flow that is to be deleted from the FST
- *
- * Return: Success/Failure
- */
 QDF_STATUS
 hal_rx_flow_delete_entry(hal_soc_handle_t hal_soc_hdl,
 			 struct hal_rx_fst *fst, void *hal_rx_fse)
@@ -244,7 +250,7 @@ static void hal_rx_fst_key_configure(struct hal_rx_fst *fst)
 
 	qdf_mem_copy(key_bytes, fst->key, HAL_FST_HASH_KEY_SIZE_BYTES);
 
-	/**
+	/*
 	 * The Toeplitz algorithm as per the Microsoft spec works in a
 	 * “big-endian” manner, using the MSBs of the key to hash the
 	 * initial bytes of the input going on to use up the lower order bits
@@ -275,6 +281,7 @@ static inline void *hal_rx_fst_get_base(struct hal_rx_fst *fst)
 
 /**
  * hal_rx_fst_get_fse_size() - Retrieve the size of each entry(flow) in Rx FST
+ * @hal_soc_hdl: HAL SOC handle
  *
  * Return: size of each entry/flow in Rx FST
  */
@@ -315,15 +322,15 @@ hal_rx_flow_get_tuple_info(hal_soc_handle_t hal_soc_hdl,
 	return NULL;
 }
 
+qdf_export_symbol(hal_rx_flow_get_tuple_info);
+
 #ifndef WLAN_SUPPORT_RX_FISA
 /**
  * hal_flow_toeplitz_create_cache() - Calculate hashes for each possible
- * byte value with the key taken as is
- *
+ *                                    byte value with the key taken as is
  * @fst: FST Handle
- * @key: Hash Key
  *
- * Return: Success/Failure
+ * Return: None
  */
 static void hal_flow_toeplitz_create_cache(struct hal_rx_fst *fst)
 {
@@ -384,17 +391,6 @@ static void hal_flow_toeplitz_create_cache(struct hal_rx_fst *fst)
 }
 #endif
 
-/**
- * hal_rx_fst_attach() - Initialize Rx flow search table in HW FST
- *
- * @qdf_dev: QDF device handle
- * @hal_fst_base_paddr: Pointer to the physical base address of the Rx FST
- * @max_entries: Max number of flows allowed in the FST
- * @max_search: Number of collisions allowed in the hash-based FST
- * @hash_key: Toeplitz key used for the hash FST
- *
- * Return:
- */
 struct hal_rx_fst *
 hal_rx_fst_attach(hal_soc_handle_t hal_soc_hdl,
 		  qdf_device_t qdf_dev,
@@ -407,7 +403,7 @@ hal_rx_fst_attach(hal_soc_handle_t hal_soc_hdl,
 
 	if (!fst) {
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-			  FL("hal fst allocation failed,"));
+			  FL("hal fst allocation failed"));
 		return NULL;
 	}
 
@@ -419,10 +415,12 @@ hal_rx_fst_attach(hal_soc_handle_t hal_soc_hdl,
 	fst->hash_mask = max_entries - 1;
 
 	fst_entry_size = hal_rx_fst_get_fse_size(hal_soc_hdl);
+	fst->fst_entry_size = fst_entry_size;
 
 	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,
 		  "HAL FST allocation %pK %d * %d\n", fst,
 		  fst->max_entries, fst_entry_size);
+	qdf_ssr_driver_dump_register_region("hal_rx_fst", fst, sizeof(*fst));
 
 	if (fst_cmem_base == 0) {
 		/* FST is in DDR */
@@ -437,6 +435,10 @@ hal_rx_fst_attach(hal_soc_handle_t hal_soc_hdl,
 			qdf_mem_free(fst);
 			return NULL;
 		}
+		qdf_ssr_driver_dump_register_region("dp_fisa_hw_fse_table",
+						    fst->base_vaddr,
+						    (fst->max_entries *
+						     fst_entry_size));
 
 		*hal_fst_base_paddr = (uint64_t)fst->base_paddr;
 	} else {
@@ -461,27 +463,20 @@ out:
 }
 qdf_export_symbol(hal_rx_fst_attach);
 
-/**
- * hal_rx_fst_detach() - De-init the Rx flow search table from HW
- *
- * @hal_soc_hdl: HAL SOC handler
- * @rx_fst: Pointer to the Rx FST
- * @qdf_dev: QDF device handle
- *
- * Return:
- */
 void hal_rx_fst_detach(hal_soc_handle_t hal_soc_hdl, struct hal_rx_fst *rx_fst,
 		       qdf_device_t qdf_dev, uint64_t fst_cmem_base)
 {
-	uint32_t fst_entry_size;
 
 	if (!rx_fst || !qdf_dev)
 		return;
 
+	qdf_ssr_driver_dump_unregister_region("hal_rx_fst");
+
 	if (fst_cmem_base == 0 && rx_fst->base_vaddr) {
-		fst_entry_size = hal_rx_fst_get_fse_size(hal_soc_hdl);
+		qdf_ssr_driver_dump_unregister_region("dp_fisa_hw_fse_table");
 		qdf_mem_free_consistent(qdf_dev, qdf_dev->dev,
-					rx_fst->max_entries * fst_entry_size,
+					rx_fst->max_entries *
+					rx_fst->fst_entry_size,
 					rx_fst->base_vaddr, rx_fst->base_paddr,
 					0);
 	}
@@ -491,14 +486,6 @@ void hal_rx_fst_detach(hal_soc_handle_t hal_soc_hdl, struct hal_rx_fst *rx_fst,
 qdf_export_symbol(hal_rx_fst_detach);
 
 #ifndef WLAN_SUPPORT_RX_FISA
-/**
- * hal_flow_toeplitz_hash() - Calculate Toeplitz hash by using the cached key
- *
- * @hal_fst: FST Handle
- * @flow: Flow Parameters
- *
- * Return: Success/Failure
- */
 uint32_t
 hal_flow_toeplitz_hash(void *hal_fst, struct hal_rx_flow *flow)
 {
@@ -547,14 +534,6 @@ hal_flow_toeplitz_hash(void *hal_fst, struct hal_rx_flow *flow)
 #endif
 qdf_export_symbol(hal_flow_toeplitz_hash);
 
-/**
- * hal_rx_get_hal_hash() - Retrieve hash index of a flow in the FST table
- *
- * @hal_fst: HAL Rx FST Handle
- * @flow_hash: Flow hash computed from flow tuple
- *
- * Return: hash index truncated to the size of the hash table
- */
 uint32_t hal_rx_get_hal_hash(struct hal_rx_fst *hal_fst, uint32_t flow_hash)
 {
 	uint32_t trunc_hash = flow_hash;
@@ -566,16 +545,6 @@ uint32_t hal_rx_get_hal_hash(struct hal_rx_fst *hal_fst, uint32_t flow_hash)
 }
 qdf_export_symbol(hal_rx_get_hal_hash);
 
-/**
- * hal_rx_insert_flow_entry() - Add a flow into the FST table
- * @hal_soc: HAL SOC handle
- * @hal_fst: HAL Rx FST Handle
- * @flow_hash: Flow hash computed from flow tuple
- * @flow_tuple_info: Flow tuple used to compute the hash
- * @flow_index: Hash index of the flow in the table when inserted successfully
- *
- * Return: Success if flow is inserted into the table, error otherwise
- */
 QDF_STATUS
 hal_rx_insert_flow_entry(hal_soc_handle_t hal_soc,
 			 struct hal_rx_fst *fst, uint32_t flow_hash,
@@ -598,8 +567,8 @@ hal_rx_insert_flow_entry(hal_soc_handle_t hal_soc,
 		if (!qdf_mem_cmp(&hal_tuple_info,
 				 flow_tuple_info,
 				 sizeof(struct hal_flow_tuple_info))) {
-			dp_err("Duplicate flow entry in FST %u at skid %u ",
-			       hal_hash, i);
+			*flow_idx = hal_hash;
+
 			return QDF_STATUS_E_EXISTS;
 		}
 	}
@@ -615,16 +584,6 @@ hal_rx_insert_flow_entry(hal_soc_handle_t hal_soc,
 }
 qdf_export_symbol(hal_rx_insert_flow_entry);
 
-/**
- * hal_rx_find_flow_from_tuple() - Find a flow in the FST table
- *
- * @fst: HAL Rx FST Handle
- * @flow_hash: Flow hash computed from flow tuple
- * @flow_tuple_info: Flow tuple used to compute the hash
- * @flow_index: Hash index of the flow in the table when found
- *
- * Return: Success if matching flow is found in the table, error otherwise
- */
 QDF_STATUS
 hal_rx_find_flow_from_tuple(hal_soc_handle_t hal_soc_hdl,
 			    struct hal_rx_fst *fst, uint32_t flow_hash,
@@ -663,3 +622,20 @@ hal_rx_find_flow_from_tuple(hal_soc_handle_t hal_soc_hdl,
 	return QDF_STATUS_SUCCESS;
 }
 qdf_export_symbol(hal_rx_find_flow_from_tuple);
+
+void
+hal_rx_flow_cmem_update_reo_dst_ind(hal_soc_handle_t hal_soc_hdl,
+				    uint32_t cmem_ba,
+				    uint32_t flow_idx, uint8_t reo_dest_ind)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_rx_flow_cmem_update_reo_dst_ind) {
+		hal_soc->ops->hal_rx_flow_cmem_update_reo_dst_ind(hal_soc,
+								  cmem_ba,
+								  flow_idx,
+								  reo_dest_ind);
+	}
+}
+
+qdf_export_symbol(hal_rx_flow_cmem_update_reo_dst_ind);

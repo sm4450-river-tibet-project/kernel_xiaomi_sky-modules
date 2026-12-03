@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -18,6 +18,8 @@
 #ifndef _QDF_IPA_H
 #define _QDF_IPA_H
 
+#include <linux/types.h>
+
 #ifdef IPA_OFFLOAD
 
 #include <i_qdf_ipa.h>
@@ -31,6 +33,8 @@
  * @QDF_IPA_STA_CONNECT: STA associates to AP
  * @QDF_IPA_STA_DISCONNECT: STA dissociates from AP
  * @QDF_IPA_CLIENT_CONNECT_EX: Peer associates/re-associates to softap
+ * @QDF_IPA_MLO_CLIENT_CONNECT_EX: MLO Peer associates/re-associates to softap
+ * @QDF_IPA_MLO_CLIENT_DISCONNECT: MLO Client Disconnects
  * @QDF_SWITCH_TO_SCC: WLAN interfaces in scc mode
  * @QDF_SWITCH_TO_MCC: WLAN interfaces in mcc mode
  * @QDF_WDI_ENABLE: WDI enable complete
@@ -46,6 +50,8 @@ typedef enum {
 	QDF_IPA_STA_CONNECT,
 	QDF_IPA_STA_DISCONNECT,
 	QDF_IPA_CLIENT_CONNECT_EX,
+	QDF_IPA_MLO_CLIENT_CONNECT_EX,
+	QDF_IPA_MLO_CLIENT_DISCONNECT,
 	QDF_SWITCH_TO_SCC,
 	QDF_SWITCH_TO_MCC,
 	QDF_WDI_ENABLE,

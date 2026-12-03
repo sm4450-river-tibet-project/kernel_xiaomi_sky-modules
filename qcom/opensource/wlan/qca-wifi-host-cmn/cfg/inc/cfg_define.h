@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2019 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022,2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -103,33 +103,44 @@ enum cfg_fallback_behavior {
 #define CFG_5G_SECTION "5G"
 #define CFG_5G_LOW_SECTION "5GL"
 #define CFG_5G_HIGH_SECTION "5GH"
+#define CFG_6G_HIGH_SECTION "6GH"
+#define CFG_6G_LOW_SECTION "6GL"
 #define CFG_6G_SECTION "6G"
 
 #define CFG_256M_2G_SECTION "2G-256M"
 #define CFG_256M_5G_SECTION "5G-256M"
 #define CFG_256M_5G_LOW_SECTION "5GL-256M"
 #define CFG_256M_5G_HIGH_SECTION "5GH-256M"
+#define CFG_256M_6G_LOW_SECTION "6GL-256M"
+#define CFG_256M_6G_HIGH_SECTION "6GH-256M"
 #define CFG_256M_6G_SECTION "6G-256M"
 
 #define CFG_512ME_2G_SECTION "2G-512M-E"
 #define CFG_512ME_5G_SECTION "5G-512M-E"
 #define CFG_512ME_5G_LOW_SECTION "5GL-512M-E"
-#define CFG_512ME_5G_HIGH_SECTION "5GH-512M-E"
+#define CFG_512ME_5G_LOW_SECTION "5GL-512M-E"
+#define CFG_512ME_6G_HIGH_SECTION "6GH-512M-E"
+#define CFG_512ME_6G_HIGH_SECTION "6GH-512M-E"
 #define CFG_512ME_6G_SECTION "6G-512M-E"
 
 #define CFG_512MP_2G_SECTION "2G-512M-P"
 #define CFG_512MP_5G_LOW_SECTION "5GL-512M-P"
 #define CFG_512MP_5G_HIGH_SECTION "5GH-512M-P"
 #define CFG_512MP_5G_SECTION "5G-512M-P"
+#define CFG_512MP_6G_LOW_SECTION "6GL-512M-P"
+#define CFG_512MP_6G_HIGH_SECTION "6GH-512M-P"
 #define CFG_512MP_6G_SECTION "6G-512M-P"
 
 #define CFG_1G_2G_SECTION "1G-2G"
 #define CFG_1G_5G_SECTION "1G-5G"
 #define CFG_1G_5G_LOW_SECTION "1G-5GL"
 #define CFG_1G_5G_HIGH_SECTION "1G-5GH"
+#define CFG_1G_6G_LOW_SECTION "1G-6GL"
+#define CFG_1G_6G_HIGH_SECTION "1G-6GH"
 #define CFG_1G_6G_SECTION "1G-6G"
 
 #define CFG_SCAN_RADIO_SECTION "SCAN-RADIO"
+#define CFG_SCAN_RADIO_OPTIMIZED_RING_CONFIG_SECTION "SCAN-RADIO-OPTIMIZED-RING-CONFIGS"
 
 #define CFG_SBS_NSS_RING_SECTION "SBS-NSS-RING"
 #define CFG_DBS_NSS_RING_SECTION "DBS-NSS-RING"

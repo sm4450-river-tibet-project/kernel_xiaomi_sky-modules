@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -62,8 +62,10 @@ void wifi_pos_update_pasn_peer_count(struct wlan_objmgr_vdev *vdev,
 
 	if (is_increment)
 		vdev_pos_obj->num_pasn_peers++;
-	else
+	else if (vdev_pos_obj->num_pasn_peers)
 		vdev_pos_obj->num_pasn_peers--;
+
+	wifi_pos_debug("Pasn peer count:%d", vdev_pos_obj->num_pasn_peers);
 }
 #endif
 
@@ -153,7 +155,7 @@ void wifi_pos_add_peer_to_list(struct wlan_objmgr_vdev *vdev,
 			pasn_context->num_unsecure_peers++;
 
 		wifi_pos_debug("Added %s peer: " QDF_MAC_ADDR_FMT " at idx[%d]",
-			       (req->peer_type == WLAN_WIFI_POS_PASN_SECURE_PEER) ? "secure" : "unsecure",
+			       (req->peer_type == WLAN_WIFI_POS_PASN_SECURE_PEER) ? "secure" : "insecure",
 			       QDF_MAC_ADDR_REF(dst_entry->peer_mac.bytes), i);
 
 		break;
@@ -161,11 +163,11 @@ void wifi_pos_add_peer_to_list(struct wlan_objmgr_vdev *vdev,
 }
 
 /**
- * wifi_pos_move_peers_to_fail_list  - Move the peers in secure/unsecure list
+ * wifi_pos_move_peers_to_fail_list  - Move the peers in secure/insecure list
  * to failed peer list
  * @vdev: Vdev pointer
  * @peer_mac: Peer mac address
- * @peer_type: Secure or unsecure PASN peer
+ * @peer_type: Secure or insecure PASN peer
  *
  * Return: None
  */
@@ -212,7 +214,7 @@ void wifi_pos_move_peers_to_fail_list(struct wlan_objmgr_vdev *vdev,
 			/*
 			 * if valid entry exist in the list, set that mac
 			 * address to failed list and clear that mac from the
-			 * secure/unsecure list
+			 * secure/insecure list
 			 */
 			if (!qdf_is_macaddr_broadcast(&list[i].peer_mac)) {
 				wifi_pos_set_11az_failed_peers(
@@ -233,7 +235,7 @@ void wifi_pos_move_peers_to_fail_list(struct wlan_objmgr_vdev *vdev,
 	for (i = 0; i < WLAN_MAX_11AZ_PEERS; i++) {
 		/*
 		 * Clear the individual entry that exist for the given
-		 * mac address in secure/unsecure list
+		 * mac address in secure/insecure list
 		 */
 		if (qdf_is_macaddr_equal(peer_mac, &secure_list[i].peer_mac)) {
 			entry_to_copy = secure_list[i].peer_mac;
@@ -367,8 +369,8 @@ QDF_STATUS wifi_pos_handle_ranging_peer_create(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	wifi_pos_debug("PASN peer create request received. Num peers:%d",
-		       total_entries);
+	wifi_pos_debug("vdev:%d PASN peer create request received. Num peers:%d",
+		       vdev_id, total_entries);
 	for (i = 0; i < total_entries; i++) {
 		peer = wlan_objmgr_get_peer_by_mac(psoc, req[i].peer_mac.bytes,
 						   WLAN_WIFI_POS_CORE_ID);
@@ -382,6 +384,13 @@ QDF_STATUS wifi_pos_handle_ranging_peer_create(struct wlan_objmgr_psoc *psoc,
 			wifi_pos_debug("PASN Peer: " QDF_MAC_ADDR_FMT "already exists",
 				       QDF_MAC_ADDR_REF(req[i].peer_mac.bytes));
 			wifi_pos_add_peer_to_list(vdev, &req[i], false);
+
+			if (req[i].is_ltf_keyseed_required)
+				wifi_pos_set_peer_ltf_keyseed_required(peer,
+								       true);
+			else
+				wifi_pos_set_peer_ltf_keyseed_required(peer,
+								       false);
 			wlan_objmgr_peer_release_ref(peer,
 						     WLAN_WIFI_POS_CORE_ID);
 			continue;
@@ -688,6 +697,8 @@ wifi_pos_set_peer_ltf_keyseed_required(struct wlan_objmgr_peer *peer,
 	}
 
 	peer_priv->is_ltf_keyseed_required = value;
+	wifi_pos_debug("peer_mac:" QDF_MAC_ADDR_FMT " value:%d",
+		       QDF_MAC_ADDR_REF(wlan_peer_get_macaddr(peer)), value);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -746,6 +757,7 @@ wifi_pos_cleanup_pasn_peers(struct wlan_objmgr_psoc *psoc,
 			    struct wlan_objmgr_vdev *vdev)
 {
 	QDF_STATUS status;
+	struct wifi_pos_vdev_priv_obj *vdev_pos_obj;
 
 	wifi_pos_debug("Iterate and delete PASN peers");
 	status = wlan_objmgr_iterate_obj_list(psoc, WLAN_PEER_OP,
@@ -754,6 +766,13 @@ wifi_pos_cleanup_pasn_peers(struct wlan_objmgr_psoc *psoc,
 	if (QDF_IS_STATUS_ERROR(status))
 		wifi_pos_err("Delete objmgr peers failed");
 
+	/*
+	 * PASN Peer count should be zero here
+	 */
+	vdev_pos_obj = wifi_pos_get_vdev_priv_obj(vdev);
+	if (vdev_pos_obj)
+		vdev_pos_obj->num_pasn_peers = 0;
+
 	return status;
 }
 
@@ -761,7 +780,6 @@ QDF_STATUS
 wifi_pos_vdev_delete_all_ranging_peers(struct wlan_objmgr_vdev *vdev)
 {
 	QDF_STATUS status;
-	struct vdev_mlme_obj *vdev_mlme;
 	struct wifi_pos_vdev_priv_obj *vdev_pos_obj;
 	struct peer_delete_all_params param;
 
@@ -776,16 +794,10 @@ wifi_pos_vdev_delete_all_ranging_peers(struct wlan_objmgr_vdev *vdev)
 
 	vdev_pos_obj->is_delete_all_pasn_peer_in_progress = true;
 
-	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
-	if (!vdev_mlme) {
-		wifi_pos_err(" VDEV MLME component object is NULL");
-		return QDF_STATUS_E_FAILURE;
-	}
-
 	param.vdev_id = wlan_vdev_get_id(vdev);
 	param.peer_type_bitmap = BIT(WLAN_PEER_RTT_PASN);
 
-	status = tgt_vdev_mgr_peer_delete_all_send(vdev_mlme, &param);
+	status = tgt_vdev_mgr_peer_delete_all_send(vdev, &param);
 	if (QDF_IS_STATUS_ERROR(status))
 		wifi_pos_err("Send vdev delete all peers failed");
 
@@ -821,7 +833,11 @@ wifi_pos_vdev_delete_all_ranging_peers_rsp(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
+	/*
+	 * Should have deleted all the pasn peers when we reach here
+	 */
 	vdev_pos_obj->is_delete_all_pasn_peer_in_progress = false;
+	vdev_pos_obj->num_pasn_peers = 0;
 
 	legacy_cb = wifi_pos_get_legacy_ops();
 	if (!legacy_cb || !legacy_cb->pasn_vdev_delete_resume_cb) {

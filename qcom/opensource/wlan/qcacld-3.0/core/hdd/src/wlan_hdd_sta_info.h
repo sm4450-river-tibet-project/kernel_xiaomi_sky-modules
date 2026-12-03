@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -40,7 +40,7 @@
 #define hdd_sta_info_entry qdf_list_node_t
 
 /**
- * struct dhcp_phase - Per Peer DHCP Phases
+ * enum dhcp_phase - Per Peer DHCP Phases
  * @DHCP_PHASE_ACK: upon receiving DHCP_ACK/NAK message in REQUEST phase or
  *         DHCP_DELINE message in OFFER phase
  * @DHCP_PHASE_DISCOVER: upon receiving DHCP_DISCOVER message in ACK phase
@@ -56,7 +56,7 @@ enum dhcp_phase {
 };
 
 /**
- * struct dhcp_nego_status - Per Peer DHCP Negotiation Status
+ * enum dhcp_nego_status - Per Peer DHCP Negotiation Status
  * @DHCP_NEGO_STOP: when the peer is in ACK phase or client disassociated
  * @DHCP_NEGO_IN_PROGRESS: when the peer is in DISCOVER or REQUEST
  *         (Renewal process) phase
@@ -67,6 +67,25 @@ enum dhcp_nego_status {
 };
 
 /**
+ * enum wlan_sta_info_mac_type - mac type for get sta info
+ * @STA_INFO_MAC_UNKNOWN: unknown mac type
+ * @STA_INFO_STA_MAC: peer mac of client. for mlo client, it is link_address.
+ * @STA_INFO_MLD_MAC: mld mac of mlo client
+ */
+typedef enum {
+	STA_INFO_MAC_UNKNOWN  = 0,
+	STA_INFO_STA_MAC      = BIT(0),
+	STA_INFO_MLD_MAC      = BIT(1)
+} wlan_sta_info_mac_type;
+
+#define STA_INFO_MATCH_STA_MAC_ONLY STA_INFO_STA_MAC
+#define STA_INFO_MATCH_MLD_MAC_ONLY STA_INFO_MLD_MAC
+#define STA_INFO_MATCH_STA_OR_MLD_MAC (STA_INFO_STA_MAC | STA_INFO_MLD_MAC)
+
+#define IS_MATCH_STA_MAC(value) (STA_INFO_STA_MAC & (value))
+#define IS_MATCH_MLD_MAC(value) (STA_INFO_MLD_MAC & (value))
+
+/*
  * Pending frame type of EAP_FAILURE, bit number used in "pending_eap_frm_type"
  * of sta_info.
  */
@@ -112,7 +131,10 @@ enum dhcp_nego_status {
  * @STA_INFO_WLAN_HDD_CFG80211_DUMP_STATION: NL80211_CMD_GET_STATION dumpit
  *                                           handler for SoftAP
  * @STA_INFO_SON_GET_DATRATE_INFO: gets datarate info for a SON node
- *
+ * @STA_INFO_SAP_SET_MLO_CLIENT_DEAUTH_FLAG: set deauth flag for mlo client
+ * @STA_INFO_SAP_GET_WDS_CLIENT_INFO: Check if a client is a wds client
+ * @STA_INFO_GET_BAND_INFO: get peer band info
+ * @STA_INFO_ID_MAX: Number of enumerators
  */
 /*
  * New value added to the enum must also be reflected in function
@@ -152,12 +174,15 @@ typedef enum {
 	STA_INFO_SOFTAP_IPA_RX_PKT_CALLBACK = 30,
 	STA_INFO_WLAN_HDD_CFG80211_DUMP_STATION = 31,
 	STA_INFO_SON_GET_DATRATE_INFO = 32,
+	STA_INFO_SAP_SET_MLO_CLIENT_DEAUTH_FLAG = 33,
+	STA_INFO_SAP_GET_WDS_CLIENT_INFO = 34,
+	STA_INFO_GET_BAND_INFO = 35,
 	STA_INFO_ID_MAX,
 } wlan_sta_info_dbgid;
 
 /**
  * sta_info_string_from_dbgid() - Convert dbgid to respective string
- * @id -  debug id
+ * @id: debug id
  *
  * Debug support function to convert  dbgid to string.
  * Please note to add new string in the array at index equal to
@@ -169,6 +194,7 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * struct hdd_station_info - Per station structure kept in HDD for
  *                                     multiple station support for SoftAP
  * @sta_node: The sta_info node for the station info list maintained in adapter
+ * @link_info: the sta_info attach to link info
  * @in_use: Is the station entry in use?
  * @sta_id: Station ID reported back from HAL (through SAP).
  *           Broadcast uses station ID zero by default.
@@ -191,6 +217,7 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * @rx_bytes: Bytes received from current station
  * @last_tx_rx_ts: Last tx/rx timestamp with current station
  * @assoc_ts: Current station association timestamp
+ * @disassoc_ts: Current station disassociation timestamp
  * @tx_rate: Tx rate with current station reported from F/W
  * @rx_rate: Rx rate with current station reported from F/W
  * @ampdu: Ampdu enable or not of the station
@@ -216,6 +243,8 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * @vht_caps: VHT capabilities of current station
  * @reason_code: Disconnection reason code for current station
  * @rssi: RSSI of the current station reported from F/W
+ * @dhcp_phase: Current phase of DHCP
+ * @dhcp_nego_status: Status of DHCP negotiation
  * @capability: Capability information of current station
  * @support_mode: Max supported mode of a station currently
  * connected to sap
@@ -240,13 +269,15 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * @pending_eap_frm_type: EAP frame type in tx queue without tx completion
  * @is_attached: Flag to check if the stainfo is attached/detached
  * @peer_rssi_per_chain: Average value of RSSI (dbm) per chain
- * @num_tx_rate_counts: Num tx rate count for current peer
- * @num_rx_rate_counts: Num rx rate count for current peer
+ * @num_tx_rate_count: Num tx rate count for current peer
+ * @num_rx_rate_count: Num rx rate count for current peer
  * @tx_pkt_per_mcs: Number of tx rate counts for each MCS
  * @rx_pkt_per_mcs: Number of rx rate counts for each MCS
+ * @vlan_id: VLAN id
  */
 struct hdd_station_info {
 	qdf_list_node_t sta_node;
+	struct wlan_hdd_link_info *link_info;
 	bool in_use;
 	uint8_t sta_id;
 	eStationType sta_type;
@@ -313,6 +344,7 @@ struct hdd_station_info {
 	uint32_t num_rx_rate_count;
 	uint32_t *tx_pkt_per_mcs;
 	uint32_t *rx_pkt_per_mcs;
+	uint16_t vlan_id;
 };
 
 /**
@@ -380,6 +412,7 @@ hdd_get_front_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
  *
  * @sta_info_container: The station info container obj that stores and maintains
  *                      the sta_info obj.
+ * @current_sta_info: The station that was previously retrieved
  * @out_sta_info: The station info structure that acts as the container object.
  *
  * Return: QDF_STATUS
@@ -398,6 +431,8 @@ hdd_get_next_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
  * @sta_info_container: The station info container obj that stores and maintains
  *			the sta_info obj.
  * @sta_info: The station info structure that acts as the iterator object.
+ * @next_sta_info: A temporary node for maintaining del safe.
+ * @sta_info_dbgid: Debug ID of the caller API
  */
 #define __hdd_take_ref_and_fetch_front_sta_info_safe(sta_info_container, \
 						     sta_info, next_sta_info, \
@@ -421,6 +456,8 @@ hdd_get_next_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
  * @sta_info_container: The station info container obj that stores and maintains
  *			the sta_info obj.
  * @sta_info: The station info structure that acts as the iterator object.
+ * @next_sta_info: A temporary node for maintaining del safe.
+ * @sta_info_dbgid: Debug ID of the caller API
  */
 #define __hdd_take_ref_and_fetch_next_sta_info_safe(sta_info_container, \
 						    sta_info, next_sta_info, \
@@ -476,7 +513,7 @@ hdd_get_next_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
 							 sta_info_dbgid))
 
 /**
- * wlan_sta_info_init() - Initialise the wlan hdd station info container obj
+ * hdd_sta_info_init() - Initialise the wlan hdd station info container obj
  * @sta_info_container: The station info container obj that stores and maintains
  *                      the sta_info obj.
  *
@@ -485,7 +522,7 @@ hdd_get_next_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
 QDF_STATUS hdd_sta_info_init(struct hdd_sta_info_obj *sta_info_container);
 
 /**
- * wlan_sta_info_deinit() - Deinit the wlan hdd station info container obj
+ * hdd_sta_info_deinit() - Deinit the wlan hdd station info container obj
  * @sta_info_container: The station info container obj that stores and maintains
  *                      the sta_info obj.
  *
@@ -538,6 +575,7 @@ struct hdd_station_info *hdd_get_sta_info_by_id(
  *                      the sta_info obj.
  * @mac_addr: The mac addr by which the sta_info has to be fetched.
  * @sta_info_dbgid: Debug ID of the caller API
+ * @match_mac_type: mac type to match, it can match sta_mac or mld_mac or both
  *
  * Return: Pointer to the hdd_station_info structure which contains the mac
  *         address passed
@@ -545,15 +583,37 @@ struct hdd_station_info *hdd_get_sta_info_by_id(
 struct hdd_station_info *hdd_get_sta_info_by_mac(
 				struct hdd_sta_info_obj *sta_info_container,
 				const uint8_t *mac_addr,
-				wlan_sta_info_dbgid sta_info_dbgid);
+				wlan_sta_info_dbgid sta_info_dbgid,
+				uint32_t match_mac_type);
 
 /**
  * hdd_clear_cached_sta_info() - Clear the cached sta info from the container
- * @sta_info_container: The station info container obj that stores and maintains
- *                      the sta_info obj.
+ * @hdd_adapter: The adapter containing the station info container obj that
+ *               stores and maintains the sta_info obj.
  *
  * Return: None
  */
 void hdd_clear_cached_sta_info(struct hdd_adapter *hdd_adapter);
 
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+/**
+ * hdd_mlo_is_last_sta_info() - check if the sta info is the last one for mlo
+ * client
+ * @sta_info_container: The station info container obj that stores and maintains
+ *                      the sta_info obj.
+ * @current_sta_info: the sta info which is to check if the last one
+ *
+ * this is to check if the sta info is the last for mlo client.
+ *
+ * Return: bool
+ */
+bool hdd_mlo_is_last_sta_info(struct hdd_sta_info_obj *sta_info_container,
+			      struct hdd_station_info *current_sta_info);
+#else
+static inline bool
+hdd_mlo_is_last_sta_info(struct hdd_sta_info_obj *sta_info_container,
+			 struct hdd_station_info *current_sta_info) {
+	return true;
+}
+#endif
 #endif /* __WLAN_HDD_STA_INFO_H */

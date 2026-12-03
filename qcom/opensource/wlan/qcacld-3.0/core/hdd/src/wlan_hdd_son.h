@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -16,7 +16,7 @@
  */
 
 /**
- * DOC : contains son hdd API implementation
+ * DOC: contains son hdd API implementation
  */
 
 #ifndef WLAN_HDD_SON_H
@@ -35,6 +35,21 @@ enum assoc_disassoc_event {
 	ALD_DISASSOC_EVENT,
 };
 
+/*
+ * hdd_wlan_module_status_evt_type - wlan modules status type
+ * @HDD_WLAN_STATUS_EVT_UP: Module up event
+ * @HDD_WLAN_STATUS_EVT_DOWN: Module down event
+ * @HDD_WLAN_STATUS_EVT_REINIT_DONE: Module reinit done event
+ * @HDD_WLAN_STATUS_EVT_DUMP_READY: Module dump ready event
+ * @HDD_WLAN_STATUS_EVT_TARGET_ASSERT: Target assert event
+ */
+enum hdd_wlan_module_status_evt_type {
+	HDD_WLAN_STATUS_EVT_UP,
+	HDD_WLAN_STATUS_EVT_DOWN,
+	HDD_WLAN_STATUS_EVT_REINIT_DONE,
+	HDD_WLAN_STATUS_EVT_DUMP_READY,
+	HDD_WLAN_STATUS_EVT_TARGET_ASSERT,
+};
 #ifdef WLAN_FEATURE_SON
 
 /**
@@ -80,14 +95,13 @@ int hdd_son_deliver_assoc_disassoc_event(struct hdd_adapter *adapter,
 					 enum assoc_disassoc_event flag);
 /**
  * hdd_son_deliver_peer_authorize_event() - Deliver peer auth event to SON
- * @adapter: objmgr adapter
+ * @link_info: Link info pointer in HDD adapter
  * @peer_mac: Peer mac address
  *
  * Return: Void
  */
-void
-hdd_son_deliver_peer_authorize_event(struct hdd_adapter *adapter,
-				     uint8_t *peer_mac);
+void hdd_son_deliver_peer_authorize_event(struct wlan_hdd_link_info *link_info,
+					  uint8_t *peer_mac);
 
 /**
  * hdd_son_send_set_wifi_generic_command() - Send Generic SET command to SON
@@ -122,6 +136,26 @@ int hdd_son_send_get_wifi_generic_command(struct wiphy *wiphy,
  */
 uint32_t hdd_son_get_peer_max_mcs_idx(struct wlan_objmgr_vdev *vdev,
 				      struct wlan_objmgr_peer *peer);
+
+/**
+ * hdd_son_deliver_chan_change_event() - send chan change to SON
+ * @adapter: pointer to adapter
+ * @freq: new operating channel frequency
+ *
+ * Return: 0 on success
+ */
+int hdd_son_deliver_chan_change_event(struct hdd_adapter *adapter,
+				      qdf_freq_t freq);
+
+/**
+ * hdd_son_send_module_status_event() - send module status event
+ * to userspace
+ * @event_type: event type
+ *
+ * Return: void
+ */
+void hdd_son_send_module_status_event(
+		enum hdd_wlan_module_status_evt_type event_type);
 #else
 
 static inline void hdd_son_register_callbacks(struct hdd_context *hdd_ctx)
@@ -151,7 +185,7 @@ static inline int
 }
 
 static inline void
-hdd_son_deliver_peer_authorize_event(struct hdd_adapter *adapter,
+hdd_son_deliver_peer_authorize_event(struct wlan_hdd_link_info *link_info,
 				     uint8_t *peer_mac)
 {
 }
@@ -179,5 +213,17 @@ uint32_t hdd_son_get_peer_max_mcs_idx(struct wlan_objmgr_vdev *vdev,
 	return 0;
 }
 
+static inline
+int hdd_son_deliver_chan_change_event(struct hdd_adapter *adapter,
+				      qdf_freq_t freq)
+{
+	return 0;
+}
+
+static inline void
+hdd_son_send_module_status_event(
+		enum hdd_wlan_module_status_evt_type event_type)
+{
+}
 #endif /* WLAN_FEATURE_SON */
 #endif

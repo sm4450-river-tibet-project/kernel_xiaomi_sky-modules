@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,7 +18,7 @@
  */
 
 /**
- * DOC : wlan_hdd_twt.c
+ * DOC: wlan_hdd_twt.c
  *
  * WLAN Host Device Driver file for TWT (Target Wake Time) support.
  *
@@ -41,6 +41,7 @@
 #include <target_if.h>
 #include "wlan_hdd_object_manager.h"
 #include "osif_twt_ext_req.h"
+#include "wlan_mlo_mgr_sta.h"
 #include "wlan_twt_ucfg_ext_api.h"
 #include "wlan_twt_ucfg_ext_cfg.h"
 #include "osif_twt_internal.h"
@@ -71,17 +72,20 @@ void hdd_update_tgt_twt_cap(struct hdd_context *hdd_ctx,
 	ucfg_twt_update_psoc_config(hdd_ctx->psoc);
 }
 
-QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx)
+QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx,
+					     uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 
-	osif_twt_send_responder_enable_cmd(hdd_ctx->psoc, pdev_id);
+	osif_twt_send_responder_enable_cmd(hdd_ctx->psoc, mac_id);
 	return QDF_STATUS_SUCCESS;
 }
 
 void wlan_twt_concurrency_update(struct hdd_context *hdd_ctx)
 {
-	qdf_sched_work(0, &hdd_ctx->twt_en_dis_work);
+	if (wlan_hdd_is_twt_pmo_allowed(hdd_ctx))
+		qdf_sched_work(0, &hdd_ctx->twt_en_dis_work);
 }
 
 void hdd_twt_update_work_handler(void *data)
@@ -99,11 +103,13 @@ void hdd_twt_update_work_handler(void *data)
 	osif_psoc_sync_op_stop(psoc_sync);
 }
 
-QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx)
+QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx,
+					     uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 
-	osif_twt_send_requestor_enable_cmd(hdd_ctx->psoc, pdev_id);
+	osif_twt_send_requestor_enable_cmd(hdd_ctx->psoc, mac_id);
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -116,13 +122,14 @@ void hdd_twt_del_dialog_in_ps_disable(struct hdd_context *hdd_ctx,
 }
 
 void hdd_send_twt_role_disable_cmd(struct hdd_context *hdd_ctx,
-				   enum twt_role role)
+				   enum twt_role role, uint8_t vdev_id)
 {
 	uint32_t reason;
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 
 	reason = HOST_TWT_DISABLE_REASON_NONE;
-	osif_twt_send_responder_disable_cmd(hdd_ctx->psoc, pdev_id, reason);
+	osif_twt_send_responder_disable_cmd(hdd_ctx->psoc, mac_id, reason);
 }
 
 int hdd_test_config_twt_setup_session(struct hdd_adapter *adapter,
@@ -138,7 +145,7 @@ void wlan_hdd_twt_deinit(struct hdd_context *hdd_ctx)
 }
 
 void
-hdd_send_twt_del_all_sessions_to_userspace(struct hdd_adapter *adapter)
+hdd_send_twt_del_all_sessions_to_userspace(struct wlan_hdd_link_info *link_info)
 {
 }
 
@@ -149,11 +156,12 @@ int hdd_test_config_twt_terminate_session(struct hdd_adapter *adapter,
 }
 
 QDF_STATUS hdd_send_twt_responder_disable_cmd(struct hdd_context *hdd_ctx,
-					      uint32_t reason)
+					      uint32_t reason, uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 
-	osif_twt_send_responder_disable_cmd(hdd_ctx->psoc, pdev_id, reason);
+	osif_twt_send_responder_disable_cmd(hdd_ctx->psoc, mac_id, reason);
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -169,6 +177,7 @@ void wlan_hdd_twt_init(struct hdd_context *hdd_ctx)
  * operation in the received vendor command and
  * send it to firmware
  * @adapter: adapter pointer
+ * @vdev: associated vdev object
  * @twt_param_attr: nl attributes
  *
  * Handles QCA_WLAN_TWT_TERMINATE
@@ -223,14 +232,14 @@ static int hdd_twt_configure(struct hdd_adapter *adapter,
 		return -EINVAL;
 	}
 
-	hdd_debug("TWT Operation 0x%x", twt_oper);
-
-	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_TWT_ID);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_TWT_ID);
 	if (!vdev) {
 		hdd_err("vdev is NULL");
 		return -EINVAL;
 	}
 
+	hdd_debug("vdev:%d TWT_Operation: 0x%x", wlan_vdev_get_id(vdev),
+		  twt_oper);
 	switch (twt_oper) {
 	case QCA_WLAN_TWT_SET:
 		ret = osif_twt_setup_req(vdev, twt_param_attr);
@@ -339,6 +348,8 @@ qca_wlan_vendor_twt_nudge_dialog_policy[QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_MAX + 1] 
 static const struct nla_policy
 qca_wlan_vendor_twt_set_param_policy[QCA_WLAN_VENDOR_ATTR_TWT_SET_PARAM_MAX + 1] = {
 	[QCA_WLAN_VENDOR_ATTR_TWT_SET_PARAM_AP_AC_VALUE] = {.type = NLA_U8 },
+	[QCA_WLAN_VENDOR_ATTR_TWT_SET_PARAM_UNAVAILABILITY_MODE] = {
+						.type = NLA_FLAG},
 };
 
 static
@@ -599,16 +610,16 @@ int hdd_test_config_twt_setup_session(struct hdd_adapter *adapter,
 		return -EOPNOTSUPP;
 	}
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-	if (!hdd_cm_is_vdev_associated(adapter)) {
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
+	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_err_rl("Invalid state, vdev %d mode %d",
-			   adapter->vdev_id, adapter->device_mode);
+			   adapter->deflink->vdev_id, adapter->device_mode);
 		return -EINVAL;
 	}
 
 	qdf_mem_copy(params.peer_macaddr, hdd_sta_ctx->conn_info.bssid.bytes,
 		     QDF_MAC_ADDR_SIZE);
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 
 	cmd_id = QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_TWT_SETUP;
 	nla_for_each_nested(twt_session, tb[cmd_id], tmp) {
@@ -630,8 +641,9 @@ int hdd_test_config_twt_setup_session(struct hdd_adapter *adapter,
 						     &congestion_timeout);
 		if (congestion_timeout) {
 			ret = qdf_status_to_os_return(
-			hdd_send_twt_requestor_disable_cmd(adapter->hdd_ctx,
-							   0));
+			hdd_send_twt_requestor_disable_cmd(
+						adapter->hdd_ctx, 0,
+						adapter->deflink->vdev_id));
 			if (ret) {
 				hdd_err("Failed to disable TWT");
 				return ret;
@@ -640,7 +652,8 @@ int hdd_test_config_twt_setup_session(struct hdd_adapter *adapter,
 			ucfg_mlme_set_twt_congestion_timeout(adapter->hdd_ctx->psoc, 0);
 
 			qdf_status = hdd_send_twt_requestor_enable_cmd(
-							adapter->hdd_ctx);
+						adapter->hdd_ctx,
+						adapter->deflink->vdev_id);
 
 			ret = qdf_status_to_os_return(qdf_status);
 			if (ret) {
@@ -666,17 +679,17 @@ int hdd_test_config_twt_terminate_session(struct hdd_adapter *adapter,
 		return -EOPNOTSUPP;
 	}
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-	if (!hdd_cm_is_vdev_associated(adapter)) {
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
+	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_err_rl("Invalid state, vdev %d mode %d",
-			   adapter->vdev_id, adapter->device_mode);
+			   adapter->deflink->vdev_id, adapter->device_mode);
 		return -EINVAL;
 	}
 
 	qdf_mem_copy(params.peer_macaddr,
 		     hdd_sta_ctx->conn_info.bssid.bytes,
 		     QDF_MAC_ADDR_SIZE);
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 	params.dialog_id = 0;
 	hdd_debug("twt_terminate: vdev_id %d", params.vdev_id);
 
@@ -712,7 +725,7 @@ QDF_STATUS hdd_twt_check_all_twt_support(struct wlan_objmgr_psoc *psoc,
 /**
  * hdd_twt_get_params_resp_len() - Calculates the length
  * of twt get_params nl response
- * @params twt session stats parameters
+ * @params: twt session stats parameters
  *
  * Return: Length of get params nl response
  */
@@ -999,12 +1012,12 @@ hdd_twt_pack_get_params_resp(struct hdd_context *hdd_ctx,
 	if (QDF_IS_STATUS_ERROR(qdf_status))
 		goto fail;
 
-	if (cfg80211_vendor_cmd_reply(reply_skb))
+	if (wlan_cfg80211_vendor_cmd_reply(reply_skb))
 		qdf_status = QDF_STATUS_E_INVAL;
-fail:
-	if (QDF_IS_STATUS_ERROR(qdf_status) && reply_skb)
-		kfree_skb(reply_skb);
+	return qdf_status;
 
+fail:
+	wlan_cfg80211_vendor_free_skb(reply_skb);
 	return qdf_status;
 }
 
@@ -1016,9 +1029,9 @@ static int hdd_is_twt_command_allowed(struct hdd_adapter *adapter)
 	    adapter->device_mode != QDF_P2P_CLIENT_MODE)
 		return -EOPNOTSUPP;
 
-	if (!hdd_cm_is_vdev_associated(adapter)) {
+	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_err_rl("Invalid state, vdev %d mode %d",
-			   adapter->vdev_id, adapter->device_mode);
+			   adapter->deflink->vdev_id, adapter->device_mode);
 		return -EAGAIN;
 	}
 
@@ -1036,6 +1049,7 @@ static int hdd_is_twt_command_allowed(struct hdd_adapter *adapter)
 /**
  * hdd_send_inactive_session_reply  -  Send session state as inactive for
  * dialog ID for which setup is not done.
+ * @adapter: hdd_adapter
  * @params: TWT session parameters
  *
  * Return: QDF_STATUS
@@ -1083,7 +1097,7 @@ hdd_twt_get_peer_session_params(struct hdd_context *hdd_ctx,
 }
 
 /**
- * hdd_sap_twt_get_session_params() - Parses twt nl attrributes, obtains twt
+ * hdd_sap_twt_get_session_params() - Parses twt nl attributes, obtains twt
  * session parameters based on dialog_id and returns to user via nl layer
  * @adapter: hdd_adapter
  * @twt_param_attr: twt nl attributes
@@ -1116,7 +1130,7 @@ static int hdd_sap_twt_get_session_params(struct hdd_adapter *adapter,
 	if (!params)
 		return -ENOMEM;
 
-	params[0].vdev_id = adapter->vdev_id;
+	params[0].vdev_id = adapter->deflink->vdev_id;
 	id = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_FLOW_ID;
 	id1 = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAC_ADDR;
 
@@ -1160,7 +1174,7 @@ done:
 }
 
 /**
- * hdd_sta_twt_get_session_params() - Parses twt nl attrributes, obtains twt
+ * hdd_sta_twt_get_session_params() - Parses twt nl attributes, obtains twt
  * session parameters based on dialog_id and returns to user via nl layer
  * @adapter: hdd_adapter
  * @twt_param_attr: twt nl attributes
@@ -1171,7 +1185,7 @@ static int hdd_sta_twt_get_session_params(struct hdd_adapter *adapter,
 					  struct nlattr *twt_param_attr)
 {
 	struct hdd_station_ctx *hdd_sta_ctx =
-				WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+				WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX + 1];
 	struct wmi_host_twt_session_stats_info
 				params[TWT_PSOC_MAX_SESSIONS] = { {0} };
@@ -1186,7 +1200,7 @@ static int hdd_sta_twt_get_session_params(struct hdd_adapter *adapter,
 	if (ret)
 		return ret;
 
-	params[0].vdev_id = adapter->vdev_id;
+	params[0].vdev_id = adapter->deflink->vdev_id;
 	/*
 	 * Currently twt_get_params nl cmd is sending only dialog_id(STA), fill
 	 * mac_addr of STA in params and call hdd_twt_get_peer_session_params.
@@ -1216,7 +1230,7 @@ static int hdd_sta_twt_get_session_params(struct hdd_adapter *adapter,
 					 &hdd_sta_ctx->conn_info.bssid,
 					 params[0].dialog_id)) {
 		hdd_debug("vdev%d: TWT session %d setup incomplete",
-			  adapter->vdev_id, params[0].dialog_id);
+			  adapter->deflink->vdev_id, params[0].dialog_id);
 		qdf_status = hdd_send_inactive_session_reply(adapter, params);
 
 		return qdf_status_to_os_return(qdf_status);
@@ -1232,7 +1246,7 @@ static int hdd_sta_twt_get_session_params(struct hdd_adapter *adapter,
 }
 
 /**
- * hdd_twt_get_session_params() - Parses twt nl attrributes, obtains twt
+ * hdd_twt_get_session_params() - Parses twt nl attributes, obtains twt
  * session parameters based on dialog_id and returns to user via nl layer
  * @adapter: hdd_adapter
  * @twt_param_attr: twt nl attributes
@@ -1431,7 +1445,7 @@ wmi_twt_nudge_status_to_vendor_twt_status(enum WMI_HOST_NUDGE_TWT_STATUS status)
 /**
  * wmi_twt_add_cmd_to_vendor_twt_resp_type() - convert from
  * WMI_HOST_TWT_COMMAND to qca_wlan_vendor_twt_setup_resp_type
- * @status: WMI_HOST_TWT_COMMAND value from firmware
+ * @type: WMI_HOST_TWT_COMMAND value from firmware
  *
  * Return: qca_wlan_vendor_twt_setup_resp_type values for valid
  * WMI_HOST_TWT_COMMAND value and -EINVAL for invalid value
@@ -1733,7 +1747,7 @@ hdd_twt_setup_pack_resp_nlmsg(struct sk_buff *reply_skb,
 
 /**
  * hdd_send_twt_setup_response  - Send TWT setup response to userspace
- * @hdd_adapter: Pointer to HDD adapter. This pointer is expected to
+ * @adapter: Pointer to HDD adapter. This pointer is expected to
  * be validated by the caller.
  * @add_dialog_comp_ev_params: Add dialog completion event structure
  *
@@ -1912,14 +1926,16 @@ hdd_twt_add_dialog_comp_cb(struct wlan_objmgr_psoc *psoc,
 			   bool renego_fail)
 {
 	struct hdd_adapter *adapter;
+	struct wlan_hdd_link_info *link_info;
 	uint8_t vdev_id = add_dialog_event->params.vdev_id;
 
-	adapter = wlan_hdd_get_adapter_from_vdev(psoc, vdev_id);
-	if (!adapter) {
-		hdd_err("adapter is NULL");
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, vdev_id);
+	if (!link_info) {
+		hdd_err("Invalid vdev");
 		return;
 	}
 
+	adapter = link_info->adapter;
 	hdd_debug("TWT: add dialog_id:%d, status:%d vdev_id:%d renego_fail:%d peer mac_addr "
 		  QDF_MAC_ADDR_FMT, add_dialog_event->params.dialog_id,
 		  add_dialog_event->params.status, vdev_id, renego_fail,
@@ -2056,7 +2072,7 @@ static int hdd_twt_setup_session(struct hdd_adapter *adapter,
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 	struct hdd_station_ctx *hdd_sta_ctx =
-			WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+			WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct wmi_twt_add_dialog_param params = {0};
 	struct nlattr *tb2[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX + 1];
 	uint32_t congestion_timeout = 0;
@@ -2066,7 +2082,7 @@ static int hdd_twt_setup_session(struct hdd_adapter *adapter,
 	if (ret)
 		return ret;
 
-	if (hdd_twt_setup_conc_allowed(hdd_ctx, adapter->vdev_id)) {
+	if (hdd_twt_setup_conc_allowed(hdd_ctx, adapter->deflink->vdev_id)) {
 		hdd_err_rl("TWT setup reject: SCC or MCC concurrency exists");
 		return -EAGAIN;
 	}
@@ -2074,7 +2090,7 @@ static int hdd_twt_setup_session(struct hdd_adapter *adapter,
 	qdf_mem_copy(params.peer_macaddr,
 		     hdd_sta_ctx->conn_info.bssid.bytes,
 		     QDF_MAC_ADDR_SIZE);
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 
 	ret = wlan_cfg80211_nla_parse_nested(tb2,
 					     QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX,
@@ -2105,8 +2121,9 @@ static int hdd_twt_setup_session(struct hdd_adapter *adapter,
 
 	if (congestion_timeout) {
 		ret = qdf_status_to_os_return(
-			hdd_send_twt_requestor_disable_cmd(adapter->hdd_ctx,
-							   0));
+			hdd_send_twt_requestor_disable_cmd(
+						adapter->hdd_ctx, 0,
+						adapter->deflink->vdev_id));
 		if (ret) {
 			hdd_err("Failed to disable TWT");
 			return ret;
@@ -2115,7 +2132,9 @@ static int hdd_twt_setup_session(struct hdd_adapter *adapter,
 		ucfg_mlme_set_twt_congestion_timeout(adapter->hdd_ctx->psoc, 0);
 
 		ret = qdf_status_to_os_return(
-			hdd_send_twt_requestor_enable_cmd(adapter->hdd_ctx));
+			hdd_send_twt_requestor_enable_cmd(
+						adapter->hdd_ctx,
+						adapter->deflink->vdev_id));
 		if (ret) {
 			hdd_err("Failed to Enable TWT");
 			return ret;
@@ -2170,8 +2189,8 @@ static int hdd_twt_add_ac_config(struct hdd_adapter *adapter,
 	ucfg_mlme_get_twt_responder(hdd_ctx->psoc, &is_responder_en);
 
 	if (adapter->device_mode == QDF_SAP_MODE && is_responder_en) {
-		ret = sme_cli_set_command(adapter->vdev_id,
-					  WMI_PDEV_PARAM_TWT_AC_CONFIG,
+		ret = sme_cli_set_command(adapter->deflink->vdev_id,
+					  wmi_pdev_param_twt_ac_config,
 					  twt_ac_param, PDEV_CMD);
 	} else {
 		hdd_err_rl("Undesired device mode. Mode: %d and responder: %d",
@@ -2332,8 +2351,7 @@ static void
 hdd_twt_del_dialog_comp_cb(struct wlan_objmgr_psoc *psoc,
 			   struct wmi_twt_del_dialog_complete_event_param *params)
 {
-	struct hdd_adapter *adapter =
-		wlan_hdd_get_adapter_from_vdev(psoc, params->vdev_id);
+	struct wlan_hdd_link_info *link_info;
 	struct wireless_dev *wdev;
 	struct hdd_context *hdd_ctx;
 	struct sk_buff *twt_vendor_event;
@@ -2342,16 +2360,17 @@ hdd_twt_del_dialog_comp_cb(struct wlan_objmgr_psoc *psoc,
 
 	hdd_enter();
 
-	if (!adapter) {
-		hdd_err("adapter is NULL");
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, params->vdev_id);
+	if (!link_info) {
+		hdd_err("Invalid vdev");
 		return;
 	}
 
-	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	if (!hdd_ctx || cds_is_load_or_unload_in_progress())
 		return;
 
-	wdev = adapter->dev->ieee80211_ptr;
+	wdev = &link_info->adapter->wdev;
 
 	data_len = hdd_get_twt_event_len() + nla_total_size(sizeof(u8));
 	data_len += NLA_HDRLEN;
@@ -2383,16 +2402,17 @@ hdd_twt_del_dialog_comp_cb(struct wlan_objmgr_psoc *psoc,
 }
 
 void
-hdd_send_twt_del_all_sessions_to_userspace(struct hdd_adapter *adapter)
+hdd_send_twt_del_all_sessions_to_userspace(struct wlan_hdd_link_info *link_info)
 {
+	struct hdd_adapter *adapter = link_info->adapter;
 	struct wlan_objmgr_psoc *psoc = adapter->hdd_ctx->psoc;
 	struct hdd_station_ctx *hdd_sta_ctx = NULL;
 	struct wmi_twt_del_dialog_complete_event_param params;
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-	if (!hdd_cm_is_vdev_associated(adapter)) {
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+	if (!hdd_cm_is_vdev_associated(link_info)) {
 		hdd_debug("Not associated, vdev %d mode %d",
-			   adapter->vdev_id, adapter->device_mode);
+			   link_info->vdev_id, adapter->device_mode);
 		return;
 	}
 
@@ -2400,12 +2420,13 @@ hdd_send_twt_del_all_sessions_to_userspace(struct hdd_adapter *adapter)
 					 &hdd_sta_ctx->conn_info.bssid,
 					 TWT_ALL_SESSIONS_DIALOG_ID)) {
 		hdd_debug("No active TWT sessions, vdev_id: %d dialog_id: %d",
-			  adapter->vdev_id, TWT_ALL_SESSIONS_DIALOG_ID);
+			  link_info->vdev_id,
+			  TWT_ALL_SESSIONS_DIALOG_ID);
 		return;
 	}
 
 	qdf_mem_zero(&params, sizeof(params));
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = link_info->vdev_id;
 	params.dialog_id = TWT_ALL_SESSIONS_DIALOG_ID;
 	params.status = WMI_HOST_DEL_TWT_STATUS_UNKNOWN_ERROR;
 	qdf_mem_copy(params.peer_macaddr, hdd_sta_ctx->conn_info.bssid.bytes,
@@ -2542,7 +2563,7 @@ static int hdd_sap_twt_terminate_session(struct hdd_adapter *adapter,
 	bool is_associated;
 	struct qdf_mac_addr mac_addr;
 
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 
 	ret = wlan_cfg80211_nla_parse_nested(tb,
 					     QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX,
@@ -2619,10 +2640,10 @@ static int hdd_sta_twt_terminate_session(struct hdd_adapter *adapter,
 	QDF_STATUS status;
 	int id, ret;
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-	if (!hdd_cm_is_vdev_associated(adapter)) {
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
+	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_err_rl("Invalid state, vdev %d mode %d",
-			   adapter->vdev_id, adapter->device_mode);
+			   adapter->deflink->vdev_id, adapter->device_mode);
 
 		/*
 		 * Return success, since STA is not associated and there is
@@ -2642,7 +2663,7 @@ static int hdd_sta_twt_terminate_session(struct hdd_adapter *adapter,
 	qdf_mem_copy(params.peer_macaddr,
 		     hdd_sta_ctx->conn_info.bssid.bytes,
 		     QDF_MAC_ADDR_SIZE);
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 
 	ret = wlan_cfg80211_nla_parse_nested(tb,
 					     QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX,
@@ -2795,8 +2816,7 @@ static void hdd_twt_nudge_dialog_comp_cb(
 		struct wmi_twt_nudge_dialog_complete_event_param *params)
 {
 
-	struct hdd_adapter *adapter =
-		wlan_hdd_get_adapter_from_vdev(psoc, params->vdev_id);
+	struct wlan_hdd_link_info *link_info;
 	struct wireless_dev *wdev;
 	struct hdd_context *hdd_ctx;
 	struct sk_buff *twt_vendor_event;
@@ -2804,12 +2824,14 @@ static void hdd_twt_nudge_dialog_comp_cb(
 	QDF_STATUS status;
 
 	hdd_enter();
-	if (hdd_validate_adapter(adapter))
+
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, params->vdev_id);
+	if (!link_info || hdd_validate_adapter(link_info->adapter))
 		return;
 
-	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 
-	wdev = adapter->dev->ieee80211_ptr;
+	wdev = &link_info->adapter->wdev;
 
 	hdd_debug("Nudge dialog_id:%d, status:%d vdev_id %d peer mac_addr "
 		  QDF_MAC_ADDR_FMT, params->dialog_id,
@@ -2908,8 +2930,7 @@ hdd_twt_pause_dialog_comp_cb(
 		struct wlan_objmgr_psoc *psoc,
 		struct wmi_twt_pause_dialog_complete_event_param *params)
 {
-	struct hdd_adapter *adapter =
-		wlan_hdd_get_adapter_from_vdev(psoc, params->vdev_id);
+	struct wlan_hdd_link_info *link_info;
 	struct wireless_dev *wdev;
 	struct hdd_context *hdd_ctx;
 	struct sk_buff *twt_vendor_event;
@@ -2918,17 +2939,18 @@ hdd_twt_pause_dialog_comp_cb(
 
 	hdd_enter();
 
-	if (!adapter) {
-		hdd_err("adapter is NULL");
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, params->vdev_id);
+	if (!link_info) {
+		hdd_err("Invalid vdev");
 		return;
 	}
 
-	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	status = wlan_hdd_validate_context(hdd_ctx);
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 
-	wdev = adapter->dev->ieee80211_ptr;
+	wdev = &link_info->adapter->wdev;
 
 	hdd_debug("pause dialog_id:%d, status:%d vdev_id %d peer mac_addr "
 		  QDF_MAC_ADDR_FMT, params->dialog_id,
@@ -3060,7 +3082,7 @@ static int hdd_twt_pause_session(struct hdd_adapter *adapter,
 				 struct nlattr *twt_param_attr)
 {
 	struct hdd_station_ctx *hdd_sta_ctx =
-		WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+		WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX + 1];
 	struct wmi_twt_pause_dialog_cmd_param params = {0};
 	QDF_STATUS status;
@@ -3073,7 +3095,7 @@ static int hdd_twt_pause_session(struct hdd_adapter *adapter,
 
 	qdf_mem_copy(params.peer_macaddr, hdd_sta_ctx->conn_info.bssid.bytes,
 		     QDF_MAC_ADDR_SIZE);
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 	params.dialog_id = 0;
 
 	if (twt_param_attr) {
@@ -3220,7 +3242,7 @@ static int hdd_twt_nudge_session(struct hdd_adapter *adapter,
 				 struct nlattr *twt_param_attr)
 {
 	struct hdd_station_ctx *hdd_sta_ctx =
-			WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+			WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_MAX + 1];
 	struct wmi_twt_nudge_dialog_cmd_param params = {0};
 	QDF_STATUS status;
@@ -3238,7 +3260,7 @@ static int hdd_twt_nudge_session(struct hdd_adapter *adapter,
 		return -EOPNOTSUPP;
 	}
 
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 
 	ret = wlan_cfg80211_nla_parse_nested(tb,
 				      QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_MAX,
@@ -3362,7 +3384,6 @@ hdd_twt_resume_pack_resp_nlmsg(struct sk_buff *reply_skb,
  * hdd_twt_resume_dialog_comp_cb() - callback function
  * to get twt resume command complete event
  * @psoc: Pointer to global psoc
- * @vdev_id: Vdev id
  * @params: Pointer to resume dialog complete event buffer
  *
  * Return: None
@@ -3371,8 +3392,7 @@ static void hdd_twt_resume_dialog_comp_cb(
 		struct wlan_objmgr_psoc *psoc,
 		struct wmi_twt_resume_dialog_complete_event_param *params)
 {
-	struct hdd_adapter *adapter =
-		wlan_hdd_get_adapter_from_vdev(psoc, params->vdev_id);
+	struct wlan_hdd_link_info *link_info;
 	struct hdd_context *hdd_ctx;
 	struct wireless_dev *wdev;
 	struct sk_buff *twt_vendor_event;
@@ -3381,17 +3401,18 @@ static void hdd_twt_resume_dialog_comp_cb(
 
 	hdd_enter();
 
-	if (!adapter) {
-		hdd_err("adapter is NULL");
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, params->vdev_id);
+	if (!link_info) {
+		hdd_err("Invalid vdev");
 		return;
 	}
 
-	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	status = wlan_hdd_validate_context(hdd_ctx);
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 
-	wdev = adapter->dev->ieee80211_ptr;
+	wdev = &link_info->adapter->wdev;
 
 	hdd_debug("TWT: resume dialog_id:%d status:%d vdev_id %d peer mac_addr "
 		  QDF_MAC_ADDR_FMT, params->dialog_id,
@@ -3518,7 +3539,7 @@ hdd_twt_pack_get_capabilities_resp(struct hdd_adapter *adapter)
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 	struct hdd_station_ctx *sta_ctx =
-		WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+		WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *config_attr;
 	struct sk_buff *reply_skb;
 	size_t skb_len = NLMSG_HDRLEN;
@@ -3527,6 +3548,7 @@ hdd_twt_pack_get_capabilities_resp(struct hdd_adapter *adapter)
 	uint8_t peer_cap = 0, self_cap = 0;
 	bool twt_req = false, twt_bcast_req = false;
 	bool is_twt_24ghz_allowed = true;
+	int ret;
 
 	/*
 	 * Length of attribute QCA_WLAN_VENDOR_ATTR_TWT_CAPABILITIES_SELF &
@@ -3551,14 +3573,20 @@ hdd_twt_pack_get_capabilities_resp(struct hdd_adapter *adapter)
 
 	/*
 	 * Userspace will query the TWT get capabilities before
-	 * issuing a get capabilities request. If the STA is
-	 * connected, then check the "enable_twt_24ghz" ini
-	 * value to advertise the TWT requestor capability.
+	 * issuing a get capabilities request. For legacy connection,
+	 * if the STA is connected, then check the "enable_twt_24ghz"
+	 * ini value to advertise the TWT requestor capability.
+	 * For MLO connection, TWT requestor capabilities are advertised
+	 * irrespective of connected band.
 	 */
-	connected_band = hdd_conn_get_connected_band(adapter);
-	if (connected_band == BAND_2G &&
-	    !ucfg_mlme_is_24ghz_twt_enabled(hdd_ctx->psoc))
-		is_twt_24ghz_allowed = false;
+	if (!mlo_is_mld_sta(adapter->deflink->vdev)) {
+		connected_band = hdd_conn_get_connected_band(adapter->deflink);
+		if (connected_band == BAND_2G &&
+		    !ucfg_mlme_is_24ghz_twt_enabled(hdd_ctx->psoc))
+			is_twt_24ghz_allowed = false;
+	} else {
+		is_twt_24ghz_allowed = true;
+	}
 
 	/* fill the self_capability bitmap  */
 	ucfg_mlme_get_twt_requestor(hdd_ctx->psoc, &twt_req);
@@ -3593,13 +3621,11 @@ hdd_twt_pack_get_capabilities_resp(struct hdd_adapter *adapter)
 
 	nla_nest_end(reply_skb, config_attr);
 
-	if (cfg80211_vendor_cmd_reply(reply_skb))
-		qdf_status = QDF_STATUS_E_INVAL;
+	ret = wlan_cfg80211_vendor_cmd_reply(reply_skb);
+	return qdf_status_from_os_return(ret);
 
 free_skb:
-	if (QDF_IS_STATUS_ERROR(qdf_status) && reply_skb)
-		kfree_skb(reply_skb);
-
+	wlan_cfg80211_vendor_free_skb(reply_skb);
 	return qdf_status;
 }
 
@@ -3629,9 +3655,9 @@ static int hdd_twt_get_capabilities(struct hdd_adapter *adapter,
 		return -EOPNOTSUPP;
 	}
 
-	if (!hdd_cm_is_vdev_associated(adapter)) {
+	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_err_rl("vdev %d not in connected state, mode %d",
-			   adapter->vdev_id, adapter->device_mode);
+			   adapter->deflink->vdev_id, adapter->device_mode);
 		return -EAGAIN;
 	}
 
@@ -3659,7 +3685,7 @@ static int hdd_twt_resume_session(struct hdd_adapter *adapter,
 				  struct nlattr *twt_param_attr)
 {
 	struct hdd_station_ctx *hdd_sta_ctx =
-			WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+			WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_RESUME_MAX + 1];
 	struct wmi_twt_resume_dialog_cmd_param params = {0};
 	QDF_STATUS status;
@@ -3672,7 +3698,7 @@ static int hdd_twt_resume_session(struct hdd_adapter *adapter,
 
 	qdf_mem_copy(params.peer_macaddr, hdd_sta_ctx->conn_info.bssid.bytes,
 		     QDF_MAC_ADDR_SIZE);
-	params.vdev_id = adapter->vdev_id;
+	params.vdev_id = adapter->deflink->vdev_id;
 
 	ret = wlan_cfg80211_nla_parse_nested(tb,
 					     QCA_WLAN_VENDOR_ATTR_TWT_RESUME_MAX,
@@ -3771,7 +3797,7 @@ wmi_twt_get_stats_status_to_vendor_twt_status(enum WMI_HOST_GET_STATS_TWT_STATUS
 
 /**
  * hdd_twt_pack_get_stats_resp_nlmsg()- Packs and sends twt get stats response
- * hdd_ctx: pointer to the hdd context
+ * @hdd_ctx: pointer to the hdd context
  * @reply_skb: pointer to response skb buffer
  * @params: Pointer to twt session parameter buffer
  * @num_session_stats: number of twt statistics
@@ -3894,7 +3920,7 @@ hdd_twt_pack_get_stats_resp_nlmsg(struct hdd_context *hdd_ctx,
 }
 
 /**
- * hdd_twt_clear_session_traffic_stats() - Parses twt nl attrributes and
+ * hdd_twt_clear_session_traffic_stats() - Parses twt nl attributes and
  * sends clear twt stats request for a single or all sessions
  * @adapter: hdd_adapter
  * @twt_param_attr: twt nl attributes
@@ -3905,7 +3931,7 @@ static int hdd_twt_clear_session_traffic_stats(struct hdd_adapter *adapter,
 					       struct nlattr *twt_param_attr)
 {
 	struct hdd_station_ctx *hdd_sta_ctx =
-				WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+				WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_STATS_MAX + 1];
 	int ret, id;
 	uint32_t dialog_id;
@@ -3969,15 +3995,15 @@ static int hdd_twt_clear_session_traffic_stats(struct hdd_adapter *adapter,
 		return -EAGAIN;
 	}
 
-	ret = wlan_cfg80211_mc_twt_clear_infra_cp_stats(adapter->vdev,
+	ret = wlan_cfg80211_mc_twt_clear_infra_cp_stats(adapter->deflink->vdev,
 							dialog_id, peer_mac);
 
 	return ret;
 }
 
 /**
- * hdd_twt_get_session_traffic_stats() - Obtains twt session traffic statistics
- * and sends response to the user space
+ * hdd_twt_request_session_traffic_stats() - Obtains twt session
+ * traffic statistics and sends response to the user space
  * @adapter: hdd_adapter
  * @dialog_id: dialog id of the twt session
  * @peer_mac: Mac address of the peer
@@ -3997,12 +4023,12 @@ hdd_twt_request_session_traffic_stats(struct hdd_adapter *adapter,
 	if (!adapter || !peer_mac)
 		return status;
 
-	event = wlan_cfg80211_mc_twt_get_infra_cp_stats(adapter->vdev,
+	event = wlan_cfg80211_mc_twt_get_infra_cp_stats(adapter->deflink->vdev,
 							dialog_id,
 							peer_mac,
 							&errno);
 	if (!event)
-		return errno;
+		return qdf_status_from_os_return(errno);
 
 	skb_len = hdd_get_twt_get_stats_event_len();
 	reply_skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(
@@ -4010,7 +4036,7 @@ hdd_twt_request_session_traffic_stats(struct hdd_adapter *adapter,
 						skb_len);
 	if (!reply_skb) {
 		hdd_err("Get stats - alloc reply_skb failed");
-		errno = -ENOMEM;
+		status = QDF_STATUS_E_NOMEM;
 		goto free_event;
 	}
 
@@ -4021,14 +4047,14 @@ hdd_twt_request_session_traffic_stats(struct hdd_adapter *adapter,
 						event->num_twt_infra_cp_stats);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Get stats - Failed to pack nl response");
-		errno = qdf_status_to_os_return(status);
 		goto free_skb;
 	}
 
 	qdf_mem_free(event->twt_infra_cp_stats);
 	qdf_mem_free(event);
 
-	return wlan_cfg80211_vendor_cmd_reply(reply_skb);
+	errno = wlan_cfg80211_vendor_cmd_reply(reply_skb);
+	return qdf_status_from_os_return(errno);
 
 free_skb:
 	wlan_cfg80211_vendor_free_skb(reply_skb);
@@ -4037,11 +4063,11 @@ free_event:
 	qdf_mem_free(event->twt_infra_cp_stats);
 	qdf_mem_free(event);
 
-	return errno;
+	return status;
 }
 
 /**
- * hdd_twt_get_session_stats() - Parses twt nl attrributes, obtains twt
+ * hdd_twt_get_session_traffic_stats() - Parses twt nl attributes, obtains twt
  * session parameters based on dialog_id and returns to user via nl layer
  * @adapter: hdd_adapter
  * @twt_param_attr: twt nl attributes
@@ -4052,7 +4078,7 @@ static int hdd_twt_get_session_traffic_stats(struct hdd_adapter *adapter,
 					     struct nlattr *twt_param_attr)
 {
 	struct hdd_station_ctx *hdd_sta_ctx =
-				WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+				WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_STATS_MAX + 1];
 	int ret, id;
 	QDF_STATUS qdf_status;
@@ -4155,8 +4181,7 @@ static void
 hdd_twt_notify_cb(struct wlan_objmgr_psoc *psoc,
 		  struct wmi_twt_notify_event_param *params)
 {
-	struct hdd_adapter *adapter =
-		wlan_hdd_get_adapter_from_vdev(psoc, params->vdev_id);
+	struct wlan_hdd_link_info *link_info;
 	struct wireless_dev *wdev;
 	struct sk_buff *twt_vendor_event;
 	size_t data_len;
@@ -4164,16 +4189,17 @@ hdd_twt_notify_cb(struct wlan_objmgr_psoc *psoc,
 
 	hdd_enter();
 
-	if (hdd_validate_adapter(adapter))
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, params->vdev_id);
+	if (!link_info || hdd_validate_adapter(link_info->adapter))
 		return;
 
-	wdev = adapter->dev->ieee80211_ptr;
+	wdev = &link_info->adapter->wdev;
 
 	data_len = NLA_HDRLEN;
 	data_len += nla_total_size(sizeof(u8));
 
 	twt_vendor_event = wlan_cfg80211_vendor_event_alloc(
-				adapter->wdev.wiphy, wdev,
+				wdev->wiphy, wdev,
 				data_len,
 				QCA_NL80211_VENDOR_SUBCMD_CONFIG_TWT_INDEX,
 				GFP_KERNEL);
@@ -4235,7 +4261,6 @@ static int hdd_twt_configure(struct hdd_adapter *adapter,
 		return -EINVAL;
 	}
 
-	hdd_debug("TWT Operation 0x%x", twt_oper);
 
 	switch (twt_oper) {
 	case QCA_WLAN_TWT_SET:
@@ -4362,9 +4387,11 @@ void hdd_update_tgt_twt_cap(struct hdd_context *hdd_ctx,
 					     cfg->twt_stats_enabled);
 }
 
-QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx)
+QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx,
+					     uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 	struct twt_enable_disable_conf twt_en_dis = {0};
 	bool is_requestor_en, twt_bcast_requestor = false;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
@@ -4375,9 +4402,9 @@ QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx)
 
 	ucfg_mlme_get_twt_congestion_timeout(hdd_ctx->psoc,
 					     &twt_en_dis.congestion_timeout);
-	hdd_debug("TWT mlme cfg:req: %d, bcast:%d, cong:%d, pdev:%d",
+	hdd_debug("TWT mlme cfg:req: %d, bcast:%d, cong:%d, mac:%d",
 		  is_requestor_en, twt_en_dis.bcast_en,
-		  twt_en_dis.congestion_timeout, pdev_id);
+		  twt_en_dis.congestion_timeout, mac_id);
 
 	/* The below code takes care of the following :
 	 * If user wants to separately enable requestor role, and also the
@@ -4406,7 +4433,7 @@ QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx)
 		ucfg_mlme_set_twt_requestor_flag(hdd_ctx->psoc, true);
 		qdf_event_reset(&hdd_ctx->twt_enable_comp_evt);
 
-		wma_send_twt_enable_cmd(pdev_id, &twt_en_dis);
+		wma_send_twt_enable_cmd(mac_id, &twt_en_dis);
 		status = qdf_wait_single_event(&hdd_ctx->twt_enable_comp_evt,
 					       TWT_ENABLE_COMPLETE_TIMEOUT);
 
@@ -4419,9 +4446,11 @@ QDF_STATUS hdd_send_twt_requestor_enable_cmd(struct hdd_context *hdd_ctx)
 	return status;
 }
 
-QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx)
+QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx,
+					     uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 	struct twt_enable_disable_conf twt_en_dis = {0};
 	bool is_responder_en, twt_bcast_responder = false;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
@@ -4431,7 +4460,7 @@ QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx)
 	twt_en_dis.bcast_en = twt_bcast_responder;
 
 	hdd_debug("TWT responder mlme cfg:res:%d, bcast:%d, pdev:%d",
-		  is_responder_en, twt_en_dis.bcast_en, pdev_id);
+		  is_responder_en, twt_en_dis.bcast_en, mac_id);
 
 	/* The below code takes care of the following :
 	 * If user wants to separately enable responder roles, and also the
@@ -4459,7 +4488,7 @@ QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx)
 
 		ucfg_mlme_set_twt_responder_flag(hdd_ctx->psoc, true);
 		qdf_event_reset(&hdd_ctx->twt_enable_comp_evt);
-		wma_send_twt_enable_cmd(pdev_id, &twt_en_dis);
+		wma_send_twt_enable_cmd(mac_id, &twt_en_dis);
 		status = qdf_wait_single_event(&hdd_ctx->twt_enable_comp_evt,
 					       TWT_ENABLE_COMPLETE_TIMEOUT);
 
@@ -4473,13 +4502,14 @@ QDF_STATUS hdd_send_twt_responder_enable_cmd(struct hdd_context *hdd_ctx)
 }
 
 QDF_STATUS hdd_send_twt_requestor_disable_cmd(struct hdd_context *hdd_ctx,
-					      uint32_t reason)
+					      uint32_t reason, uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 	struct twt_enable_disable_conf twt_en_dis = {0};
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 
-	hdd_debug("TWT requestor disable cmd: pdev:%d", pdev_id);
+	hdd_debug("TWT requestor disable cmd: pdev:%d", mac_id);
 
 	/* Set MLME TWT flag */
 	ucfg_mlme_set_twt_requestor_flag(hdd_ctx->psoc, false);
@@ -4492,7 +4522,7 @@ QDF_STATUS hdd_send_twt_requestor_disable_cmd(struct hdd_context *hdd_ctx,
 	twt_en_dis.ext_conf_present = true;
 	qdf_event_reset(&hdd_ctx->twt_disable_comp_evt);
 
-	wma_send_twt_disable_cmd(pdev_id, &twt_en_dis);
+	wma_send_twt_disable_cmd(mac_id, &twt_en_dis);
 
 	status = qdf_wait_single_event(&hdd_ctx->twt_disable_comp_evt,
 				       TWT_DISABLE_COMPLETE_TIMEOUT);
@@ -4508,13 +4538,14 @@ timeout:
 }
 
 QDF_STATUS hdd_send_twt_responder_disable_cmd(struct hdd_context *hdd_ctx,
-					      uint32_t reason)
+					      uint32_t reason, uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 	struct twt_enable_disable_conf twt_en_dis = {0};
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 
-	hdd_debug("TWT responder disable cmd: pdev:%d", pdev_id);
+	hdd_debug("TWT responder disable cmd: pdev:%d", mac_id);
 
 	/* Set MLME TWT flag */
 	ucfg_mlme_set_twt_responder_flag(hdd_ctx->psoc, false);
@@ -4526,7 +4557,7 @@ QDF_STATUS hdd_send_twt_responder_disable_cmd(struct hdd_context *hdd_ctx,
 	hdd_ctx->twt_state = TWT_DISABLE_REQUESTED;
 	twt_en_dis.ext_conf_present = true;
 	qdf_event_reset(&hdd_ctx->twt_disable_comp_evt);
-	wma_send_twt_disable_cmd(pdev_id, &twt_en_dis);
+	wma_send_twt_disable_cmd(mac_id, &twt_en_dis);
 
 	status = qdf_wait_single_event(&hdd_ctx->twt_disable_comp_evt,
 				       TWT_DISABLE_COMPLETE_TIMEOUT);
@@ -4611,40 +4642,41 @@ hdd_twt_disable_comp_cb(hdd_handle_t hdd_handle)
 }
 
 void hdd_send_twt_role_disable_cmd(struct hdd_context *hdd_ctx,
-				   enum twt_role role)
+				   enum twt_role role, uint8_t vdev_id)
 {
-	uint8_t pdev_id = hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id;
+	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(hdd_ctx->psoc,
+							      vdev_id);
 	struct twt_enable_disable_conf twt_en_dis = {0};
 	QDF_STATUS status;
 
-	hdd_debug("TWT disable cmd :pdev:%d : %d", pdev_id, role);
+	hdd_debug("TWT disable cmd :mac:%d : %d", mac_id, role);
 
 	if ((role == TWT_REQUESTOR) || (role == TWT_REQUESTOR_INDV)) {
 		twt_en_dis.ext_conf_present = true;
 		twt_en_dis.role = WMI_TWT_ROLE_REQUESTOR;
 		twt_en_dis.oper = WMI_TWT_OPERATION_INDIVIDUAL;
-		wma_send_twt_disable_cmd(pdev_id, &twt_en_dis);
+		wma_send_twt_disable_cmd(mac_id, &twt_en_dis);
 	}
 
 	if (role == TWT_REQUESTOR_BCAST) {
 		twt_en_dis.ext_conf_present = true;
 		twt_en_dis.role = WMI_TWT_ROLE_REQUESTOR;
 		twt_en_dis.oper = WMI_TWT_OPERATION_BROADCAST;
-		wma_send_twt_disable_cmd(pdev_id, &twt_en_dis);
+		wma_send_twt_disable_cmd(mac_id, &twt_en_dis);
 	}
 
 	if ((role == TWT_RESPONDER) || (role == TWT_RESPONDER_INDV)) {
 		twt_en_dis.ext_conf_present = true;
 		twt_en_dis.role = WMI_TWT_ROLE_RESPONDER;
 		twt_en_dis.oper = WMI_TWT_OPERATION_INDIVIDUAL;
-		wma_send_twt_disable_cmd(pdev_id, &twt_en_dis);
+		wma_send_twt_disable_cmd(mac_id, &twt_en_dis);
 	}
 
 	if (role == TWT_RESPONDER_BCAST) {
 		twt_en_dis.ext_conf_present = true;
 		twt_en_dis.role = WMI_TWT_ROLE_RESPONDER;
 		twt_en_dis.oper = WMI_TWT_OPERATION_BROADCAST;
-		wma_send_twt_disable_cmd(pdev_id, &twt_en_dis);
+		wma_send_twt_disable_cmd(mac_id, &twt_en_dis);
 	}
 
 	status = qdf_wait_single_event(&hdd_ctx->twt_disable_comp_evt,
@@ -4666,8 +4698,9 @@ void hdd_twt_concurrency_update_on_scc(struct wlan_objmgr_pdev *pdev,
 	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		hdd_debug("Concurrency exist on SAP vdev");
-		status = hdd_send_twt_responder_disable_cmd(twt_arg->hdd_ctx,
-							    0);
+		status = hdd_send_twt_responder_disable_cmd(
+							twt_arg->hdd_ctx, 0,
+							wlan_vdev_get_id(vdev));
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("TWT responder disable cmd to firmware failed");
 			return;
@@ -4678,8 +4711,9 @@ void hdd_twt_concurrency_update_on_scc(struct wlan_objmgr_pdev *pdev,
 	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		hdd_debug("Concurrency exist on STA vdev");
-		status = hdd_send_twt_requestor_disable_cmd(twt_arg->hdd_ctx,
-							    0);
+		status = hdd_send_twt_requestor_disable_cmd(
+							twt_arg->hdd_ctx, 0,
+							wlan_vdev_get_id(vdev));
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("TWT requestor disable cmd to firmware failed");
 			return;
@@ -4697,8 +4731,9 @@ void hdd_twt_concurrency_update_on_mcc(struct wlan_objmgr_pdev *pdev,
 	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		hdd_debug("Concurrency exist on SAP vdev");
-		status = hdd_send_twt_responder_disable_cmd(twt_arg->hdd_ctx,
-							    0);
+		status = hdd_send_twt_responder_disable_cmd(
+							twt_arg->hdd_ctx, 0,
+							wlan_vdev_get_id(vdev));
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("TWT responder disable cmd to firmware failed");
 			return;
@@ -4709,8 +4744,9 @@ void hdd_twt_concurrency_update_on_mcc(struct wlan_objmgr_pdev *pdev,
 	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		hdd_debug("Concurrency exist on STA vdev");
-		status = hdd_send_twt_requestor_disable_cmd(twt_arg->hdd_ctx,
-							    0);
+		status = hdd_send_twt_requestor_disable_cmd(
+							twt_arg->hdd_ctx, 0,
+							wlan_vdev_get_id(vdev));
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("TWT requestor disable cmd to firmware failed");
 			return;
@@ -4728,7 +4764,9 @@ void hdd_twt_concurrency_update_on_dbs(struct wlan_objmgr_pdev *pdev,
 	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		hdd_debug("SAP vdev exist");
-		status = hdd_send_twt_responder_enable_cmd(twt_arg->hdd_ctx);
+		status = hdd_send_twt_responder_enable_cmd(
+							twt_arg->hdd_ctx,
+							wlan_vdev_get_id(vdev));
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("TWT responder enable cmd to firmware failed");
 			return;
@@ -4739,7 +4777,9 @@ void hdd_twt_concurrency_update_on_dbs(struct wlan_objmgr_pdev *pdev,
 	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		hdd_debug("STA vdev exist");
-		status = hdd_send_twt_requestor_enable_cmd(twt_arg->hdd_ctx);
+		status = hdd_send_twt_requestor_enable_cmd(
+							twt_arg->hdd_ctx,
+							wlan_vdev_get_id(vdev));
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("TWT requestor enable cmd to firmware failed");
 			return;
@@ -4753,6 +4793,8 @@ void __hdd_twt_update_work_handler(struct hdd_context *hdd_ctx)
 	uint32_t num_connections = 0, sap_count = 0, sta_count = 0;
 	int ret;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
 
 	ret = wlan_hdd_validate_context(hdd_ctx);
 	if (ret) {
@@ -4763,9 +4805,7 @@ void __hdd_twt_update_work_handler(struct hdd_context *hdd_ctx)
 	sta_count = policy_mgr_mode_specific_connection_count(hdd_ctx->psoc,
 							      PM_STA_MODE,
 							      NULL);
-	sap_count = policy_mgr_mode_specific_connection_count(hdd_ctx->psoc,
-							      PM_SAP_MODE,
-							      NULL);
+	sap_count = policy_mgr_get_sap_mode_count(hdd_ctx->psoc, NULL);
 	twt_arg.hdd_ctx = hdd_ctx;
 
 	hdd_debug("Total connection %d, sta_count %d, sap_count %d",
@@ -4775,9 +4815,19 @@ void __hdd_twt_update_work_handler(struct hdd_context *hdd_ctx)
 		break;
 	case 1:
 		if (sta_count == 1) {
-			hdd_send_twt_requestor_enable_cmd(hdd_ctx);
+			policy_mgr_get_mode_specific_conn_info(hdd_ctx->psoc,
+							       freq_list,
+							       vdev_id_list,
+							       PM_STA_MODE);
+			hdd_send_twt_requestor_enable_cmd(hdd_ctx,
+							  vdev_id_list[0]);
 		} else if (sap_count == 1) {
-			hdd_send_twt_responder_enable_cmd(hdd_ctx);
+			policy_mgr_get_sap_mode_info(hdd_ctx->psoc, freq_list,
+						     vdev_id_list);
+			hdd_send_twt_responder_enable_cmd(hdd_ctx,
+							  vdev_id_list[0]);
+			hdd_send_twt_requestor_disable_cmd(hdd_ctx, 0,
+							   vdev_id_list[0]);
 			sme_twt_update_beacon_template(hdd_ctx->mac_handle);
 		}
 		break;
@@ -4937,7 +4987,7 @@ void wlan_hdd_twt_init(struct hdd_context *hdd_ctx)
 		return;
 	}
 
-	hdd_send_twt_requestor_enable_cmd(hdd_ctx);
+	hdd_send_twt_requestor_enable_cmd(hdd_ctx, VDEV_ALL);
 	qdf_create_work(0, &hdd_ctx->twt_en_dis_work,
 			hdd_twt_update_work_handler, hdd_ctx);
 }
@@ -5004,6 +5054,7 @@ __wlan_hdd_cfg80211_wifi_twt_config(struct wiphy *wiphy,
 		return -EPERM;
 	}
 
+	hdd_enter_dev(dev);
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
 		return errno;
@@ -5043,5 +5094,25 @@ int wlan_hdd_cfg80211_wifi_twt_config(struct wiphy *wiphy,
 	osif_vdev_sync_op_stop(vdev_sync);
 
 	return errno;
+}
+
+void wlan_hdd_resume_pmo_twt(struct hdd_context *hdd_ctx)
+{
+	wlan_twt_concurrency_update(hdd_ctx);
+}
+
+void wlan_hdd_suspend_pmo_twt(struct hdd_context *hdd_ctx)
+{
+	qdf_flush_work(&hdd_ctx->twt_en_dis_work);
+}
+
+bool wlan_hdd_is_twt_pmo_allowed(struct hdd_context *hdd_ctx)
+{
+	bool twt_pmo_allowed = false;
+
+	twt_pmo_allowed = ucfg_twt_get_pmo_allowed(hdd_ctx->psoc);
+	hdd_debug("twt_disabled_allowed %d ", twt_pmo_allowed);
+
+	return twt_pmo_allowed;
 }
 

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2019, 2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -27,6 +27,16 @@
 #define HAL_REO_QUEUE_EXT_DESC 10
 #define HAL_MAX_REO2SW_RINGS 8
 #define HAL_NUM_RX_RING_PER_IX_MAP 8
+
+#ifdef CONFIG_4_BYTES_TLV_TAG
+typedef uint32_t reo_sts_block_size_t;
+#define HAL_REO_STS_OFFSET HAL_OFFSET_DW
+#define HAL_REO_STS_DESC_OFFSET HAL_GET_NUM_DWORDS
+#else
+typedef uint64_t reo_sts_block_size_t;
+#define HAL_REO_STS_OFFSET HAL_OFFSET_QW
+#define HAL_REO_STS_DESC_OFFSET HAL_GET_NUM_QWORDS
+#endif
 
 #if defined(QCA_VDEV_STATS_HW_OFFLOAD_SUPPORT) && \
 	defined(RX_REO_QUEUE_STATISTICS_COUNTER_INDEX_MASK)
@@ -82,8 +92,8 @@ hal_reo_rx_update_queue_status_be(hal_ring_desc_t ring_desc,
 /**
  * hal_reo_init_cmd_ring_be() - Initialize descriptors of REO command SRNG
  * with command number
- * @hal_soc: Handle to HAL SoC structure
- * @hal_ring: Handle to HAL SRNG structure
+ * @hal_soc_hdl: Handle to HAL SoC structure
+ * @hal_ring_hdl: Handle to HAL SRNG structure
  *
  * Return: none
  */

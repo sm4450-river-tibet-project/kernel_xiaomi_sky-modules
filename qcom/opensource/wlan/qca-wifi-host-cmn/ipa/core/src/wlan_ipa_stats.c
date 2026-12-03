@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -196,8 +196,8 @@ void wlan_ipa_uc_rt_debug_init(struct wlan_ipa_priv *ipa_ctx)
 }
 
 /**
- * wlan_ipa_dump_ipa_ctx() - dump entries in IPA IPA struct
- * @ipa_ctx: IPA context
+ * wlan_ipa_dump_ipa_ctx() - Dump entries in IPA private context structure
+ * @ipa_ctx: IPA private context structure
  *
  * Dump entries in struct ipa_ctx
  *
@@ -348,8 +348,8 @@ static void wlan_ipa_dump_ipa_ctx(struct wlan_ipa_priv *ipa_ctx)
 }
 
 /**
- * wlan_ipa_dump_sys_pipe() - dump IPA IPA SYS Pipe struct
- * @ipa_ctx: IPA IPA struct
+ * wlan_ipa_dump_sys_pipe() - Dump IPA system pipe
+ * @ipa_ctx: IPA private context structure
  *
  * Dump entire struct wlan_ipa_sys_pipe
  *
@@ -406,9 +406,22 @@ static void wlan_ipa_dump_sys_pipe(struct wlan_ipa_priv *ipa_ctx)
 	}
 }
 
+#ifdef IPA_WDI3_TX_TWO_PIPES
+static void
+wlan_ipa_dump_iface_context_alt_pipe(struct wlan_ipa_iface_context *iface)
+{
+	ipa_info("\talt_pipe: %d\n", iface->alt_pipe);
+}
+#else
+static void
+wlan_ipa_dump_iface_context_alt_pipe(struct wlan_ipa_iface_context *iface)
+{
+}
+#endif
+
 /**
- * wlan_ipa_dump_iface_context() - dump IPA IPA Interface Context struct
- * @ipa_ctx: IPA IPA struct
+ * wlan_ipa_dump_iface_context() - Dump IPA interface context structure
+ * @ipa_ctx: IPA private context structure
  *
  * Dump entire struct wlan_ipa_iface_context
  *
@@ -442,6 +455,7 @@ static void wlan_ipa_dump_iface_context(struct wlan_ipa_priv *ipa_ctx)
 			iface_context->iface_id,
 			&iface_context->interface_lock,
 			iface_context->ifa_address);
+		wlan_ipa_dump_iface_context_alt_pipe(iface_context);
 	}
 }
 
@@ -473,7 +487,7 @@ void wlan_ipa_uc_stat_request(struct wlan_ipa_priv *ipa_ctx, uint8_t reason)
 	if (wlan_ipa_is_fw_wdi_activated(ipa_ctx) &&
 	    (false == ipa_ctx->resource_loading)) {
 		ipa_ctx->stat_req_reason = reason;
-		cdp_ipa_get_stat(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id);
+		cdp_ipa_get_stat(ipa_ctx->dp_soc, IPA_DEF_PDEV_ID);
 		qdf_mutex_release(&ipa_ctx->ipa_lock);
 	} else {
 		qdf_mutex_release(&ipa_ctx->ipa_lock);
@@ -556,8 +570,8 @@ static void wlan_ipa_print_session_info(struct wlan_ipa_priv *ipa_ctx)
 }
 
 /**
- * wlan_ipa_print_txrx_stats - Print IPA IPA TX/RX stats
- * @ipa_ctx: IPA context
+ * wlan_ipa_print_txrx_stats - Print IPA TX/RX stats
+ * @ipa_ctx: IPA private context structure
  *
  * Return: None
  */
@@ -759,8 +773,6 @@ void wlan_ipa_uc_stat(struct wlan_ipa_priv *ipa_ctx)
 /**
  * __wlan_ipa_wdi_meter_notifier_cb() - WLAN to IPA callback handler.
  * IPA calls to get WLAN stats or set quota limit.
- * @priv: pointer to private data registered with IPA (we register a
- *	  pointer to the IPA context)
  * @evt: the IPA event which triggered the callback
  * @data: data associated with the event
  *
@@ -841,7 +853,7 @@ static void wlan_ipa_uc_sharing_stats_request(struct wlan_ipa_priv *ipa_ctx,
 	qdf_mutex_acquire(&ipa_ctx->ipa_lock);
 	if (false == ipa_ctx->resource_loading) {
 		qdf_mutex_release(&ipa_ctx->ipa_lock);
-		cdp_ipa_uc_get_share_stats(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id,
+		cdp_ipa_uc_get_share_stats(ipa_ctx->dp_soc, IPA_DEF_PDEV_ID,
 					   reset_stats);
 	} else {
 		qdf_mutex_release(&ipa_ctx->ipa_lock);
@@ -866,7 +878,7 @@ static void wlan_ipa_uc_set_quota(struct wlan_ipa_priv *ipa_ctx,
 	qdf_mutex_acquire(&ipa_ctx->ipa_lock);
 	if (false == ipa_ctx->resource_loading) {
 		qdf_mutex_release(&ipa_ctx->ipa_lock);
-		cdp_ipa_uc_set_quota(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id,
+		cdp_ipa_uc_set_quota(ipa_ctx->dp_soc, IPA_DEF_PDEV_ID,
 				     quota_bytes);
 	} else {
 		qdf_mutex_release(&ipa_ctx->ipa_lock);
@@ -876,8 +888,6 @@ static void wlan_ipa_uc_set_quota(struct wlan_ipa_priv *ipa_ctx,
 /**
  * __wlan_ipa_wdi_meter_notifier_cb() - WLAN to IPA callback handler.
  * IPA calls to get WLAN stats or set quota limit.
- * @priv: pointer to private data registered with IPA (we register a
- *	  pointer to the IPA context)
  * @evt: the IPA event which triggered the callback
  * @data: data associated with the event
  *
@@ -1026,8 +1036,6 @@ QDF_STATUS wlan_ipa_uc_op_metering(struct wlan_ipa_priv *ipa_ctx,
 /**
  * wlan_ipa_wdi_meter_notifier_cb() - SSR wrapper for
  * __wlan_ipa_wdi_meter_notifier_cb
- * @priv: pointer to private data registered with IPA (we register a
- *	  pointer to the IPA context)
  * @evt: the IPA event which triggered the callback
  * @data: data associated with the event
  *

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -21,7 +21,7 @@
  * DOC: wlan_cp_stats_mc_defs.h
  *
  * This file provide definition for structure/enums/defines related to control
- * path stats componenet
+ * path stats component
  */
 
 #ifndef __WLAN_CP_STATS_MC_DEFS_H__
@@ -54,6 +54,8 @@
 
 #define VDEV_ALL                    0xFF
 
+#define NOISE_FLOOR_INVALID         (-128)
+
 /**
  * enum stats_req_type - enum indicating bit position of various stats type in
  * request map
@@ -64,6 +66,7 @@
  * @TYPE_PEER_STATS_INFO_EXT: peer stats info ext was requested
  * @TYPE_CONGESTION_STATS: congestion stats was requested
  * @TYPE_BIG_DATA_STATS: big data stats was requested
+ * @TYPE_MAX: maximum value
  */
 enum stats_req_type {
 	TYPE_CONNECTION_TX_POWER = 0,
@@ -119,11 +122,11 @@ enum tx_rate_info {
 };
 
 /**
- * enum - txrate_gi
- * @txrate_gi_0_8_US: guard interval 0.8 us
- * @txrate_gi_0_4_US: guard interval 0.4 us for legacy
- * @txrate_gi_1_6_US: guard interval 1.6 us
- * @txrate_gi_3_2_US: guard interval 3.2 us
+ * enum txrate_gi - Guard Intervals
+ * @TXRATE_GI_0_8_US: guard interval 0.8 us
+ * @TXRATE_GI_0_4_US: guard interval 0.4 us for legacy
+ * @TXRATE_GI_1_6_US: guard interval 1.6 us
+ * @TXRATE_GI_3_2_US: guard interval 3.2 us
  */
 enum txrate_gi {
 	TXRATE_GI_0_8_US = 0,
@@ -152,7 +155,7 @@ enum txrate_gi {
  * @uc_drop_wake_up_count:      local data uc drop wakeup count
  * @fatal_event_wake_up_count:  fatal event wakeup count
  * @pwr_save_fail_detected:     pwr save fail detected wakeup count
- * @scan_11d                    11d scan wakeup count
+ * @scan_11d:                   11d scan wakeup count
  * @mgmt_assoc: association request management frame
  * @mgmt_disassoc: disassociation management frame
  * @mgmt_assoc_resp: association response management frame
@@ -245,6 +248,7 @@ struct medium_assess_data {
  * @pdev_id: pdev_id of request
  * @peer_mac_addr: peer mac address
  * @ml_vdev_info: mlo_stats_vdev_params structure
+ * @ml_peer_mac_addr: Array of ml peer mac addresses
  */
 struct request_info {
 	void *cookie;
@@ -270,6 +274,7 @@ struct request_info {
 	uint8_t peer_mac_addr[QDF_MAC_ADDR_SIZE];
 #ifdef WLAN_FEATURE_11BE_MLO
 	struct mlo_stats_vdev_params ml_vdev_info;
+	uint8_t ml_peer_mac_addr[WLAN_UMAC_MLO_MAX_VDEVS][QDF_MAC_ADDR_SIZE];
 #endif
 };
 
@@ -312,7 +317,7 @@ struct psoc_mc_cp_stats {
 };
 
 /**
- * struct pdev_extd_stats - pdev extd stats
+ * struct pdev_mc_cp_extd_stats - pdev extd stats
  * @pdev_id: pdev id
  * @my_rx_count: What portion of time, as measured by the MAC HW clock was
  *               occupied, by receiving PPDUs addressed to one of the vdevs
@@ -327,6 +332,24 @@ struct pdev_mc_cp_extd_stats {
 	uint32_t my_rx_count;
 	uint32_t rx_matched_11ax_msdu_cnt;
 	uint32_t rx_other_11ax_msdu_cnt;
+};
+
+/* Max supported bandwidth is 320Mhz, so max 16 subbands for 20Mhz */
+#define MAX_WIDE_BAND_SCAN_CHAN 16
+
+/**
+ * struct wide_band_scan_chan_info - wide band scan channel info
+ * @vdev_id: vdev id
+ * @num_chan: number of channels (for each subbands fo 20Mhz)
+ * @is_wide_band_scan: wide band scan or not
+ * @cca_busy_subband_info: CCA busy for each possible 20Mhz subbands
+ * of the wideband scan channel
+ */
+struct wide_band_scan_chan_info {
+	uint32_t vdev_id;
+	uint8_t num_chan;
+	bool is_wide_band_scan;
+	uint32_t cca_busy_subband_info[MAX_WIDE_BAND_SCAN_CHAN];
 };
 
 /**
@@ -344,6 +367,7 @@ struct pdev_mc_cp_extd_stats {
  * @mac_clk_mhz: sample frequency
  * @channel_id: channel index
  * @cmd_flags: indicate which stat event is this status coming from
+ * @subband_info: wide band scan channel info
  */
 struct channel_status {
 	uint32_t    channel_freq;
@@ -359,6 +383,7 @@ struct channel_status {
 	uint32_t    mac_clk_mhz;
 	uint32_t    channel_id;
 	uint32_t    cmd_flags;
+	struct wide_band_scan_chan_info subband_info;
 };
 
 /**
@@ -439,12 +464,47 @@ struct pmf_bcn_protect_stats {
 };
 
 /**
+ * struct vdev_summary_extd_stats - vdev summary extended stats
+ * @vdev_id: vdev_id of the event
+ * @is_mlo_vdev_active: is the mlo vdev currently active
+ * @vdev_tx_power: vdev tx power
+ */
+struct vdev_summary_extd_stats {
+	uint8_t vdev_id;
+	bool is_mlo_vdev_active;
+	uint32_t vdev_tx_power;
+};
+
+/**
+ * struct bcn_his_info - beacon history info
+ * @bcn_rssi: beacon rssi
+ * @bcn_tsf: beacon tsf
+ */
+struct bcn_his_info {
+	int32_t bcn_rssi;
+	uint32_t bcn_tsf;
+};
+
+/**
+ * struct recv_bcn_stats - receive beacon stats
+ * @vdev_id: vdev_id
+ * @bcn_history: structure to bcn_his_info
+ */
+struct recv_bcn_stats {
+	uint8_t vdev_id;
+	struct bcn_his_info bcn_history[WMI_MAX_BCN_HISTORY];
+};
+
+/**
  * struct vdev_mc_cp_stats - vdev specific stats
  * @cca: cca stats
  * @tx_rate_flags: tx rate flags (enum tx_rate_info)
  * @chain_rssi: chain rssi
  * @vdev_summary_stats: vdev's summary stats
  * @pmf_bcn_stats: pmf beacon protect stats
+ * @vdev_extd_stats: vdev summary extended stats
+ * @num_recv_bcn_stats: number of beacon stats
+ * @bcn_stats: beacon history report stats
  */
 struct vdev_mc_cp_stats {
 	struct cca_stats cca;
@@ -452,6 +512,9 @@ struct vdev_mc_cp_stats {
 	int8_t chain_rssi[MAX_NUM_CHAINS];
 	struct summary_stats vdev_summary_stats;
 	struct pmf_bcn_protect_stats pmf_bcn_stats;
+	struct vdev_summary_extd_stats vdev_extd_stats;
+	uint32_t num_recv_bcn_stats;
+	struct recv_bcn_stats bcn_stats[WLAN_UMAC_MLO_MAX_VDEVS];
 };
 
 /**
@@ -552,7 +615,7 @@ struct dot11_mac_statistics {
 };
 
 /**
- * dot11_qos_counters - qos mac counters
+ * struct dot11_qos_counters - qos mac counters
  * @qos_tx_frag_cnt: transmitted QoS fragments
  * @qos_failed_cnt: failed Qos fragments
  * @qos_retry_cnt: Qos frames transmitted after retransmissions
@@ -586,7 +649,7 @@ struct dot11_qos_counters {
 };
 
 /**
- * dot11_rsna_stats - mib rsn stats
+ * struct dot11_rsna_stats - mib rsn stats
  * @rm_ccmp_replays: received robust management CCMP MPDUs discarded
  *                   by the replay mechanism
  * @tkip_icv_err: TKIP ICV errors encountered
@@ -607,7 +670,7 @@ struct dot11_rsna_stats {
 };
 
 /**
- * dot11_counters_group3 - dot11 group3 stats
+ * struct dot11_counters_group3 - dot11 group3 stats
  * @tx_ampdu_cnt: transmitted AMPDUs
  * @tx_mpdus_in_ampdu_cnt: number of MPDUs in the A-MPDU in transmitted AMPDUs
  * @tx_octets_in_ampdu_cnt: octets in the transmitted A-MPDUs
@@ -627,7 +690,7 @@ struct dot11_counters_group3 {
 };
 
 /**
- * mib_stats_metrics - mib stats counters
+ * struct mib_stats_metrics - mib stats counters
  * @mib_counters: dot11Counters group
  * @mib_mac_statistics: dot11MACStatistics group
  * @mib_qos_counters: dot11QoSCounters group
@@ -736,12 +799,18 @@ struct peer_stats_info_ext_event {
  * @num_chain_rssi_stats: number of chain rssi stats
  * @vdev_chain_rssi: if populated indicates array of chain rssi per vdev
  * @tx_rate: tx rate (kbps)
+ * @rx_rate: rx rate (kbps)
  * @tx_rate_flags: tx rate flags, (enum tx_rate_info)
  * @last_event: The LSB indicates if the event is the last event or not and the
  *              MSB indicates if this feature is supported by FW or not.
+ * @mac_seq_num: sequence number of event when fw update to host
  * @num_peer_stats_info_ext: number of peer extended stats info
  * @peer_stats_info_ext: peer extended stats info
- * @pmf_bcn_protect_stats: pmf bcn protect stats
+ * @bcn_protect_stats: pmf bcn protect stats
+ * @num_vdev_extd_stats: number of vdev extended stats
+ * @vdev_extd_stats: if populated indicates array of ext summary stats per vdev
+ * @num_recv_bcn_stats: number of bcn stats
+ * @bcn_stats: if populated indicates receive beacon stats
  */
 struct stats_event {
 	uint32_t num_pdev_stats;
@@ -767,9 +836,14 @@ struct stats_event {
 	uint32_t rx_rate;
 	enum tx_rate_info tx_rate_flags;
 	uint32_t last_event;
+	uint8_t mac_seq_num;
 	uint32_t num_peer_stats_info_ext;
 	struct peer_stats_info_ext_event *peer_stats_info_ext;
 	struct pmf_bcn_protect_stats bcn_protect_stats;
+	uint32_t num_vdev_extd_stats;
+	struct vdev_summary_extd_stats *vdev_extd_stats;
+	uint32_t num_recv_bcn_stats;
+	struct recv_bcn_stats *bcn_stats;
 };
 
 /**
@@ -828,4 +902,10 @@ typedef struct {
 	uint32_t *rx_pkt_per_mcs;
 } wmi_host_peer_stats_info;
 
+static inline bool is_noise_floor_invalid(uint32_t noise_floor)
+{
+	if (!noise_floor || noise_floor == NOISE_FLOOR_INVALID)
+		return true;
+	return false;
+}
 #endif /* __WLAN_CP_STATS_MC_DEFS_H__ */

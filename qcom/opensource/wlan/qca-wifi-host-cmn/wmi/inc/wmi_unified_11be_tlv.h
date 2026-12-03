@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -87,7 +87,7 @@ uint8_t *bcn_tmpl_add_ml_partner_links(uint8_t *buf_ptr,
 size_t bcn_tmpl_ml_info_size(struct beacon_tmpl_params *param);
 
 /**
- * bcn_tmpl_add_ml_info - Add MLO info to update Critical Update info in
+ * bcn_tmpl_add_ml_info() - Add MLO info to update Critical Update info in
  *                                 beacon template command
  * @buf_ptr: pointer to beacon cmd buffer.
  * @param: pointer to beacon template params
@@ -96,6 +96,24 @@ size_t bcn_tmpl_ml_info_size(struct beacon_tmpl_params *param);
  */
 uint8_t *bcn_tmpl_add_ml_info(uint8_t *buf_ptr,
 			      struct beacon_tmpl_params *param);
+/**
+ * prb_resp_tmpl_ml_info_size() - Get ML info size in 20TU probe resp template
+ * @param: Pointer to 20TU probe response template param
+ *
+ * Return: size of ML info in 20TU probe response template
+ */
+size_t prb_resp_tmpl_ml_info_size(struct wmi_probe_resp_params *param);
+
+/**
+ * prb_resp_tmpl_add_ml_info() - Add MLO info to update Critical Update info in
+ *                             20TU probe response template command
+ * @buf_ptr: pointer to 20TU probe response cmd buffer.
+ * @param: pointer to 20TU probe response template params
+ *
+ * Return: pointer to new offset of cmd buffer
+ */
+uint8_t *prb_resp_tmpl_add_ml_info(uint8_t *buf_ptr,
+				   struct wmi_probe_resp_params *param);
 /**
  *  peer_create_add_mlo_params() - Add MLO params in peer create cmd
  *  @buf_ptr: pointer to peer create cmd buffer.
@@ -172,10 +190,44 @@ size_t peer_delete_mlo_params_size(struct peer_delete_cmd_params *req);
 uint8_t *peer_delete_add_mlo_params(uint8_t *buf_ptr,
 				    struct peer_delete_cmd_params *req);
 
+/**
+ * vdev_stop_mlo_params_size() - Get MLO params size in vdev stop
+ * @params: VDEV stop request params
+ *
+ * Return: size of MLO params in VDEV stop
+ */
+size_t vdev_stop_mlo_params_size(struct vdev_stop_params *params);
+
+/**
+ * vdev_stop_add_mlo_params() - Add MLO params in VDEV stop cmd
+ * @buf_ptr: Pointer to VDEV stop cmd buffer.
+ * @params: VDEV stop request params
+ *
+ * Return: Pointer to new offset of cmd buffer.
+ */
+uint8_t *vdev_stop_add_mlo_params(uint8_t *buf_ptr,
+				  struct vdev_stop_params *params);
+
 /** wmi_11be_tlv_attach_tlv - Attach 11be relaated callbacks
  *  @wmi_handle: WMI handle
  */
 void wmi_11be_attach_tlv(wmi_unified_t wmi_handle);
+
+/**
+ * extract_mgmt_rx_mlo_link_removal_tlv_count() - Extract the number of link
+ * removal TLVs from MGMT Rx event
+ * @num_link_removal_tlvs: Number of link removal TLVs
+ * @hdr: MGMT Rx event parameters to be populated
+ *
+ * Return: None
+ */
+static inline void
+extract_mgmt_rx_mlo_link_removal_tlv_count(
+	int num_link_removal_tlvs,
+	struct mgmt_rx_event_params *hdr)
+{
+	hdr->num_link_removal_info = num_link_removal_tlvs;
+}
 #else
 static uint8_t *vdev_create_add_mlo_params(uint8_t *buf_ptr,
 					   struct vdev_create_params *param)
@@ -227,6 +279,18 @@ static size_t bcn_tmpl_ml_info_size(struct beacon_tmpl_params *param)
 
 static uint8_t *bcn_tmpl_add_ml_info(uint8_t *buf_ptr,
 				     struct beacon_tmpl_params *param)
+{
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
+	return buf_ptr + WMI_TLV_HDR_SIZE;
+}
+
+static size_t prb_resp_tmpl_ml_info_size(struct wmi_probe_resp_params *param)
+{
+	return WMI_TLV_HDR_SIZE;
+}
+
+static uint8_t *prb_resp_tmpl_add_ml_info(uint8_t *buf_ptr,
+					  struct wmi_probe_resp_params *param)
 {
 	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
 	return buf_ptr + WMI_TLV_HDR_SIZE;
@@ -291,7 +355,26 @@ static uint8_t *peer_delete_add_mlo_params(uint8_t *buf_ptr,
 	return buf_ptr + WMI_TLV_HDR_SIZE;
 }
 
+static inline size_t vdev_stop_mlo_params_size(struct vdev_stop_params *params)
+{
+	return WMI_TLV_HDR_SIZE;
+}
+
+static inline uint8_t *vdev_stop_add_mlo_params(uint8_t *buf_ptr,
+						struct vdev_stop_params *params)
+{
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
+	return buf_ptr + WMI_TLV_HDR_SIZE;
+}
+
 static void wmi_11be_attach_tlv(wmi_unified_t wmi_handle)
 { }
+
+static inline void
+extract_mgmt_rx_mlo_link_removal_tlv_count(
+	int num_link_removal_tlvs,
+	struct mgmt_rx_event_params *hdr)
+{
+}
 #endif /*WLAN_FEATURE_11BE_MLO*/
 #endif /*_WMI_UNIFIED_11BE_TLV_H_*/

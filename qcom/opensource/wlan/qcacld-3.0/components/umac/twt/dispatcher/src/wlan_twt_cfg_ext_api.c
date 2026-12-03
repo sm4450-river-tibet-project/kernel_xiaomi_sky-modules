@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,7 +18,7 @@
 #include <wlan_twt_cfg_ext_api.h>
 #include "twt/core/src/wlan_twt_cfg.h"
 #include "wlan_mlme_api.h"
-#include "wlan_mlme_twt_api.h"
+#include <../../core/src/wlan_twt_main.h>
 
 QDF_STATUS
 wlan_twt_cfg_get_req_flag(struct wlan_objmgr_psoc *psoc, bool *val)
@@ -56,11 +56,29 @@ wlan_twt_cfg_get_support_requestor(struct wlan_objmgr_psoc *psoc, bool *val)
 	return wlan_twt_cfg_get_requestor(psoc, val);
 }
 
+QDF_STATUS
+wlan_twt_get_rtwt_support(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	return wlan_twt_get_restricted_support(psoc, val);
+}
+
+QDF_STATUS
+wlan_twt_get_bcast_requestor_cfg(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	return wlan_twt_cfg_get_bcast_requestor(psoc, val);
+}
+
+QDF_STATUS
+wlan_twt_get_bcast_responder_cfg(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	return wlan_twt_cfg_get_bcast_responder(psoc, val);
+}
+
 #ifdef FEATURE_SET
 void wlan_twt_get_feature_info(struct wlan_objmgr_psoc *psoc,
 			       struct wlan_twt_features *twt_feature_set)
 {
-	twt_feature_set->enable_twt = mlme_is_twt_enabled(psoc);
+	twt_feature_set->enable_twt = wlan_twt_cfg_is_twt_enabled(psoc);
 	if (twt_feature_set->enable_twt) {
 		wlan_twt_cfg_get_bcast_requestor(
 					psoc,
@@ -68,8 +86,27 @@ void wlan_twt_get_feature_info(struct wlan_objmgr_psoc *psoc,
 		wlan_twt_cfg_get_requestor(
 					psoc,
 					&twt_feature_set->enable_twt_requester);
-		twt_feature_set->enable_twt_flexible =
-					mlme_is_flexible_twt_enabled(psoc);
+		twt_feature_set->enable_twt_flexible = true;
 	}
 }
 #endif
+
+QDF_STATUS
+wlan_twt_get_wake_dur_and_interval(struct wlan_objmgr_psoc *psoc,
+				   uint8_t vdev_id,
+				   struct qdf_mac_addr *peer_mac,
+				   uint32_t *dialog_id,
+				   uint32_t *wake_dur,
+				   uint32_t *wake_interval)
+{
+	return wlan_twt_cfg_get_wake_dur_and_interval(psoc, vdev_id, peer_mac,
+						      dialog_id, wake_dur,
+						      wake_interval);
+}
+
+bool
+wlan_is_twt_session_present(struct wlan_objmgr_psoc *psoc,
+			    uint8_t *peer_macaddr)
+{
+	return wlan_is_twt_session_present_for_given_peer(psoc, peer_macaddr);
+}

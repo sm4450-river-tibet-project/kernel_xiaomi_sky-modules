@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -52,7 +52,7 @@ static struct hif_rtpm_ctx *gp_hif_rtpm_ctx;
 
 /**
  * hif_rtpm_id_to_string() - Convert dbgid to respective string
- * @id -  debug id
+ * @id: debug id
  *
  * Debug support function to convert  dbgid to string.
  * Please note to add new string in the array at index equal to
@@ -81,7 +81,6 @@ static const char *hif_rtpm_id_to_string(enum hif_rtpm_client_id id)
 
 /**
  * hif_rtpm_read_usage_count() - Read device usage count
- * @dev: device structure
  *
  * Return: current usage count
  */
@@ -90,8 +89,125 @@ static inline int hif_rtpm_read_usage_count(void)
 	return qdf_atomic_read(&gp_hif_rtpm_ctx->dev->power.usage_count);
 }
 
-#define HIF_RTPM_STATS(_s, _rtpm_ctx, _name) \
-	seq_printf(_s, "%30s: %u\n", #_name, (_rtpm_ctx)->stats._name)
+/**
+ * hif_rtpm_print(): print stats for runtimepm
+ * @type: type of caller
+ * @index: pointer to index to keep track of print position
+ * @buf: pointer of buffer to print to
+ * @fmt: format string
+ *
+ * debugging tool added to allow for unified API for debug/sys fs rtpm printing
+ */
+static void
+hif_rtpm_print(enum hif_rtpm_fill_type type, int *index, void *buf,
+	       char *fmt, ...)
+{
+	va_list args;
+
+	va_start(args, fmt);
+	if (type == HIF_RTPM_FILL_TYPE_SYSFS) {
+		if (index)
+			*index += vscnprintf((char *)buf + *index, PAGE_SIZE,
+					     fmt, args);
+	} else if (type == HIF_RTPM_FILL_TYPE_DEBUGFS) {
+		seq_vprintf((struct seq_file *)buf, fmt, args);
+	}
+
+	va_end(args);
+}
+
+#define HIF_RTPM_STATS(_type, _index,  _s, _rtpm_ctx, _name) \
+	hif_rtpm_print(_type, _index,  _s, "%30s: %u\n", #_name, \
+		       (_rtpm_ctx)->stats._name)
+
+int hif_rtpm_log_debug_stats(void *s, enum hif_rtpm_fill_type type)
+{
+	int index = 0;
+	struct hif_rtpm_client *client = NULL;
+	struct hif_pm_runtime_lock *ctx;
+	static const char * const autopm_state[] = {"NONE", "ON", "RESUMING",
+			"RESUMING_LINKUP", "SUSPENDING", "SUSPENDED"};
+	int pm_state = qdf_atomic_read(&gp_hif_rtpm_ctx->pm_state);
+	int i;
+
+	hif_rtpm_print(type, &index, s, "%30s: %llu\n", "Current timestamp",
+		       qdf_get_log_timestamp());
+
+	hif_rtpm_print(type, &index, s, "%30s: %s\n", "Runtime PM state",
+		       autopm_state[pm_state]);
+
+	hif_rtpm_print(type, &index, s, "%30s: %llu\n", "Last Busy timestamp",
+		       gp_hif_rtpm_ctx->stats.last_busy_ts);
+
+	hif_rtpm_print(type, &index, s, "%30s: %llu\n", "Last resume request timestamp",
+		       gp_hif_rtpm_ctx->stats.request_resume_ts);
+
+	hif_rtpm_print(type, &index, s, "%30s: %llu\n",
+		       "Last resume request by",
+		       gp_hif_rtpm_ctx->stats.request_resume_id);
+
+	hif_rtpm_print(type, &index, s, "%30s: %ps\n", "Last Busy Marker",
+		       gp_hif_rtpm_ctx->stats.last_busy_marker);
+
+	hif_rtpm_print(type, &index, s, "Rx busy marker counts:\n");
+	hif_rtpm_print(type, &index, s, "%30s: %u %llu\n",
+		       hif_rtpm_id_to_string(HIF_RTPM_ID_DP),
+		       gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_DP]->last_busy_cnt,
+		       gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_DP]->last_busy_ts);
+
+	hif_rtpm_print(type, &index, s, "%30s: %u %llu\n",
+		       hif_rtpm_id_to_string(HIF_RTPM_ID_CE),
+		       gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_CE]->last_busy_cnt,
+		       gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_CE]->last_busy_ts);
+
+	HIF_RTPM_STATS(type, &index, s, gp_hif_rtpm_ctx, last_busy_id);
+
+	if (pm_state == HIF_RTPM_STATE_SUSPENDED) {
+		hif_rtpm_print(type, &index, s, "%30s: %llx us\n",
+			       "Suspended Since",
+			       gp_hif_rtpm_ctx->stats.suspend_ts);
+	}
+
+	HIF_RTPM_STATS(type, &index, s, gp_hif_rtpm_ctx, resume_count);
+	HIF_RTPM_STATS(type, &index, s, gp_hif_rtpm_ctx, suspend_count);
+	HIF_RTPM_STATS(type, &index, s, gp_hif_rtpm_ctx, suspend_err_count);
+
+	hif_rtpm_print(type, &index, s, "%30s: %d\n", "PM Usage count",
+		       hif_rtpm_read_usage_count());
+
+	hif_rtpm_print(type, &index, s,
+		       "get  put  get-timestamp put-timestamp :DBGID_NAME\n");
+	for (i = 0; i < HIF_RTPM_ID_MAX; i++) {
+		client = gp_hif_rtpm_ctx->clients[i];
+		if (!client)
+			continue;
+		hif_rtpm_print(type, &index, s, "%-10d ",
+			       qdf_atomic_read(&client->get_count));
+		hif_rtpm_print(type, &index, s, "%-10d ",
+			       qdf_atomic_read(&client->put_count));
+		hif_rtpm_print(type, &index, s, "0x%-10llx ", client->get_ts);
+		hif_rtpm_print(type, &index, s, "0x%-10llx ", client->put_ts);
+		hif_rtpm_print(type, &index, s, ":%-2d %-30s\n", i,
+			       hif_rtpm_id_to_string(i));
+	}
+	hif_rtpm_print(type, &index, s, "\n");
+
+	qdf_spin_lock_bh(&gp_hif_rtpm_ctx->prevent_list_lock);
+	if (list_empty(&gp_hif_rtpm_ctx->prevent_list)) {
+		qdf_spin_unlock_bh(&gp_hif_rtpm_ctx->prevent_list_lock);
+		return index;
+	}
+
+	hif_rtpm_print(type, &index, s, "%30s: ", "Active Wakeup_Sources");
+	list_for_each_entry(ctx, &gp_hif_rtpm_ctx->prevent_list, list) {
+		hif_rtpm_print(type, &index, s, "%s", ctx->name);
+		hif_rtpm_print(type, &index, s, " ");
+	}
+	qdf_spin_unlock_bh(&gp_hif_rtpm_ctx->prevent_list_lock);
+	hif_rtpm_print(type, &index, s, "\n");
+
+	return index;
+}
 
 /**
  * hif_rtpm_debugfs_show(): show debug stats for runtimepm
@@ -102,84 +218,18 @@ static inline int hif_rtpm_read_usage_count(void)
  *
  * Return: 0
  */
+
 static int hif_rtpm_debugfs_show(struct seq_file *s, void *data)
 {
-	struct hif_rtpm_client *client = NULL;
-	struct hif_pm_runtime_lock *ctx;
-	static const char * const autopm_state[] = {"NONE", "ON", "RESUMING",
-			"RESUMING_LINKUP", "SUSPENDING", "SUSPENDED"};
-	int pm_state = qdf_atomic_read(&gp_hif_rtpm_ctx->pm_state);
-	int i;
-
-	seq_printf(s, "%30s: %llu\n", "Current timestamp",
-		   qdf_get_log_timestamp());
-
-	seq_printf(s, "%30s: %s\n", "Runtime PM state", autopm_state[pm_state]);
-
-	seq_printf(s, "%30s: %llu\n", "Last Busy timestamp",
-		   gp_hif_rtpm_ctx->stats.last_busy_ts);
-
-	seq_printf(s, "%30s: %ps\n", "Last Busy Marker",
-		   gp_hif_rtpm_ctx->stats.last_busy_marker);
-
-	seq_puts(s, "Rx busy marker counts:\n");
-	seq_printf(s, "%30s: %u %llu\n", hif_rtpm_id_to_string(HIF_RTPM_ID_DP),
-		   gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_DP]->last_busy_cnt,
-		   gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_DP]->last_busy_ts);
-
-	seq_printf(s, "%30s: %u %llu\n", hif_rtpm_id_to_string(HIF_RTPM_ID_CE),
-		   gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_CE]->last_busy_cnt,
-		   gp_hif_rtpm_ctx->clients[HIF_RTPM_ID_CE]->last_busy_ts);
-
-	HIF_RTPM_STATS(s, gp_hif_rtpm_ctx, last_busy_id);
-
-	if (pm_state == HIF_RTPM_STATE_SUSPENDED) {
-		seq_printf(s, "%30s: %llx us\n", "Suspended Since",
-			   gp_hif_rtpm_ctx->stats.suspend_ts);
-	}
-
-	HIF_RTPM_STATS(s, gp_hif_rtpm_ctx, resume_count);
-	HIF_RTPM_STATS(s, gp_hif_rtpm_ctx, suspend_count);
-	HIF_RTPM_STATS(s, gp_hif_rtpm_ctx, suspend_err_count);
-
-	seq_printf(s, "%30s: %d\n", "PM Usage count",
-		   hif_rtpm_read_usage_count());
-
-	seq_puts(s, "get  put  get-timestamp put-timestamp :DBGID_NAME\n");
-	for (i = 0; i < HIF_RTPM_ID_MAX; i++) {
-		client = gp_hif_rtpm_ctx->clients[i];
-		if (!client)
-			continue;
-		seq_printf(s, "%-10d ", qdf_atomic_read(&client->get_count));
-		seq_printf(s, "%-10d ", qdf_atomic_read(&client->put_count));
-		seq_printf(s, "0x%-10llx ", client->get_ts);
-		seq_printf(s, "0x%-10llx ", client->put_ts);
-		seq_printf(s, ":%-2d %-30s\n", i, hif_rtpm_id_to_string(i));
-	}
-	seq_puts(s, "\n");
-
-	qdf_spin_lock_bh(&gp_hif_rtpm_ctx->prevent_list_lock);
-	if (list_empty(&gp_hif_rtpm_ctx->prevent_list)) {
-		qdf_spin_unlock_bh(&gp_hif_rtpm_ctx->prevent_list_lock);
-		return 0;
-	}
-
-	seq_printf(s, "%30s: ", "Active Wakeup_Sources");
-	list_for_each_entry(ctx, &gp_hif_rtpm_ctx->prevent_list, list) {
-		seq_printf(s, "%s", ctx->name);
-		seq_puts(s, " ");
-	}
-	qdf_spin_unlock_bh(&gp_hif_rtpm_ctx->prevent_list_lock);
-
-	return 0;
+	return hif_rtpm_log_debug_stats((void *)s, HIF_RTPM_FILL_TYPE_DEBUGFS);
 }
 
 #undef HIF_RTPM_STATS
 
 /**
  * hif_rtpm_debugfs_open() - open a debug fs file to access the runtime pm stats
- * @inode
- * @file
+ * @inode:
+ * @file:
  *
  * Return: linux error code of single_open.
  */
@@ -199,7 +249,6 @@ static const struct file_operations hif_rtpm_fops = {
 
 /**
  * hif_rtpm_debugfs_create() - creates runtimepm debugfs entry
- * @scn: hif context
  *
  * creates a debugfs entry to debug the runtime pm feature.
  */
@@ -214,7 +263,6 @@ static void hif_rtpm_debugfs_create(void)
 
 /**
  * hif_rtpm_debugfs_remove() - removes runtimepm debugfs entry
- * @scn: pci context
  *
  * removes the debugfs entry to debug the runtime pm feature.
  */
@@ -257,6 +305,35 @@ static void hif_rtpm_exit(struct device *dev)
 	pm_runtime_forbid(dev);
 }
 
+static void hif_rtpm_alloc_last_busy_hist(void)
+{
+	int i;
+
+	for (i = 0; i < CE_COUNT_MAX; i++) {
+		if (i != CE_ID_1 && i != CE_ID_2 && i != CE_ID_7) {
+			gp_hif_rtpm_ctx->busy_hist[i] = NULL;
+			continue;
+		}
+
+		gp_hif_rtpm_ctx->busy_hist[i] =
+			qdf_mem_malloc(sizeof(struct hif_rtpm_last_busy_hist));
+		if (!gp_hif_rtpm_ctx->busy_hist[i])
+			return;
+	}
+}
+
+static void hif_rtpm_free_last_busy_hist(void)
+{
+	int i;
+
+	for (i = 0; i < CE_COUNT_MAX; i++) {
+		if (i != CE_ID_1 && i != CE_ID_2 && i != CE_ID_7)
+			continue;
+
+		qdf_mem_free(gp_hif_rtpm_ctx->busy_hist[i]);
+	}
+}
+
 void hif_rtpm_open(struct hif_softc *scn)
 {
 	gp_hif_rtpm_ctx = &g_hif_rtpm_ctx;
@@ -272,6 +349,7 @@ void hif_rtpm_open(struct hif_softc *scn)
 	gp_hif_rtpm_ctx->pending_job = 0;
 	hif_rtpm_register(HIF_RTPM_ID_CE, NULL);
 	hif_rtpm_register(HIF_RTPM_ID_FORCE_WAKE, NULL);
+	hif_rtpm_alloc_last_busy_hist();
 	hif_info_high("Runtime PM attached");
 }
 
@@ -320,7 +398,7 @@ static void hif_rtpm_sanitize_exit(void)
 }
 
 /**
- * hif_rtpm_sanitize_on_ssr_exit() - Empty the suspend list on SSR
+ * hif_rtpm_sanitize_ssr_exit() - Empty the suspend list on SSR
  *
  * API is used to empty the runtime pm prevent suspend list.
  *
@@ -340,6 +418,7 @@ static void hif_rtpm_sanitize_ssr_exit(void)
 
 void hif_rtpm_close(struct hif_softc *scn)
 {
+	hif_rtpm_free_last_busy_hist();
 	hif_rtpm_deregister(HIF_RTPM_ID_CE);
 	hif_rtpm_deregister(HIF_RTPM_ID_FORCE_WAKE);
 
@@ -352,14 +431,24 @@ void hif_rtpm_close(struct hif_softc *scn)
 	hif_info_high("Runtime PM context detached");
 }
 
+void hif_set_enable_rpm(struct hif_opaque_softc *hif_hdl)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_hdl);
+
+	gp_hif_rtpm_ctx->enable_rpm = scn->hif_config.enable_runtime_pm;
+}
+
 void hif_rtpm_start(struct hif_softc *scn)
 {
 	uint32_t mode = hif_get_conparam(scn);
 
-	gp_hif_rtpm_ctx->enable_rpm = scn->hif_config.enable_runtime_pm;
-
 	if (!gp_hif_rtpm_ctx->enable_rpm) {
 		hif_info_high("RUNTIME PM is disabled in ini");
+		return;
+	}
+
+	if (pld_is_one_msi(scn->qdf_dev->dev)) {
+		hif_info_high("RUNTIME PM is disabled for single MSI mode");
 		return;
 	}
 
@@ -374,6 +463,8 @@ void hif_rtpm_start(struct hif_softc *scn)
 
 	qdf_atomic_set(&gp_hif_rtpm_ctx->pm_state, HIF_RTPM_STATE_ON);
 	hif_rtpm_init(gp_hif_rtpm_ctx->dev, scn->hif_config.runtime_pm_delay);
+	gp_hif_rtpm_ctx->cfg_delay = scn->hif_config.runtime_pm_delay;
+	gp_hif_rtpm_ctx->delay = gp_hif_rtpm_ctx->cfg_delay;
 	hif_rtpm_debugfs_create();
 }
 
@@ -457,6 +548,42 @@ QDF_STATUS hif_rtpm_deregister(uint32_t id)
 	gp_hif_rtpm_ctx->clients[id] = NULL;
 
 	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS hif_rtpm_set_autosuspend_delay(int delay)
+{
+	if ((delay < HIF_RTPM_DELAY_MIN || delay > HIF_RTPM_DELAY_MAX) &&
+	    delay > 0) {
+		hif_err("Invalid delay value %d ms", delay);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	__hif_rtpm_set_autosuspend_delay(gp_hif_rtpm_ctx->dev, delay);
+	gp_hif_rtpm_ctx->delay = delay;
+	hif_info_high("RTPM delay set: %d ms", delay);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS hif_rtpm_restore_autosuspend_delay(void)
+{
+	if (gp_hif_rtpm_ctx->delay == gp_hif_rtpm_ctx->cfg_delay) {
+		hif_info_rl("RTPM delay already default: %d",
+			    gp_hif_rtpm_ctx->delay);
+		return QDF_STATUS_E_ALREADY;
+	}
+
+	__hif_rtpm_set_autosuspend_delay(gp_hif_rtpm_ctx->dev,
+					 gp_hif_rtpm_ctx->cfg_delay);
+	gp_hif_rtpm_ctx->delay = gp_hif_rtpm_ctx->cfg_delay;
+	hif_info_rl("RTPM delay set: %d ms", gp_hif_rtpm_ctx->delay);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+int hif_rtpm_get_autosuspend_delay(void)
+{
+	return gp_hif_rtpm_ctx->delay;
 }
 
 int hif_runtime_lock_init(qdf_runtime_lock_t *lock, const char *name)
@@ -657,7 +784,6 @@ QDF_STATUS hif_rtpm_put(uint8_t type, uint32_t id)
 	gp_hif_rtpm_ctx->stats.last_busy_ts = client->put_ts;
 
 	return QDF_STATUS_SUCCESS;
-
 }
 
 /**
@@ -738,7 +864,6 @@ static int __hif_pm_runtime_allow_suspend(struct hif_pm_runtime_lock *lock)
 	gp_hif_rtpm_ctx->stats.allow_suspend++;
 	return ret;
 }
-
 
 int hif_pm_runtime_prevent_suspend(struct hif_pm_runtime_lock *lock)
 {
@@ -873,20 +998,20 @@ void hif_rtpm_request_resume(void)
 	hif_info_high("request RTPM resume %s", (char *)_RET_IP_);
 }
 
-void hif_rtpm_check_and_request_resume(void)
+void hif_rtpm_check_and_request_resume(bool suspend_in_progress)
 {
+	enum hif_rtpm_state state;
+
 	hif_rtpm_suspend_lock();
-	if (qdf_atomic_read(&gp_hif_rtpm_ctx->pm_state) >=
-			HIF_RTPM_STATE_SUSPENDING) {
-		hif_rtpm_suspend_unlock();
+	state = qdf_atomic_read(&gp_hif_rtpm_ctx->pm_state);
+	hif_rtpm_suspend_unlock();
+
+	if ((state == HIF_RTPM_STATE_SUSPENDED) ||
+	    (suspend_in_progress && (state == HIF_RTPM_STATE_SUSPENDING))) {
 		__hif_rtpm_request_resume(gp_hif_rtpm_ctx->dev);
 		gp_hif_rtpm_ctx->stats.request_resume_ts =
 						qdf_get_log_timestamp();
 		gp_hif_rtpm_ctx->stats.request_resume_id = HIF_RTPM_ID_RESERVED;
-	} else {
-		__hif_rtpm_mark_last_busy(gp_hif_rtpm_ctx->dev);
-		gp_hif_rtpm_ctx->stats.last_busy_ts = qdf_get_log_timestamp();
-		hif_rtpm_suspend_unlock();
 	}
 }
 
@@ -898,6 +1023,68 @@ int hif_rtpm_get_monitor_wake_intr(void)
 void hif_rtpm_set_monitor_wake_intr(int val)
 {
 	qdf_atomic_set(&gp_hif_rtpm_ctx->monitor_wake_intr, val);
+}
+
+void hif_rtpm_display_last_busy_hist(struct hif_opaque_softc *hif_ctx)
+{
+	struct hif_softc *scn;
+	struct hif_rtpm_ctx *rtpm_ctx = gp_hif_rtpm_ctx;
+	struct hif_rtpm_last_busy_hist *hist;
+	unsigned long cur_idx;
+	int i;
+
+	scn = HIF_GET_SOFTC(hif_ctx);
+	if (!scn)
+		return;
+
+	hif_info_high("RTPM last busy ts:%llu client:%s from:%ps",
+		      rtpm_ctx->stats.last_busy_ts,
+		      hif_rtpm_id_to_string(rtpm_ctx->stats.last_busy_id),
+		      rtpm_ctx->stats.last_busy_marker);
+
+	/*Display CE and DP clients RTPM stats*/
+	for (i = 0; i < HIF_RTPM_ID_MAX; i++) {
+		if (!rtpm_ctx->clients[i] ||
+		    (i != HIF_RTPM_ID_CE && i != HIF_RTPM_ID_DP))
+			continue;
+		hif_info_high("RTPM client:%s busy_ts:%llu get_ts:%llu put_ts:%llu get_cnt:%d put_cnt:%d",
+			      hif_rtpm_id_to_string(i),
+			      rtpm_ctx->clients[i]->last_busy_ts,
+			      rtpm_ctx->clients[i]->get_ts,
+			      rtpm_ctx->clients[i]->put_ts,
+			      qdf_atomic_read(&rtpm_ctx->clients[i]->get_count),
+			      qdf_atomic_read(&rtpm_ctx->clients[i]->put_count));
+	}
+
+	for (i = 0; i < CE_COUNT_MAX; i++) {
+		hist = gp_hif_rtpm_ctx->busy_hist[i];
+		if (!hist)
+			continue;
+		cur_idx = hist->last_busy_idx;
+
+		hif_info_high("RTPM CE-%u last busy_cnt:%lu cur_idx:%lu ts1:%llu ts2:%llu ts3:%llu ts4:%llu",
+			      i, hist->last_busy_cnt, cur_idx,
+			      hist->last_busy_ts[cur_idx & HIF_RTPM_BUSY_HIST_MASK],
+			      hist->last_busy_ts[(cur_idx + 4) & HIF_RTPM_BUSY_HIST_MASK],
+			      hist->last_busy_ts[(cur_idx + 8) & HIF_RTPM_BUSY_HIST_MASK],
+			      hist->last_busy_ts[(cur_idx + 12) & HIF_RTPM_BUSY_HIST_MASK]);
+	}
+}
+
+void hif_rtpm_record_ce_last_busy_evt(struct hif_softc *scn,
+				      unsigned long ce_id)
+{
+	struct hif_rtpm_last_busy_hist *hist;
+	unsigned long idx;
+
+	if (!scn || !gp_hif_rtpm_ctx->busy_hist[ce_id])
+		return;
+
+	hist = gp_hif_rtpm_ctx->busy_hist[ce_id];
+	hist->last_busy_cnt++;
+	hist->last_busy_idx++;
+	idx = hist->last_busy_idx & HIF_RTPM_BUSY_HIST_MASK;
+	hist->last_busy_ts[idx] = qdf_get_log_timestamp();
 }
 
 void hif_rtpm_mark_last_busy(uint32_t id)

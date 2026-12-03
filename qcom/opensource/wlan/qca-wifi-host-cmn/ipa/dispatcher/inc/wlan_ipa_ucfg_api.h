@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -88,7 +88,7 @@ bool ucfg_ipa_is_enabled(void);
 bool ucfg_ipa_uc_is_enabled(void);
 
 /**
- * ucfg_ipa_is_vlan enabled() - get IPA vlan support enable status
+ * ucfg_ipa_is_vlan_enabled() - get IPA vlan support enable status
  *
  * Return: true - ipa vlan support is enabled
  *         false - ipa vlan support is not enabled
@@ -104,16 +104,6 @@ bool ucfg_ipa_is_vlan_enabled(void);
  */
 void ucfg_ipa_set_dp_handle(struct wlan_objmgr_psoc *psoc,
 			       void *dp_soc);
-
-/**
- * ucfg_ipa_set_pdev_id() - register pdev id
- * @psoc: psoc handle
- * @pdev_id: data path txrx pdev id
- *
- * Return: None
- */
-void ucfg_ipa_set_pdev_id(struct wlan_objmgr_psoc *psoc,
-			  uint8_t pdev_id);
 
 /**
  * ucfg_ipa_set_perf_level() - Set IPA perf level
@@ -142,7 +132,27 @@ void ucfg_ipa_uc_info(struct wlan_objmgr_pdev *pdev);
  */
 void ucfg_ipa_uc_stat(struct wlan_objmgr_pdev *pdev);
 
+/*
+ * ucfg_ipa_set_opt_dp_ctrl_flt() - flt add for opt_dp_ctrl
+ * @pdev: pdev obj
+ * @flt: flt params
+ *
+ * Return: None
+ */
+void ucfg_ipa_set_opt_dp_ctrl_flt(
+			struct wlan_objmgr_pdev *pdev,
+			struct ipa_wdi_opt_dpath_flt_add_cb_params *flt);
 
+/*
+ * ucfg_ipa_set_opt_dp_ctrl_flt_rm() - flt del for opt_dp_ctrl
+ * @pdev: pdev obj
+ * @flt: flt params
+ *
+ * Return: None
+ */
+void ucfg_ipa_set_opt_dp_ctrl_flt_rm(
+			struct wlan_objmgr_pdev *pdev,
+			struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt);
 /**
  * ucfg_ipa_uc_rt_debug_host_dump() - IPA rt debug host dump
  * @pdev: pdev obj
@@ -207,7 +217,7 @@ void ucfg_ipa_reg_send_to_nw_cb(struct wlan_objmgr_pdev *pdev,
  *
  * Return: None
  */
-#ifdef QCA_CONFIG_RPS
+#if defined(QCA_CONFIG_RPS) && !defined(MDM_PLATFORM)
 void ucfg_ipa_reg_rps_enable_cb(struct wlan_objmgr_pdev *pdev,
 				wlan_ipa_rps_enable cb);
 #else
@@ -292,12 +302,12 @@ QDF_STATUS ucfg_ipa_resume(struct wlan_objmgr_pdev *pdev);
 
 /**
  * ucfg_ipa_uc_ol_init() - Initialize IPA uC offload
- * @pdev: pdev obj
+ * @psoc: psoc obj
  * @osdev: OS dev
  *
  * Return: QDF STATUS
  */
-QDF_STATUS ucfg_ipa_uc_ol_init(struct wlan_objmgr_pdev *pdev,
+QDF_STATUS ucfg_ipa_uc_ol_init(struct wlan_objmgr_psoc *psoc,
 			       qdf_device_t osdev);
 
 /**
@@ -318,6 +328,7 @@ bool ucfg_ipa_is_tx_pending(struct wlan_objmgr_pdev *pdev);
 
 /**
  * ucfg_ipa_send_mcc_scc_msg() - Send IPA WLAN_SWITCH_TO_MCC/SCC message
+ * @pdev: pdev obj
  * @mcc_mode: 0=MCC/1=SCC
  *
  * Return: QDF STATUS
@@ -331,8 +342,8 @@ QDF_STATUS ucfg_ipa_send_mcc_scc_msg(struct wlan_objmgr_pdev *pdev,
  * @net_dev: Interface net device
  * @device_mode: Net interface device mode
  * @session_id: session id for the event
- * @type: event enum of type ipa_wlan_event
- * @mac_address: MAC address associated with the event
+ * @ipa_event_type: event enum of type ipa_wlan_event
+ * @mac_addr: MAC address associated with the event
  * @is_2g_iface: true if interface is operating on 2G band, otherwise false
  *
  * Return: QDF_STATUS
@@ -355,16 +366,17 @@ int ucfg_ipa_uc_smmu_map(bool map, uint32_t num_buf, qdf_mem_info_t *buf_arr);
 
 /**
  * ucfg_ipa_is_fw_wdi_activated - Is FW WDI activated?
- * @pdev: pdev obj
+ * @psoc: psoc obj
  *
  * Return: true if FW WDI activated, false otherwise
  */
-bool ucfg_ipa_is_fw_wdi_activated(struct wlan_objmgr_pdev *pdev);
+bool ucfg_ipa_is_fw_wdi_activated(struct wlan_objmgr_psoc *psoc);
 
 /**
  * ucfg_ipa_uc_cleanup_sta() - disconnect and cleanup sta iface
  * @pdev: pdev obj
  * @net_dev: Interface net device
+ * @session_id: vdev id
  *
  * Send disconnect sta event to IPA driver and cleanup IPA iface,
  * if not yet done
@@ -372,7 +384,7 @@ bool ucfg_ipa_is_fw_wdi_activated(struct wlan_objmgr_pdev *pdev);
  * Return: void
  */
 void ucfg_ipa_uc_cleanup_sta(struct wlan_objmgr_pdev *pdev,
-			     qdf_netdev_t net_dev);
+			     qdf_netdev_t net_dev, uint8_t session_id);
 
 /**
  * ucfg_ipa_uc_disconnect_ap() - send ap disconnect event
@@ -390,12 +402,22 @@ QDF_STATUS ucfg_ipa_uc_disconnect_ap(struct wlan_objmgr_pdev *pdev,
  * ucfg_ipa_cleanup_dev_iface() - Clean up net dev IPA interface
  * @pdev: pdev obj
  * @net_dev: Interface net device
+ * @session_id: vdev id
  *
  *
  * Return: None
  */
 void ucfg_ipa_cleanup_dev_iface(struct wlan_objmgr_pdev *pdev,
-				qdf_netdev_t net_dev);
+				qdf_netdev_t net_dev, uint8_t session_id);
+
+/**
+ * ucfg_ipa_uc_shutdown_opt_dp_ctrl_cleanup() - enables flag to clean filters
+ * in opt_dp_ctrl
+ * @pdev: pdev obj
+ *
+ * Return: None
+ */
+void ucfg_ipa_uc_shutdown_opt_dp_ctrl_cleanup(struct wlan_objmgr_pdev *pdev);
 
 /**
  * ucfg_ipa_uc_ssr_cleanup() - Handle IPA cleanup for SSR
@@ -432,7 +454,7 @@ void ucfg_ipa_component_config_update(struct wlan_objmgr_psoc *psoc);
 void ucfg_ipa_component_config_free(void);
 
 /**
- * ucfg_get_ipa_tx_buf_count() - get IPA tx buffer count
+ * ucfg_ipa_get_tx_buf_count() - get IPA tx buffer count
  *
  * Return: IPA tx buffer count
  */
@@ -469,6 +491,85 @@ void ucfg_ipa_flush_pending_vdev_events(struct wlan_objmgr_pdev *pdev,
  *         false - WDS is not enabled
  */
 bool ucfg_ipa_is_wds_enabled(void);
+
+/**
+ * ucfg_ipa_get_alt_pipe() - Get alt_pipe for vdev_id
+ * @pdev: pdev obj
+ * @vdev_id: vdev_id of the target interface
+ * @alt_pipe: Boolean output to indicate if interface with @vdev_id
+ *	      is using alternate TX pipe or not.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_ipa_get_alt_pipe(struct wlan_objmgr_pdev *pdev,
+				 uint8_t vdev_id,
+				 bool *alt_pipe);
+
+/**
+ * ucfg_ipa_set_perf_level_bw_enabled - Get bandwidth based IPA perf
+ *				       voting status
+ * @pdev: pdev objmgr pointer
+ *
+ * This function returns true or false for bandwidth based IPA perf level
+ * voting.
+ *
+ * Return: true - bandwidth based IPA perf voting is enabld. Otherwise false.
+ */
+bool ucfg_ipa_set_perf_level_bw_enabled(struct wlan_objmgr_pdev *pdev);
+
+/**
+ * ucfg_ipa_set_perf_level_bw() - Set IPA perf level based on BW
+ * @pdev: pdev objmgr pointer
+ * @lvl: enum wlan_ipa_bw_level
+ *
+ * This routine is called to set IPA perf level based on max BW
+ * configured among in-use STA and SAP vdevs
+ *
+ * Return: None
+ */
+void ucfg_ipa_set_perf_level_bw(struct wlan_objmgr_pdev *pdev,
+				enum wlan_ipa_bw_level lvl);
+
+/**
+ * ucfg_ipa_is_two_tx_pipes_enabled() - get IPA two tx pipes feature enable
+ *					status
+ *
+ * Return: true if IPA two tx pipes feature is enabled. Otherwise false;
+ */
+bool ucfg_ipa_is_two_tx_pipes_enabled(void);
+
+#if defined(IPA_OFFLOAD) && defined(QCA_IPA_LL_TX_FLOW_CONTROL)
+/**
+ * ucfg_ipa_event_wq() - Queue WLAN IPA event for later processing
+ * @psoc: psoc handle
+ * @peer_mac_addr: peer mac address
+ * @vdev: vdev object
+ * @wlan_event: wlan event
+ *
+ * Return: None
+ */
+void ucfg_ipa_event_wq(struct wlan_objmgr_psoc *psoc,
+		       uint8_t *peer_mac_addr,
+		       struct wlan_objmgr_vdev *vdev,
+		       enum wlan_ipa_wlan_event wlan_event);
+#endif
+
+/**
+ * ucfg_ipa_set_shared_smmu_enable() - set g_ipa_shared_smmu_enable
+ * @flag: flag to set g_ipa_shared_smmu_enable
+ *
+ * Return: None
+ */
+void ucfg_ipa_set_shared_smmu_enable(bool flag);
+
+/**
+ * ucfg_ipa_get_shared_smmu_enable() - check if IPA shared SMMU is disabled
+ *                                     in pld
+ *
+ * Return: g_ipa_shared_smmu_enable
+ */
+bool ucfg_ipa_get_shared_smmu_enable(void);
+
 #else
 static inline void ucfg_ipa_set_pld_enable(bool flag)
 {
@@ -511,13 +612,6 @@ static inline bool ucfg_ipa_is_vlan_enabled(void)
 static inline
 QDF_STATUS ucfg_ipa_set_dp_handle(struct wlan_objmgr_psoc *psoc,
 				     void *dp_soc)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline
-QDF_STATUS ucfg_ipa_set_pdev_id(struct wlan_objmgr_psoc *psoc,
-				uint8_t pdev_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -624,7 +718,7 @@ QDF_STATUS ucfg_ipa_resume(struct wlan_objmgr_pdev *pdev)
 }
 
 static inline
-QDF_STATUS ucfg_ipa_uc_ol_init(struct wlan_objmgr_pdev *pdev,
+QDF_STATUS ucfg_ipa_uc_ol_init(struct wlan_objmgr_psoc *psoc,
 			       qdf_device_t osdev)
 {
 	return QDF_STATUS_SUCCESS;
@@ -665,14 +759,14 @@ int ucfg_ipa_uc_smmu_map(bool map, uint32_t num_buf, qdf_mem_info_t *buf_arr)
 }
 
 static inline
-bool ucfg_ipa_is_fw_wdi_activated(struct wlan_objmgr_pdev *pdev)
+bool ucfg_ipa_is_fw_wdi_activated(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
 }
 
 static inline
 void ucfg_ipa_uc_cleanup_sta(struct wlan_objmgr_pdev *pdev,
-			     qdf_netdev_t net_dev)
+			     qdf_netdev_t net_dev, uint8_t session_id)
 {
 }
 
@@ -685,7 +779,12 @@ QDF_STATUS ucfg_ipa_uc_disconnect_ap(struct wlan_objmgr_pdev *pdev,
 
 static inline
 void ucfg_ipa_cleanup_dev_iface(struct wlan_objmgr_pdev *pdev,
-				qdf_netdev_t net_dev)
+				qdf_netdev_t net_dev, uint8_t session_id)
+{
+}
+
+static inline
+void ucfg_ipa_uc_shutdown_opt_dp_ctrl_cleanup(struct wlan_objmgr_pdev *pdev)
 {
 }
 
@@ -732,5 +831,39 @@ bool ucfg_ipa_is_wds_enabled(void)
 {
 	return false;
 }
+
+static inline
+QDF_STATUS ucfg_ipa_get_alt_pipe(struct wlan_objmgr_pdev *pdev,
+				 uint8_t vdev_id,
+				 bool *alt_pipe)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+bool ucfg_ipa_set_perf_level_bw_enabled(struct wlan_objmgr_pdev *pdev)
+{
+	return false;
+}
+
+static inline void ucfg_ipa_set_perf_level_bw(struct wlan_objmgr_pdev *pdev,
+					      enum wlan_ipa_bw_level lvl)
+{
+}
+
+static inline bool ucfg_ipa_is_two_tx_pipes_enabled(void)
+{
+	return false;
+}
+
+static inline void ucfg_ipa_set_shared_smmu_enable(bool flag)
+{
+}
+
+static inline bool ucfg_ipa_get_shared_smmu_enable(void)
+{
+	return false;
+}
+
 #endif /* IPA_OFFLOAD */
 #endif /* _WLAN_IPA_UCFG_API_H_ */

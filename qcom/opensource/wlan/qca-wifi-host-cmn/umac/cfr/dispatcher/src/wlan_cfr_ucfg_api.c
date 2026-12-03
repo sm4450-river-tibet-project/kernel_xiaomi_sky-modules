@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -534,7 +534,7 @@ QDF_STATUS ucfg_cfr_set_reset_bitmap(struct wlan_objmgr_vdev *vdev,
 	if (status != QDF_STATUS_SUCCESS)
 		return status;
 
-	pcfr->rcc_param.modified_in_curr_session |= params->reset_cfg;
+	pcfr->rcc_param.modified_in_curr_session[0] |= params->reset_cfg;
 	tgt_cfr_default_ta_ra_cfg(pdev, &pcfr->rcc_param,
 				  true, params->reset_cfg);
 
@@ -795,6 +795,14 @@ ucfg_cfr_set_frame_type_subtype(struct wlan_objmgr_vdev *vdev,
 	if (status != QDF_STATUS_SUCCESS)
 		return status;
 
+	if (params->grp_id >= MAX_TA_RA_ENTRIES) {
+		cfr_err("err parameter grp_id, value=%u, max=%u\n",
+			params->grp_id,
+			MAX_TA_RA_ENTRIES);
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	/* Populating current config based on user's input */
 	curr_cfg = &pcfr->rcc_param.curr[params->grp_id];
 	curr_cfg->mgmt_subtype_filter = params->expected_mgmt_subtype;
@@ -805,8 +813,8 @@ ucfg_cfr_set_frame_type_subtype(struct wlan_objmgr_vdev *vdev,
 	curr_cfg->valid_ctrl_subtype = 1;
 	curr_cfg->valid_data_subtype = 1;
 
-	qdf_set_bit(params->grp_id,
-		    &pcfr->rcc_param.modified_in_curr_session);
+	qdf_atomic_set_bit(params->grp_id,
+			   pcfr->rcc_param.modified_in_curr_session);
 
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
 
@@ -832,6 +840,14 @@ QDF_STATUS ucfg_cfr_set_bw_nss(struct wlan_objmgr_vdev *vdev,
 	if (status != QDF_STATUS_SUCCESS)
 		return status;
 
+	if (params->grp_id >= MAX_TA_RA_ENTRIES) {
+		cfr_err("err parameter grp_id, value=%u, max=%u\n",
+			params->grp_id,
+			MAX_TA_RA_ENTRIES);
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	/* Populating current config based on user's input */
 	curr_cfg = &pcfr->rcc_param.curr[params->grp_id];
 	curr_cfg->bw = params->bw;
@@ -840,8 +856,8 @@ QDF_STATUS ucfg_cfr_set_bw_nss(struct wlan_objmgr_vdev *vdev,
 	curr_cfg->valid_bw_mask = 1;
 	curr_cfg->valid_nss_mask = 1;
 
-	qdf_set_bit(params->grp_id,
-		    &pcfr->rcc_param.modified_in_curr_session);
+	qdf_atomic_set_bit(params->grp_id,
+			   pcfr->rcc_param.modified_in_curr_session);
 
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
 
@@ -867,6 +883,14 @@ QDF_STATUS ucfg_cfr_set_tara_config(struct wlan_objmgr_vdev *vdev,
 	if (status != QDF_STATUS_SUCCESS)
 		return status;
 
+	if (params->grp_id >= MAX_TA_RA_ENTRIES) {
+		cfr_err("err parameter grp_id, value=%u, max=%u\n",
+			params->grp_id,
+			MAX_TA_RA_ENTRIES);
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	curr_cfg = &pcfr->rcc_param.curr[params->grp_id];
 	qdf_mem_copy(curr_cfg->tx_addr, params->ta, QDF_MAC_ADDR_SIZE);
 	qdf_mem_copy(curr_cfg->rx_addr, params->ra, QDF_MAC_ADDR_SIZE);
@@ -880,8 +904,8 @@ QDF_STATUS ucfg_cfr_set_tara_config(struct wlan_objmgr_vdev *vdev,
 	curr_cfg->valid_ra = 1;
 	curr_cfg->valid_ra_mask = 1;
 
-	qdf_set_bit(params->grp_id,
-		    &pcfr->rcc_param.modified_in_curr_session);
+	qdf_atomic_set_bit(params->grp_id,
+			   pcfr->rcc_param.modified_in_curr_session);
 
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
 
@@ -946,7 +970,7 @@ QDF_STATUS ucfg_cfr_get_cfg(struct wlan_objmgr_vdev *vdev)
 	cfr_err("Enabled CFG id bitmap : 0x%x\n",
 		pcfr->rcc_param.filter_group_bitmap);
 	cfr_err(" Modified cfg id bitmap : %lu\n",
-		pcfr->rcc_param.modified_in_curr_session);
+		pcfr->rcc_param.modified_in_curr_session[0]);
 
 	cfr_err("TARA_CONFIG details:\n");
 
@@ -976,12 +1000,12 @@ QDF_STATUS ucfg_cfr_get_cfg(struct wlan_objmgr_vdev *vdev)
 			glbl_cfg->data_subtype_filter);
 		cfr_err("TX Addr: " QDF_MAC_ADDR_FMT,
 			QDF_MAC_ADDR_REF(glbl_cfg->tx_addr));
-		cfr_err("TX Addr Mask: " QDF_FULL_MAC_FMT,
-			QDF_FULL_MAC_REF(glbl_cfg->tx_addr_mask));
+		cfr_err("TX Addr Mask: " QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(glbl_cfg->tx_addr_mask));
 		cfr_err("RX Addr: " QDF_MAC_ADDR_FMT,
 			QDF_MAC_ADDR_REF(glbl_cfg->rx_addr));
-		cfr_err("RX Addr Mask: " QDF_FULL_MAC_FMT,
-			QDF_FULL_MAC_REF(glbl_cfg->rx_addr_mask));
+		cfr_err("RX Addr Mask: " QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(glbl_cfg->rx_addr_mask));
 	}
 
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
@@ -1326,7 +1350,7 @@ QDF_STATUS ucfg_cfr_committed_rcc_config(struct wlan_objmgr_vdev *vdev)
 	}
 
 	pcfr->rcc_param.num_grp_tlvs = 0;
-	pcfr->rcc_param.modified_in_curr_session = 0;
+	pcfr->rcc_param.modified_in_curr_session[0] = 0;
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
 
 	return status;
@@ -1433,6 +1457,7 @@ bool ucfg_cfr_get_rcc_enabled(struct wlan_objmgr_vdev *vdev)
 		cfr_debug("vdev id mismatch, input %d, pcfr %d",
 			  wlan_vdev_get_id(vdev),
 			  pcfr->rcc_param.vdev_id);
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_CFR_ID);
 		return false;
 	}
 

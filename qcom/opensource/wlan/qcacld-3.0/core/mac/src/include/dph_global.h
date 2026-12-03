@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -181,7 +181,6 @@ typedef struct sDphHashNode {
 #endif
 	uint8_t timingMeasCap;
 	/* key installed for this STA or not in the firmware */
-	uint8_t is_key_installed;
 	uint8_t is_disassoc_deauth_in_progress;
 
 	uint8_t nss;
@@ -200,6 +199,7 @@ typedef struct sDphHashNode {
 
 #ifdef WLAN_FEATURE_11BE
 	tDot11fIEeht_cap eht_config;
+	tDot11fIEeht_op eht_op;
 #endif
 
 	/* Peer operation class, extracted from ASSOC request frame*/
@@ -215,6 +215,8 @@ typedef struct sDphHashNode {
 	bool recv_assoc_frm;
 	uint8_t mld_addr[QDF_MAC_ADDR_SIZE];
 	struct mlo_partner_info mlo_info;
+	struct wlan_mlo_eml_cap eml_info;
+	struct wlan_mlo_mld_cap mld_info;
 #endif
 } tDphHashNode, *tpDphHashNode;
 

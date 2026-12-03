@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -38,6 +38,8 @@
 #include "wlan_hdd_hostapd.h"
 #include "osif_psoc_sync.h"
 #include "wlan_osif_features.h"
+#include "wlan_p2p_ucfg_api.h"
+#include "wlan_mlo_mgr_public_api.h"
 
 #define REG_RULE_2412_2462    REG_RULE(2412-10, 2462+10, 40, 0, 20, 0)
 
@@ -255,6 +257,38 @@ void hdd_update_coex_unsafe_chan_reg_disable(
 }
 #endif
 
+#if defined(CONFIG_AFC_SUPPORT) && defined(CONFIG_BAND_6GHZ)
+static inline
+void hdd_update_afc_config(struct hdd_context *hdd_ctx,
+			   struct reg_config_vars *config_vars)
+{
+	bool enable_6ghz_sp_pwrmode_supp = false;
+	bool afc_disable_timer_check = false;
+	bool afc_disable_request_id_check = false;
+	bool is_afc_reg_noaction = false;
+
+	ucfg_mlme_get_enable_6ghz_sp_mode_support(hdd_ctx->psoc,
+						  &enable_6ghz_sp_pwrmode_supp);
+	config_vars->enable_6ghz_sp_pwrmode_supp = enable_6ghz_sp_pwrmode_supp;
+	ucfg_mlme_get_afc_disable_timer_check(hdd_ctx->psoc,
+					      &afc_disable_timer_check);
+	config_vars->afc_disable_timer_check = afc_disable_timer_check;
+	ucfg_mlme_get_afc_disable_request_id_check(
+				hdd_ctx->psoc, &afc_disable_request_id_check);
+	config_vars->afc_disable_request_id_check =
+				afc_disable_request_id_check;
+	ucfg_mlme_get_afc_reg_noaction(hdd_ctx->psoc,
+				       &is_afc_reg_noaction);
+	config_vars->is_afc_reg_noaction = is_afc_reg_noaction;
+}
+#else
+static inline
+void hdd_update_afc_config(struct hdd_context *hdd_ctx,
+			   struct reg_config_vars *config_vars)
+{
+}
+#endif
+
 static void reg_program_config_vars(struct hdd_context *hdd_ctx,
 				    struct reg_config_vars *config_vars)
 {
@@ -322,8 +356,11 @@ static void reg_program_config_vars(struct hdd_context *hdd_ctx,
 						enable_5dot9_ghz_chan;
 	hdd_update_coex_unsafe_chan_nb_user_prefer(hdd_ctx, config_vars);
 	hdd_update_coex_unsafe_chan_reg_disable(hdd_ctx, config_vars);
+	hdd_update_afc_config(hdd_ctx, config_vars);
 	config_vars->sta_sap_scc_on_indoor_channel =
 		ucfg_policy_mgr_get_sta_sap_scc_on_indoor_chnl(hdd_ctx->psoc);
+	config_vars->p2p_indoor_ch_support =
+		ucfg_p2p_get_indoor_ch_support(hdd_ctx->psoc);
 }
 
 /**
@@ -473,7 +510,8 @@ static void hdd_modify_wiphy(struct wiphy  *wiphy,
 
 /**
  * hdd_set_dfs_region() - set the dfs_region
- * @dfs_region: the dfs_region to set
+ * @hdd_ctx: HDD context
+ * @dfs_reg: the dfs_region to set
  *
  * Return: void
  */
@@ -668,8 +706,11 @@ static int hdd_regulatory_init_no_offload(struct hdd_context *hdd_ctx,
 
 /**
  * hdd_modify_indoor_channel_state_flags() - modify wiphy flags and cds state
+ * @hdd_ctx: HDD context
  * @wiphy_chan: wiphy channel number
  * @cds_chan: cds channel structure
+ * @chan_enum: enumerated value of the channel
+ * @chan_num: channel number
  * @disable: Disable/enable the flags
  *
  * Modify wiphy flags and cds state if channel is indoor.
@@ -827,6 +868,11 @@ int hdd_reg_set_country(struct hdd_context *hdd_ctx, char *country_code)
 		return -EINVAL;
 	}
 
+	if (!ucfg_reg_is_user_country_set_allowed(hdd_ctx->psoc)) {
+		hdd_err("user_country is not allowed");
+		return -EINVAL;
+	}
+
 	qdf_mem_copy(cc, country_code, REG_ALPHA2_LEN);
 	cc[REG_ALPHA2_LEN] = '\0';
 
@@ -850,6 +896,9 @@ int hdd_reg_set_country(struct hdd_context *hdd_ctx, char *country_code)
 		hdd_ctx->is_regulatory_update_in_progress = false;
 		qdf_mutex_release(&hdd_ctx->regulatory_status_lock);
 	}
+
+	if (!cds_is_driver_loading())
+		hdd_reg_wait_for_country_change(hdd_ctx);
 
 	return qdf_status_to_os_return(status);
 }
@@ -898,9 +947,26 @@ int hdd_reg_set_band(struct net_device *dev, uint32_t band_bitmap)
 		return -EIO;
 	}
 
-	if (current_band == band_bitmap) {
+	/*
+	 * If SET_FCC_CHANNEL 0 command is received first then 6 GHz band would
+	 * be disabled and band_capability would be set to 3 but existing 6 GHz
+	 * STA and P2P client connections won't be disconnected.
+	 * If set band comes again for 6 GHz band disabled and band_bitmap is
+	 * equal to band_capability, proceed to disable 6 GHz band completely.
+	 */
+	if (current_band == band_bitmap &&
+	    !ucfg_reg_get_keep_6ghz_sta_cli_connection(hdd_ctx->pdev)) {
 		hdd_debug("band is the same so not updating");
 		return 0;
+	}
+
+	if (hdd_is_chan_switch_in_progress()) {
+		hdd_debug("channel switch is in progress");
+		status = policy_mgr_wait_chan_switch_complete_evt(hdd_ctx->psoc);
+		if (!QDF_IS_STATUS_SUCCESS(status)) {
+			hdd_err("qdf wait for csa event failed");
+			return QDF_STATUS_E_FAILURE;
+		}
 	}
 
 	hdd_ctx->curr_band = wlan_reg_band_bitmap_to_band_info(band_bitmap);
@@ -912,7 +978,10 @@ int hdd_reg_set_band(struct net_device *dev, uint32_t band_bitmap)
 		return -EINVAL;
 	}
 
-	status = ucfg_cm_set_roam_band_update(hdd_ctx->psoc, adapter->vdev_id);
+	status = ucfg_cm_set_roam_band_update(hdd_ctx->psoc,
+					      adapter->deflink->vdev_id);
+	ucfg_cm_set_roam_band_mask(hdd_ctx->psoc,
+				   adapter->deflink->vdev_id, band_bitmap);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("Failed to send RSO update to fw on set band");
 
@@ -966,6 +1035,7 @@ static void hdd_restore_custom_reg_settings(struct wiphy *wiphy,
 
 /**
  * hdd_restore_reg_flags() - restore regulatory flags
+ * @wiphy: device wiphy
  * @flags: regulatory flags
  *
  * Return: void
@@ -1003,6 +1073,16 @@ void hdd_reg_notifier(struct wiphy *wiphy,
 	if (cds_is_driver_unloading() || cds_is_driver_recovering() ||
 	    cds_is_driver_in_bad_state()) {
 		hdd_err("unloading or ssr in progress, ignore");
+		return;
+	}
+
+	if (hdd_ctx->is_wiphy_suspended) {
+		hdd_err_rl("system/cfg80211 is already suspend");
+		return;
+	}
+
+	if (hdd_ctx->driver_status == DRIVER_MODULES_CLOSED) {
+		hdd_err_rl("Driver module is closed, dropping request");
 		return;
 	}
 
@@ -1237,8 +1317,9 @@ static void fill_wiphy_band_channels(struct wiphy *wiphy,
 #ifdef FEATURE_WLAN_CH_AVOID
 /**
  * hdd_ch_avoid_ind() - Avoid notified channels from FW handler
- * @adapter:	HDD adapter pointer
- * @indParam:	Channel avoid notification parameter
+ * @hdd_ctxt: HDD context
+ * @unsafe_chan_list: Channels that are unsafe
+ * @avoid_freq_list: Frequencies to avoid
  *
  * Avoid channel notification from FW handler.
  * FW will send un-safe channel list to avoid over wrapping.
@@ -1375,6 +1456,7 @@ static enum nl80211_dfs_regions dfs_reg_to_nl80211_dfs_regions(
 
 /**
  * hdd_set_dfs_pri_multiplier() - Set dfs_pri_multiplier for ETSI region
+ * @hdd_ctx: HDD context
  * @dfs_region: DFS region
  *
  * Return: none
@@ -1393,7 +1475,25 @@ static inline void hdd_set_dfs_pri_multiplier(struct hdd_context *hdd_ctx,
 }
 #endif
 
-void hdd_send_wiphy_regd_sync_event(struct hdd_context *hdd_ctx)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)) || \
+	defined(CFG80211_WIPHY_REGD_NO_RTNL_SUPPORT)
+static int
+hdd_regulatory_set_wiphy_regd_sync(struct wiphy *wiphy,
+				   struct ieee80211_regdomain *regd)
+{
+	return regulatory_set_wiphy_regd_sync(wiphy, regd);
+}
+#else
+static int
+hdd_regulatory_set_wiphy_regd_sync(struct wiphy *wiphy,
+				   struct ieee80211_regdomain *regd)
+{
+	return regulatory_set_wiphy_regd_sync_rtnl(wiphy, regd);
+}
+#endif
+
+void hdd_send_wiphy_regd_sync_event(struct hdd_context *hdd_ctx,
+				    bool send_sync_event)
 {
 	struct ieee80211_regdomain *regd;
 	struct ieee80211_reg_rule *regd_rules;
@@ -1456,7 +1556,14 @@ void hdd_send_wiphy_regd_sync_event(struct hdd_context *hdd_ctx)
 			  regd_rules[i].flags);
 	}
 
-	regulatory_set_wiphy_regd(hdd_ctx->wiphy, regd);
+	if (send_sync_event && hdd_hold_rtnl_lock()) {
+		hdd_wiphy_lock(hdd_ctx->wiphy, NULL);
+		hdd_regulatory_set_wiphy_regd_sync(hdd_ctx->wiphy, regd);
+		hdd_wiphy_unlock(hdd_ctx->wiphy, NULL);
+		hdd_release_rtnl_lock();
+	} else {
+		regulatory_set_wiphy_regd(hdd_ctx->wiphy, regd);
+	}
 
 	hdd_debug("regd sync event sent with reg rules info");
 	qdf_mem_free(regd);
@@ -1520,17 +1627,15 @@ static void hdd_regulatory_chanlist_dump(struct regulatory_channel *chan_list)
 #ifdef FEATURE_WLAN_CH_AVOID_EXT
 /**
  * hdd_country_change_bw_check() - Check if bandwidth changed
- * @hdd_ctx: Global HDD context
- * @adapter: HDD vdev context
+ * @link_info: Link info pointer in HDD adapter
  * @oper_freq: current frequency of adapter
  *
  * Return: true if bandwidth changed otherwise false.
  */
-static bool
-hdd_country_change_bw_check(struct hdd_context *hdd_ctx,
-			    struct hdd_adapter *adapter,
-			    qdf_freq_t oper_freq)
+static bool hdd_country_change_bw_check(struct wlan_hdd_link_info *link_info,
+					qdf_freq_t oper_freq)
 {
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	bool width_changed = false;
 	enum phy_ch_width width;
 	uint16_t org_bw = 0;
@@ -1541,10 +1646,9 @@ hdd_country_change_bw_check(struct hdd_context *hdd_ctx,
 	if (!cur_chan_list)
 		return false;
 
-	ucfg_reg_get_current_chan_list(hdd_ctx->pdev,
-				       cur_chan_list);
+	ucfg_reg_get_current_chan_list(hdd_ctx->pdev, cur_chan_list);
 
-	width = hdd_get_adapter_width(adapter);
+	width = hdd_get_link_info_width(link_info);
 	org_bw = wlan_reg_get_bw_value(width);
 
 	for (i = 0; i < NUM_CHANNELS; i++) {
@@ -1563,8 +1667,7 @@ hdd_country_change_bw_check(struct hdd_context *hdd_ctx,
 }
 #else
 static inline bool
-hdd_country_change_bw_check(struct hdd_context *hdd_ctx,
-			    struct hdd_adapter *adapter,
+hdd_country_change_bw_check(struct wlan_hdd_link_info *link_info,
 			    qdf_freq_t oper_freq)
 {
 	return false;
@@ -1590,61 +1693,84 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 	qdf_freq_t oper_freq;
 	eCsrPhyMode csr_phy_mode;
 	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_COUNTRY_CHANGE_UPDATE_STA;
+	struct wlan_hdd_link_info *link_info;
+	enum qca_wlan_vendor_phy_mode vendor_phy_mode =
+						QCA_WLAN_VENDOR_PHY_MODE_AUTO;
+	QDF_STATUS status;
 
 	pdev = hdd_ctx->pdev;
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   dbgid) {
-		width_changed = false;
-		oper_freq = hdd_get_adapter_home_channel(adapter);
-		if (oper_freq)
-			freq_changed = wlan_reg_is_disable_for_pwrmode(
-							pdev,
-							oper_freq,
+		hdd_adapter_for_each_active_link_info(adapter, link_info) {
+			width_changed = false;
+			oper_freq = hdd_get_link_info_home_channel(link_info);
+			if (oper_freq)
+				freq_changed = wlan_reg_is_disable_for_pwrmode(
+							pdev, oper_freq,
 							REG_CURRENT_PWR_MODE);
-		else
-			freq_changed = false;
+			else
+				freq_changed = false;
 
-		switch (adapter->device_mode) {
-		case QDF_P2P_CLIENT_MODE:
-			/*
-			 * P2P client is the same as STA
-			 * continue to next statement
-			 */
-		case QDF_STA_MODE:
-			sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-			new_phy_mode = wlan_reg_get_max_phymode(pdev,
+			switch (adapter->device_mode) {
+			case QDF_P2P_CLIENT_MODE:
+				/*
+				 * P2P client is the same as STA
+				 * continue to next statement
+				 */
+			case QDF_STA_MODE:
+				hdd_debug("Update vdev %d CAP IE", link_info->vdev_id);
+				sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
+							  link_info->vdev_id,
+							  QDF_STA_MODE);
+
+				sta_ctx =
+					WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+				new_phy_mode = wlan_reg_get_max_phymode(pdev,
 								REG_PHYMODE_MAX,
 								oper_freq);
-			csr_phy_mode =
-				csr_convert_from_reg_phy_mode(new_phy_mode);
-			phy_changed = (sta_ctx->reg_phymode != csr_phy_mode);
+				csr_phy_mode =
+					csr_convert_from_reg_phy_mode(new_phy_mode);
+				phy_changed =
+					(sta_ctx->reg_phymode != csr_phy_mode);
 
-			width_changed = hdd_country_change_bw_check(hdd_ctx,
-								    adapter,
+				width_changed =
+					hdd_country_change_bw_check(link_info,
 								    oper_freq);
 
-			if (hdd_is_vdev_in_conn_state(adapter)) {
+				if (!hdd_is_vdev_in_conn_state(link_info)) {
+					hdd_set_vdev_phy_mode(adapter,
+							      vendor_phy_mode);
+					continue;
+				}
+
 				if (phy_changed || freq_changed ||
 				    width_changed) {
 					hdd_debug("changed: phy %d, freq %d, width %d",
 						  phy_changed, freq_changed,
 						  width_changed);
-					wlan_hdd_cm_issue_disconnect(
-							adapter,
-							REASON_UNSPEC_FAILURE,
-							false);
+					status = wlan_mlo_mgr_link_switch_defer_disconnect_req(
+							link_info->vdev,
+							CM_OSIF_DISCONNECT,
+							REASON_UNSPEC_FAILURE);
+					if (status != QDF_STATUS_E_ALREADY && QDF_IS_STATUS_ERROR(status))
+						wlan_hdd_cm_issue_disconnect(
+								link_info,
+								REASON_UNSPEC_FAILURE,
+								false);
+					hdd_set_vdev_phy_mode(adapter,
+							      vendor_phy_mode);
 					sta_ctx->reg_phymode = csr_phy_mode;
 				} else {
 					hdd_debug("Remain on current channel but update tx power");
 					wlan_reg_update_tx_power_on_ctry_change(
-							pdev,
-							adapter->vdev_id);
+							    pdev,
+							    link_info->vdev_id);
 				}
+				break;
+			default:
+				break;
 			}
-			break;
-		default:
-			break;
 		}
 		/* dev_put has to be done here */
 		hdd_adapter_dev_put_debug(adapter, dbgid);
@@ -1653,8 +1779,7 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 
 /**
  * hdd_restart_sap_with_new_phymode() - restart the SAP with the new phymode
- * @hdd_ctx: Global HDD context
- * @adapter: HDD vdev context
+ * @link_info: Link info pointer in HDD adapter.
  * @sap_config: sap configuration pointer
  * @csr_phy_mode: phymode to restart SAP with
  *
@@ -1663,22 +1788,26 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
  *
  * Return: none
  */
-static void hdd_restart_sap_with_new_phymode(struct hdd_context *hdd_ctx,
-					     struct hdd_adapter *adapter,
-					     struct sap_config *sap_config,
-					     eCsrPhyMode csr_phy_mode)
+static void
+hdd_restart_sap_with_new_phymode(struct wlan_hdd_link_info *link_info,
+				 struct sap_config *sap_config,
+				 eCsrPhyMode csr_phy_mode)
 {
+	struct hdd_adapter *adapter = link_info->adapter;
+	struct hdd_context *hdd_ctx = adapter->hdd_ctx;
 	struct hdd_hostapd_state *hostapd_state = NULL;
 	struct sap_context *sap_ctx = NULL;
 	QDF_STATUS status;
 
-	hostapd_state = WLAN_HDD_GET_HOSTAP_STATE_PTR(adapter);
-	sap_ctx = WLAN_HDD_GET_SAP_CTX_PTR(adapter);
+	hostapd_state = WLAN_HDD_GET_HOSTAP_STATE_PTR(link_info);
+	sap_ctx = WLAN_HDD_GET_SAP_CTX_PTR(link_info);
 
-	if (!test_bit(SOFTAP_BSS_STARTED, &adapter->event_flags)) {
+	mutex_lock(&hdd_ctx->sap_lock);
+	if (!test_bit(SOFTAP_BSS_STARTED, &link_info->link_flags)) {
 		sap_config->sap_orig_hw_mode = sap_config->SapHw_mode;
 		sap_config->SapHw_mode = csr_phy_mode;
 		hdd_err("Can't restart AP because it is not started");
+		mutex_unlock(&hdd_ctx->sap_lock);
 		return;
 	}
 
@@ -1686,25 +1815,26 @@ static void hdd_restart_sap_with_new_phymode(struct hdd_context *hdd_ctx,
 	status = wlansap_stop_bss(sap_ctx);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		hdd_err("SAP Stop Bss fail");
+		mutex_unlock(&hdd_ctx->sap_lock);
 		return;
 	}
 	status = qdf_wait_single_event(&hostapd_state->qdf_stop_bss_event,
 				       SME_CMD_STOP_BSS_TIMEOUT);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		hdd_err("SAP Stop timeout");
+		mutex_unlock(&hdd_ctx->sap_lock);
 		return;
 	}
 
 	sap_config->chan_freq =
-		wlansap_get_safe_channel_from_pcl_and_acs_range(sap_ctx);
+		wlansap_get_safe_channel_from_pcl_and_acs_range(sap_ctx, NULL);
 
 	sap_config->sap_orig_hw_mode = sap_config->SapHw_mode;
 	sap_config->SapHw_mode = csr_phy_mode;
 
-	mutex_lock(&hdd_ctx->sap_lock);
 	qdf_event_reset(&hostapd_state->qdf_event);
 	status = wlansap_start_bss(sap_ctx, hdd_hostapd_sap_event_cb,
-				   sap_config, adapter->dev);
+				   sap_config);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		mutex_unlock(&hdd_ctx->sap_lock);
 		hdd_err("SAP Start Bss fail");
@@ -1739,50 +1869,53 @@ static void hdd_country_change_update_sap(struct hdd_context *hdd_ctx)
 	qdf_freq_t oper_freq;
 	eCsrPhyMode csr_phy_mode;
 	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_COUNTRY_CHANGE_UPDATE_SAP;
+	struct wlan_hdd_link_info *link_info;
 
 	pdev = hdd_ctx->pdev;
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   dbgid) {
-		oper_freq = hdd_get_adapter_home_channel(adapter);
+		hdd_adapter_for_each_active_link_info(adapter, link_info) {
+			oper_freq = hdd_get_link_info_home_channel(link_info);
 
-		switch (adapter->device_mode) {
-		case QDF_P2P_GO_MODE:
-			policy_mgr_check_sap_restart(hdd_ctx->psoc,
-						     adapter->vdev_id);
-			break;
-		case QDF_SAP_MODE:
-			if (!test_bit(SOFTAP_INIT_DONE,
-				      &adapter->event_flags)) {
-				hdd_info("AP is not started yet");
+			switch (adapter->device_mode) {
+			case QDF_P2P_GO_MODE:
+				policy_mgr_check_sap_restart(hdd_ctx->psoc,
+							     link_info->vdev_id);
 				break;
-			}
-			sap_config = &adapter->session.ap.sap_config;
-			reg_phy_mode = csr_convert_to_reg_phy_mode(
-						sap_config->sap_orig_hw_mode,
-						oper_freq);
-			new_phy_mode = wlan_reg_get_max_phymode(pdev,
+			case QDF_SAP_MODE:
+				if (!test_bit(SOFTAP_INIT_DONE,
+					      &link_info->link_flags)) {
+					hdd_info("AP is not started yet");
+					break;
+				}
+				sap_config = &link_info->session.ap.sap_config;
+				reg_phy_mode = csr_convert_to_reg_phy_mode(
+						    sap_config->sap_orig_hw_mode,
+						    oper_freq);
+				new_phy_mode = wlan_reg_get_max_phymode(pdev,
 								reg_phy_mode,
 								oper_freq);
-			csr_phy_mode =
-				csr_convert_from_reg_phy_mode(new_phy_mode);
-			phy_changed = (csr_phy_mode != sap_config->SapHw_mode);
+				csr_phy_mode =
+					csr_convert_from_reg_phy_mode(new_phy_mode);
+				phy_changed =
+					(csr_phy_mode != sap_config->SapHw_mode);
 
-			if (phy_changed)
-				hdd_restart_sap_with_new_phymode(hdd_ctx,
-								 adapter,
-								 sap_config,
-								 csr_phy_mode);
-			else
-				policy_mgr_check_sap_restart(hdd_ctx->psoc,
-							     adapter->vdev_id);
+				if (phy_changed)
+					hdd_restart_sap_with_new_phymode(link_info,
+									 sap_config,
+									 csr_phy_mode);
+				else
+					policy_mgr_check_sap_restart(
+							hdd_ctx->psoc,
+							link_info->vdev_id);
 				hdd_debug("Update tx power due to ctry change");
 				wlan_reg_update_tx_power_on_ctry_change(
-							pdev,
-							adapter->vdev_id);
-			break;
-		default:
-			break;
+						    pdev, link_info->vdev_id);
+				break;
+			default:
+				break;
+			}
 		}
 		/* dev_put has to be done here */
 		hdd_adapter_dev_put_debug(adapter, dbgid);
@@ -1799,7 +1932,7 @@ static void __hdd_country_change_work_handle(struct hdd_context *hdd_ctx)
 	sme_generic_change_country_code(hdd_ctx->mac_handle,
 					hdd_ctx->reg.alpha2);
 
-	qdf_event_set(&hdd_ctx->regulatory_update_event);
+	qdf_event_set_all(&hdd_ctx->regulatory_update_event);
 	qdf_mutex_acquire(&hdd_ctx->regulatory_status_lock);
 	hdd_ctx->is_regulatory_update_in_progress = false;
 	qdf_mutex_release(&hdd_ctx->regulatory_status_lock);
@@ -1825,6 +1958,16 @@ static void hdd_handle_country_change_work_error(struct hdd_context *hdd_ctx,
 		qdf_sched_work(0, &hdd_ctx->country_change_work);
 	} else {
 		hdd_err("can not handle country change %d", errno);
+		/**
+		 * The error -ENODEV occurs if the HDD context is null or
+		 * the driver is unloading; hence, return.
+		 */
+		if (errno == -ENODEV)
+			return;
+		qdf_event_set_all(&hdd_ctx->regulatory_update_event);
+		qdf_mutex_acquire(&hdd_ctx->regulatory_status_lock);
+		hdd_ctx->is_regulatory_update_in_progress = false;
+		qdf_mutex_release(&hdd_ctx->regulatory_status_lock);
 	}
 }
 
@@ -1870,16 +2013,31 @@ static void hdd_regulatory_dyn_cbk(struct wlan_objmgr_psoc *psoc,
 	struct hdd_context *hdd_ctx;
 	enum country_src cc_src;
 	uint8_t alpha2[REG_ALPHA2_LEN + 1];
+	bool nb_flag;
+	bool reg_flag;
 
 	pdev_priv = wlan_pdev_get_ospriv(pdev);
+	if (!pdev_priv) {
+		hdd_err("pdev_priv null");
+		return;
+	}
 	wiphy = pdev_priv->wiphy;
 	hdd_ctx = wiphy_priv(wiphy);
+
+	nb_flag = ucfg_mlme_get_coex_unsafe_chan_nb_user_prefer_for_sap(
+								hdd_ctx->psoc);
+	reg_flag = ucfg_mlme_get_coex_unsafe_chan_reg_disable(hdd_ctx->psoc);
+
+	if (avoid_freq_ind && nb_flag && reg_flag)
+		goto sync_chanlist;
 
 	if (avoid_freq_ind) {
 		hdd_ch_avoid_ind(hdd_ctx, &avoid_freq_ind->chan_list,
 				 &avoid_freq_ind->freq_list);
 		return;
 	}
+
+sync_chanlist:
 
 	hdd_debug("process channel list update from regulatory");
 	hdd_regulatory_chanlist_dump(chan_list);
@@ -1897,7 +2055,7 @@ static void hdd_regulatory_dyn_cbk(struct wlan_objmgr_psoc *psoc,
 #if defined CFG80211_USER_HINT_CELL_BASE_SELF_MANAGED || \
 	    (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0))
 	if (wiphy->registered)
-		hdd_send_wiphy_regd_sync_event(hdd_ctx);
+		hdd_send_wiphy_regd_sync_event(hdd_ctx, false);
 #endif
 
 	hdd_config_tdls_with_band_switch(hdd_ctx);
@@ -1978,7 +2136,7 @@ int hdd_regulatory_init(struct hdd_context *hdd_ctx, struct wiphy *wiphy)
 	fill_wiphy_band_channels(wiphy, cur_chan_list, NL80211_BAND_2GHZ);
 	fill_wiphy_band_channels(wiphy, cur_chan_list, NL80211_BAND_5GHZ);
 	fill_wiphy_6ghz_band_channels(wiphy, cur_chan_list);
-	qdf_mem_zero(hdd_ctx->reg.alpha2, REG_ALPHA2_LEN + 1);
+	ucfg_reg_get_current_country(hdd_ctx->psoc, hdd_ctx->reg.alpha2);
 
 	qdf_mem_free(cur_chan_list);
 	return 0;
@@ -2041,3 +2199,39 @@ void hdd_update_regdb_offload_config(struct hdd_context *hdd_ctx)
 	hdd_debug("Ignore regdb offload Indication from FW");
 	ucfg_set_ignore_fw_reg_offload_ind(hdd_ctx->psoc);
 }
+
+void hdd_remove_vlp_depriority_channels(struct wlan_objmgr_pdev *pdev,
+					uint16_t *ch_freq_list,
+					uint32_t *num_channels)
+{
+	uint32_t num_chan_temp = 0;
+	uint16_t i;
+	uint8_t country[REG_ALPHA2_LEN + 1];
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc)
+		return;
+
+	if (!(*num_channels > 1))
+		return;
+
+	ucfg_reg_get_current_country(psoc, country);
+	if (!ucfg_reg_get_num_rules_of_ap_pwr_type(pdev,
+						   REG_VERY_LOW_POWER_AP)) {
+		hdd_debug("Current country %.2s don't support VLP", country);
+		return;
+	}
+
+	for (i = 0; i < *num_channels; i++) {
+		if (ucfg_reg_is_vlp_depriority_freq(pdev,
+						    ch_freq_list[i])) {
+			hdd_nofl_debug("skip freq %u", ch_freq_list[i]);
+			continue;
+		}
+		ch_freq_list[num_chan_temp++] = ch_freq_list[i];
+	}
+
+	*num_channels = num_chan_temp;
+}
+

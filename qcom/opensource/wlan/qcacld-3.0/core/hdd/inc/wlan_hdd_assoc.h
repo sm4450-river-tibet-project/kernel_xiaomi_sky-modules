@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -65,17 +65,22 @@ enum peer_status {
  * struct hdd_conn_flag - connection flags
  * @ht_present: ht element present or not
  * @vht_present: vht element present or not
+ * @eht_present: eht element present or not
  * @hs20_present: hs20 element present or not
  * @ht_op_present: ht operation present or not
  * @vht_op_present: vht operation present or not
+ * @he_present: he operation present or not
+ * @eht_op_present: eht operation present or not
  */
 struct hdd_conn_flag {
 	uint8_t ht_present:1;
 	uint8_t vht_present:1;
+	uint8_t eht_present:1;
 	uint8_t hs20_present:1;
 	uint8_t ht_op_present:1;
 	uint8_t vht_op_present:1;
-	uint8_t reserved:3;
+	uint8_t he_present:1;
+	uint8_t eht_op_present:1;
 };
 
 /*defines for tx_BF_cap_info */
@@ -117,7 +122,7 @@ struct hdd_conn_flag {
  * struct hdd_connection_info - structure to store connection information
  * @conn_state: connection state of the NIC
  * @bssid: BSSID
- * @SSID: SSID Info
+ * @ssid: SSID Info
  * @peer_macaddr:Peer Mac Address of the IBSS Stations
  * @auth_type: Auth Type
  * @uc_encrypt_type: Unicast Encryption Type
@@ -134,8 +139,12 @@ struct hdd_conn_flag {
  * @noise: holds noise information
  * @ht_caps: holds ht capabilities info
  * @vht_caps: holds vht capabilities info
- * @hs20vendor_ie: holds passpoint/hs20 info
  * @conn_flag: flag conn info params is present or not
+ * @hs20vendor_ie: holds passpoint/hs20 info
+ * @ht_operation: HT operation info
+ * @vht_operation: VHT operation info
+ * @he_operation: HE operation info
+ * @he_oper_len: length of @he_operation
  * @roam_count: roaming counter
  * @signal: holds rssi info
  * @assoc_status_code: holds assoc fail reason
@@ -148,6 +157,11 @@ struct hdd_conn_flag {
  * @max_tx_bitrate: Max tx bitrate supported by the AP
  * to which currently sta is connected.
  * @prev_ap_bcn_ie: ap beacon IE information to which sta is currently connected
+ * @ieee_link_id: AP Link Id valid for MLO connection
+ * @mld_addr: AP MLD addr for MLO connection
+ * @eht_operation: EHT operation info
+ * @eht_oper_len: length of @eht_operation
+ * @ap_nss: AP advertised nss
  */
 struct hdd_connection_info {
 	eConnectionState conn_state;
@@ -188,12 +202,23 @@ struct hdd_connection_info {
 	enum phy_ch_width ch_width;
 	struct rate_info max_tx_bitrate;
 	struct element_info prev_ap_bcn_ie;
+#ifdef WLAN_FEATURE_11BE_MLO
+	int32_t ieee_link_id;
+	struct qdf_mac_addr mld_addr;
+#endif
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)) && \
+	defined(WLAN_FEATURE_11BE)
+	struct ieee80211_eht_operation eht_operation;
+	uint32_t eht_oper_len;
+#endif
+	uint8_t ap_nss;
 };
 
 /* Forward declarations */
 struct hdd_adapter;
 struct hdd_station_ctx;
 struct hdd_context;
+struct wlan_hdd_link_info;
 
 /*
  * hdd_is_fils_connection: API to determine if connection is FILS
@@ -207,7 +232,7 @@ bool hdd_is_fils_connection(struct hdd_context *hdd_ctx,
 
 /**
  * hdd_conn_set_authenticated() - set authentication state
- * @adapter: pointer to the adapter
+ * @link_info: Link info pointer in HDD adapter
  * @auth_state: authentication state
  *
  * This function updates the global HDD station context
@@ -216,8 +241,8 @@ bool hdd_is_fils_connection(struct hdd_context *hdd_ctx,
  *
  * Return: none
  */
-void
-hdd_conn_set_authenticated(struct hdd_adapter *adapter, uint8_t auth_state);
+void hdd_conn_set_authenticated(struct wlan_hdd_link_info *link_info,
+				uint8_t auth_state);
 
 /**
  * hdd_conn_set_connection_state() - set connection state
@@ -233,22 +258,23 @@ void hdd_conn_set_connection_state(struct hdd_adapter *adapter,
 
 /**
  * hdd_conn_get_connected_band() - get current connection radio band
- * @adapter: HDD adapter
+ * @link_info: pointer to the link_info structure
  *
  * Return: BAND_2G or BAND_5G based on current AP connection
  *      BAND_ALL if not connected
  */
-enum band_info hdd_conn_get_connected_band(struct hdd_adapter *adapter);
+enum band_info
+hdd_conn_get_connected_band(struct wlan_hdd_link_info *link_info);
 
 /**
  * hdd_get_sta_connection_in_progress() - get STA for which connection
  *                                        is in progress
  * @hdd_ctx: hdd context
  *
- * Return: hdd adapter for which connection is in progress
+ * Return: Link info pointer in adapter for which connection is in progress
  */
-struct hdd_adapter *hdd_get_sta_connection_in_progress(
-			struct hdd_context *hdd_ctx);
+struct wlan_hdd_link_info *
+hdd_get_sta_connection_in_progress(struct hdd_context *hdd_ctx);
 
 /**
  * hdd_abort_ongoing_sta_connection() - Disconnect the sta for which the
@@ -261,6 +287,16 @@ struct hdd_adapter *hdd_get_sta_connection_in_progress(
 void hdd_abort_ongoing_sta_connection(struct hdd_context *hdd_ctx);
 
 /**
+ * hdd_abort_ongoing_sta_sae_connection() - Disconnect the sta for which the
+ * sae connection is in progress.
+ *
+ * @hdd_ctx: hdd context
+ *
+ * Return: none
+ */
+void hdd_abort_ongoing_sta_sae_connection(struct hdd_context *hdd_ctx);
+
+/**
  * hdd_is_any_sta_connected() - check if any sta in connected state
  * @hdd_ctx: hdd context
  *
@@ -269,8 +305,29 @@ void hdd_abort_ongoing_sta_connection(struct hdd_context *hdd_ctx);
 bool hdd_is_any_sta_connected(struct hdd_context *hdd_ctx);
 
 /**
+ * hdd_is_any_cli_connected() - check if any p2p client in connected state
+ * @hdd_ctx: hdd context
+ *
+ * Return: true if any connected p2p client
+ */
+bool hdd_is_any_cli_connected(struct hdd_context *hdd_ctx);
+
+/**
+ * hdd_get_first_connected_sta_cli_vdev_id() - check if any sta/cli in
+ * connected state and extract the vdev id of connected STA.
+ * @hdd_ctx: hdd context
+ * @vdev_id: pointer to vdev id
+ * @device_mode: STA or P2P CLI mode
+ *
+ * Return: QDF_STATUS enumeration
+ */
+QDF_STATUS hdd_get_first_connected_sta_cli_vdev_id(struct hdd_context *hdd_ctx,
+						   uint32_t *vdev_id,
+						   enum QDF_OPMODE device_mode);
+
+/**
  * hdd_sme_roam_callback() - hdd sme roam callback
- * @context: pointer to adapter context
+ * @context: pointer to link info context in HDD adapter
  * @roam_info: pointer to roam info
  * @roam_status: roam status
  * @roam_result: roam result
@@ -320,15 +377,16 @@ hdd_indicate_ese_bcn_report_no_results(const struct hdd_adapter *adapter,
 
 /**
  * hdd_change_peer_state() - change peer state
- * @adapter: HDD adapter
+ * @link_info: Link info pointer of VDEV in adapter
  * @peer_mac_addr: Peer MAC address
  * @sta_state: peer state
  *
  * Return: QDF status
  */
-QDF_STATUS hdd_change_peer_state(struct hdd_adapter *adapter,
+QDF_STATUS hdd_change_peer_state(struct wlan_hdd_link_info *link_info,
 				 uint8_t *peer_mac_addr,
 				 enum ol_txrx_peer_state sta_state);
+
 /**
  * hdd_update_dp_vdev_flags() - update datapath vdev flags
  * @cbk_data: callback data
@@ -345,13 +403,13 @@ QDF_STATUS hdd_update_dp_vdev_flags(void *cbk_data,
 
 /**
  * hdd_roam_register_sta() - register station
- * @adapter: pointer to adapter
+ * @link_info: Link info pointer in HDD adapter
  * @bssid: bssid of the connection
  * @is_auth_required: is upper layer authenticatoin required
  *
  * Return: QDF_STATUS enumeration
  */
-QDF_STATUS hdd_roam_register_sta(struct hdd_adapter *adapter,
+QDF_STATUS hdd_roam_register_sta(struct wlan_hdd_link_info *link_info,
 				 struct qdf_mac_addr *bssid,
 				 bool is_auth_required);
 
@@ -362,7 +420,7 @@ QDF_STATUS hdd_roam_register_sta(struct hdd_adapter *adapter,
  *
  * This information is passed to iwconfig later. The peer that joined
  * last is passed as information to iwconfig.
-
+ *
  * Return: true if success, false otherwise
  */
 bool hdd_save_peer(struct hdd_station_ctx *sta_ctx,
@@ -392,11 +450,12 @@ void hdd_copy_ht_caps(struct ieee80211_ht_cap *hdd_ht_cap,
 
 /**
  * hdd_add_beacon_filter() - add beacon filter
- * @adapter: Pointer to the hdd adapter
+ * @hdd_ctx: hdd ctx
+ * @vdev_id: vdev to set it on
  *
  * Return: 0 on success and errno on failure
  */
-int hdd_add_beacon_filter(struct hdd_adapter *adapter);
+int hdd_add_beacon_filter(struct hdd_context *hdd_ctx, uint8_t vdev_id);
 
 /**
  * hdd_copy_vht_caps()- copy vht caps info from roam vht caps
@@ -411,25 +470,25 @@ void hdd_copy_vht_caps(struct ieee80211_vht_cap *hdd_vht_cap,
 
 /**
  * hdd_roam_profile_init() - initialize adapter roam profile
- * @adapter: The HDD adapter being initialized
+ * @link_info: Link info pointer in HDD adapter
  *
  * This function initializes the roam profile that is embedded within
  * the adapter.
  *
  * Return: void
  */
-void hdd_roam_profile_init(struct hdd_adapter *adapter);
+void hdd_roam_profile_init(struct wlan_hdd_link_info *link_info);
 
 /**
  * hdd_any_valid_peer_present() - Check if any valid peer is present
- * @adapter: The HDD adapter
+ * @link_info: Pointer of link_info in adapter struct
  *
  * Check if there is any peer present with non-zero mac address other than
  * broadcast address.
  *
  * Return: True if there is any valid peer present
  */
-bool hdd_any_valid_peer_present(struct hdd_adapter *adapter);
+bool hdd_any_valid_peer_present(struct wlan_hdd_link_info *link_info);
 
 /**
  * hdd_cm_register_cb() - Sets legacy callbacks to osif
@@ -442,7 +501,7 @@ bool hdd_any_valid_peer_present(struct hdd_adapter *adapter);
 QDF_STATUS hdd_cm_register_cb(void);
 
 /**
- * void hdd_cm_unregister_cb(void)() - Resets legacy callbacks to osif
+ * hdd_cm_unregister_cb - Resets legacy callbacks to osif
  *
  * API to reset legacy callbacks to osif
  * Context: Any context.
@@ -467,13 +526,15 @@ void hdd_conn_remove_connect_info(struct hdd_station_ctx *sta_ctx);
  */
 void hdd_clear_roam_profile_ie(struct hdd_adapter *adapter);
 
+
 /**
  * hdd_remove_beacon_filter() - remove beacon filter
- * @adapter: Pointer to the hdd adapter
+ * @hdd_ctx: Pointer to the hdd ctx
+ * @vdev_id: vdve id
  *
  * Return: 0 on success and errno on failure
  */
-int hdd_remove_beacon_filter(struct hdd_adapter *adapter);
+int hdd_remove_beacon_filter(struct hdd_context *hdd_ctx, uint8_t vdev_id);
 
 /**
  * hdd_copy_ht_operation()- copy HT operation element to
@@ -496,6 +557,30 @@ void hdd_copy_ht_operation(struct hdd_station_ctx *hdd_sta_ctx,
  */
 void hdd_copy_vht_operation(struct hdd_station_ctx *hdd_sta_ctx,
 			    tDot11fIEVHTOperation *vht_ops);
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)) && \
+	defined(WLAN_FEATURE_11BE)
+/**
+ * hdd_copy_eht_operation()- copy EHT operations element to
+ * hdd station context.
+ * @hdd_sta_ctx: pointer to hdd station context
+ * @eht_ops: pointer to eht operation
+ *
+ * Return: None
+ */
+void hdd_copy_eht_operation(struct hdd_station_ctx *hdd_sta_ctx,
+			    tDot11fIEeht_op *eht_ops);
+
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)) && \
+	defined(WLAN_FEATURE_11BE)
+void hdd_copy_eht_operation(struct hdd_station_ctx *hdd_sta_ctx,
+			    tDot11fIEeht_op *eht_ops);
+#else
+static inline void hdd_copy_eht_operation(struct hdd_station_ctx *hdd_sta_ctx,
+					  tDot11fIEeht_op *eht_ops)
+{
+}
+#endif
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)) && \
      defined(WLAN_FEATURE_11AX)

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -17,9 +17,9 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- /**
- * @file cdp_txrx_mon_struct.h
- * @brief Define the monitor mode API structure
+/**
+ * DOC: cdp_txrx_mon_struct.h
+ * Define the monitor mode API structure
  * shared by data path and the OS interface module
  */
 
@@ -43,34 +43,62 @@
 /* This should align with nac mac type enumerations in ieee80211_ioctl.h */
 #define CDP_LITE_MON_PEER_MAC_TYPE_CLIENT 2
 
-/* lite mon frame levels */
+/**
+ * enum cdp_lite_mon_legacy_filter - legacy filters for tx/rx
+ * @LEGACY_FILTER_DISABLED: No filter / filter disabled
+ * @LEGACY_FILTER_MCOPY: M_Copy filter
+ * @LEGACY_FILTER_TX_CAPTURE: Tx_Capture filter
+ * @LEGACY_FILTER_RX_ENH_CAPTURE: Rx Enhance capture filter
+ * @LEGACY_FILTER_ADV_MON_FILTER: Advance Monitor filter
+ *
+ * Use to identify which filter is currently enabled using lite mon
+ */
+enum cdp_lite_mon_legacy_filter {
+	LEGACY_FILTER_DISABLED = 0,
+	LEGACY_FILTER_MCOPY = 1,
+	LEGACY_FILTER_TX_CAPTURE = 2,
+	LEGACY_FILTER_RX_ENH_CAPTURE = 3,
+	LEGACY_FILTER_ADV_MON_FILTER = 4,
+};
+
+/**
+ * enum cdp_lite_mon_level- lite mon frame levels
+ * @CDP_LITE_MON_LEVEL_INVALID: level invalid
+ * @CDP_LITE_MON_LEVEL_MSDU: level msdu
+ * @CDP_LITE_MON_LEVEL_MPDU: level mpdu
+ * @CDP_LITE_MON_LEVEL_PPDU: level ppdu
+ */
 enum cdp_lite_mon_level {
-	/* level invalid */
 	CDP_LITE_MON_LEVEL_INVALID = 0,
-	/* level msdu */
 	CDP_LITE_MON_LEVEL_MSDU = 1,
-	/* level mpdu */
 	CDP_LITE_MON_LEVEL_MPDU = 2,
-	/* level ppdu */
 	CDP_LITE_MON_LEVEL_PPDU = 3,
 };
 
-/* lite mon peer action */
+/**
+ * enum cdp_lite_mon_peer_action- lite mon peer action
+ * @CDP_LITE_MON_PEER_ADD: peer add
+ * @CDP_LITE_MON_PEER_REMOVE: peer remove
+ */
 enum cdp_lite_mon_peer_action {
-	/* peer add */
 	CDP_LITE_MON_PEER_ADD = 0,
-	/* peer remove */
 	CDP_LITE_MON_PEER_REMOVE = 1,
 };
 
-/* lite mon config direction */
+/**
+ * enum cdp_lite_mon_direction - lite mon config direction
+ * @CDP_LITE_MON_DIRECTION_RX: lite mon config direction rx
+ * @CDP_LITE_MON_DIRECTION_TX: lite mon config direction tx
+ */
 enum cdp_lite_mon_direction {
-	/* lite mon config direction rx */
 	CDP_LITE_MON_DIRECTION_RX = 1,
-	/* lite mon config direction tx */
 	CDP_LITE_MON_DIRECTION_TX = 2,
 };
 #endif
+/* MU max user to sniff */
+#define CDP_MU_SNIF_USER_MAX 4
+/* EHT max type and compression mode */
+#define CDP_EHT_TYPE_MODE_MAX 3
 /* Same as MAX_20MHZ_SEGMENTS */
 #define CDP_MAX_20MHZ_SEGS 16
 /* Same as MAX_ANTENNA_EIGHT */
@@ -130,6 +158,9 @@ enum {
 	CDP_PKT_TYPE_HT,
 	CDP_PKT_TYPE_VHT,
 	CDP_PKT_TYPE_HE,
+	CDP_PKT_TYPE_EHT,
+	CDP_PKT_TYPE_NO_SUP,
+	CDP_PKT_TYPE_MAX,
 };
 
 enum {
@@ -144,6 +175,13 @@ enum {
 	CDP_RX_TYPE_MU_MIMO,
 	CDP_RX_TYPE_MU_OFDMA,
 	CDP_RX_TYPE_MU_OFDMA_MIMO,
+	CDP_RX_TYPE_MAX,
+};
+
+enum {
+	CDP_MU_TYPE_DL = 0,
+	CDP_MU_TYPE_UL,
+	CDP_MU_TYPE_MAX,
 };
 
 /*
@@ -277,7 +315,7 @@ enum {
 };
 
 #ifdef QCA_UNDECODED_METADATA_SUPPORT
-/**
+/*
  * enum cdp_mon_phyrx_abort_reason_code: Phy err code to store the reason
  * why PHY generated an abort request.
  */
@@ -360,11 +398,22 @@ enum cdp_mon_phyrx_abort_reason_code {
  * @status_ppdu_compl: status ring matching start and end count on PPDU
  * @status_ppdu_start_mis: status ring missing start TLV count on PPDU
  * @status_ppdu_end_mis: status ring missing end TLV count on PPDU
+ * @mpdu_cnt_fcs_ok: MPDU ok count per pkt and reception type DL-UL and user
+ * @mpdu_cnt_fcs_err: MPDU err count per pkt and reception type DL-UL and user
+ * @ppdu_eht_type_mode: PPDU count per type compression mode and DL-UL
+ * @end_user_stats_cnt: PPDU end user TLV count
+ * @start_user_info_cnt: PPDU start user info TLV count
  * @status_ppdu_done: status ring PPDU done TLV count
  * @dest_ppdu_done: destination ring PPDU count
  * @dest_mpdu_done: destination ring MPDU count
+ * @dest_mpdu_drop:
  * @dup_mon_linkdesc_cnt: duplicate link descriptor indications from HW
  * @dup_mon_buf_cnt: duplicate buffer indications from HW
+ * @dup_mon_sw_desc: Duplicate sw desc from HW
+ * @stat_ring_ppdu_id_hist:
+ * @dest_ring_ppdu_id_hist:
+ * @ppdu_id_hist_idx:
+ * @mon_rx_dest_stuck:
  * @tlv_tag_status_err: status not correct in the tlv tag
  * @status_buf_done_war: Number of status ring buffers for which DMA not done
  *  WAR is applied.
@@ -378,22 +427,35 @@ enum cdp_mon_phyrx_abort_reason_code {
  * @dest_ppdu_drop: Number of ppdu dropped from monitor destination ring
  * @mon_link_desc_invalid: msdu link desc invalid count
  * @mon_rx_desc_invalid: rx_desc invalid count
+ * @mon_nbuf_sanity_err:
  * @mpdu_ppdu_id_mismatch_drop: mpdu's ppdu id did not match destination
  *  ring ppdu id
  * @mpdu_decap_type_invalid: mpdu decap type invalid count
  * @rx_undecoded_count: Received undecoded frame count
  * @rx_undecoded_error: Rx undecoded errors
  * @rx_hdr_not_received: Rx HDR not received for MPDU
+ * @invalid_dma_length: Invalid length received for packet buffer
  * @parent_buf_alloc: Numder of parent nbuf allocated for MPDU
  * @parent_buf_free: Number of parent nbuf freed
  * @pkt_buf_count: Number of packet buffers received
- * @mpdus_to_stack: Number of MPDUs delivered to stack
+ * @mpdus_buf_to_stack: Number of MPDUs delivered to stack
  * @status_buf_count: Number of status buffer received
  * @empty_desc_ppdu: Number of empty desc received
  * @total_ppdu_info_enq: Number of PPDUs enqueued to wq
  * @total_ppdu_info_drop: Number of PPDUs dropped
  * @total_ppdu_info_alloc: Number of PPDU info allocated
  * @total_ppdu_info_free: Number of PPDU info freed
+ * @ppdu_drop_cnt: Total PPDU drop count
+ * @mpdu_drop_cnt: Total MPDU drop count
+ * @end_of_ppdu_drop_cnt: Total end of ppdu drop count
+ * @tlv_drop_cnt: TLV drop count
+ * @rx_hdr_invalid_cnt: Rx header invalid count
+ * @null_status_desc: NULL packet desc count
+ * @null_pkt_desc: NULL packet desc count
+ * @desc_magic_mismatch: desc magic number mismatch count;
+ * @null_pkt_addr: NULL packet address count;
+ * @pending_desc_count: Pending desc_count during pdev deinit
+ * @nbuf_alloc_fail_cnt: nbuf alloc failure count
  */
 struct cdp_pdev_mon_stats {
 #ifndef REMOVE_MON_DBG_STATS
@@ -404,12 +466,20 @@ struct cdp_pdev_mon_stats {
 	uint32_t status_ppdu_start_mis;
 	uint32_t status_ppdu_end_mis;
 #endif
+	uint32_t mpdu_cnt_fcs_ok[CDP_PKT_TYPE_MAX][CDP_RX_TYPE_MAX]
+				[CDP_MU_TYPE_MAX][CDP_MU_SNIF_USER_MAX];
+	uint32_t mpdu_cnt_fcs_err[CDP_PKT_TYPE_MAX][CDP_RX_TYPE_MAX]
+				 [CDP_MU_TYPE_MAX][CDP_MU_SNIF_USER_MAX];
+	uint32_t ppdu_eht_type_mode[CDP_EHT_TYPE_MODE_MAX][CDP_MU_TYPE_MAX];
+	uint32_t end_user_stats_cnt;
+	uint32_t start_user_info_cnt;
 	uint32_t status_ppdu_done;
 	uint32_t dest_ppdu_done;
 	uint32_t dest_mpdu_done;
 	uint32_t dest_mpdu_drop;
 	uint32_t dup_mon_linkdesc_cnt;
 	uint32_t dup_mon_buf_cnt;
+	uint32_t dup_mon_sw_desc;
 	uint32_t stat_ring_ppdu_id_hist[MAX_PPDU_ID_HIST];
 	uint32_t dest_ring_ppdu_id_hist[MAX_PPDU_ID_HIST];
 	uint32_t ppdu_id_hist_idx;
@@ -432,6 +502,7 @@ struct cdp_pdev_mon_stats {
 	uint32_t rx_undecoded_error[CDP_PHYRX_ERR_MAX];
 #endif
 	uint32_t rx_hdr_not_received;
+	uint32_t invalid_dma_length;
 	uint32_t parent_buf_alloc;
 	uint32_t parent_buf_free;
 	uint32_t pkt_buf_count;
@@ -442,11 +513,22 @@ struct cdp_pdev_mon_stats {
 	uint32_t total_ppdu_info_drop;
 	uint32_t total_ppdu_info_alloc;
 	uint32_t total_ppdu_info_free;
+	uint32_t ppdu_drop_cnt;
+	uint32_t mpdu_drop_cnt;
+	uint32_t end_of_ppdu_drop_cnt;
+	uint32_t tlv_drop_cnt;
+	uint32_t rx_hdr_invalid_cnt;
+	uint32_t null_status_desc;
+	uint32_t null_pkt_desc;
+	uint32_t desc_magic_mismatch;
+	uint32_t null_pkt_addr;
+	uint32_t pending_desc_count;
+	uint32_t nbuf_alloc_fail_cnt;
 };
 
 #ifdef QCA_SUPPORT_LITE_MONITOR
 /**
- * cdp_lite_mon_filter_config - lite mon set/get filter config
+ * struct cdp_lite_mon_filter_config - lite mon set/get filter config
  * @direction: direction tx/rx
  * @disable: disables lite mon
  * @level: MSDU/MPDU/PPDU levels
@@ -457,6 +539,7 @@ struct cdp_pdev_mon_stats {
  * @len: mgmt/ctrl/data frame lens
  * @debug: debug options
  * @vdev_id: output vdev id
+ * @legacy_filter_enabled: legacy filter currently enabled
  */
 struct cdp_lite_mon_filter_config {
 	uint8_t direction;
@@ -469,10 +552,11 @@ struct cdp_lite_mon_filter_config {
 	uint16_t len[CDP_MON_FRM_TYPE_MAX];
 	uint8_t debug;
 	uint8_t vdev_id;
+	uint8_t legacy_filter_enabled;
 };
 
 /**
- * cdp_lite_mon_peer_config - lite mon set peer config
+ * struct cdp_lite_mon_peer_config - lite mon set peer config
  * @direction: direction tx/rx
  * @action: add/del
  * @vdev_id: peer vdev id
@@ -486,7 +570,7 @@ struct cdp_lite_mon_peer_config {
 };
 
 /**
- * cdp_lite_mon_peer_info - lite mon get peer config
+ * struct cdp_lite_mon_peer_info - lite mon get peer config
  * @direction: direction tx/rx
  * @count: no of peers
  * @mac: peer macs
@@ -513,7 +597,8 @@ enum cdp_channel_width {
 	CHAN_WIDTH_MAX,
 };
 
-/* struct cdp_rssi_temp_off_param_dp
+/**
+ * struct cdp_rssi_temp_off_param_dp
  * @rssi_temp_offset: Temperature based rssi offset , send every 30 secs
  */
 
@@ -521,14 +606,14 @@ struct cdp_rssi_temp_off_param_dp {
 	int32_t rssi_temp_offset;
 };
 
-/*
+/**
  * struct cdp_rssi_dbm_conv_param_dp
  * @curr_bw: Current bandwidth
  * @curr_rx_chainmask: Current rx chainmask
  * @xbar_config: 4 bytes, used for BB to RF Chain mapping
  * @xlna_bypass_offset: Low noise amplifier bypass offset
  * @xlna_bypass_threshold: Low noise amplifier bypass threshold
- * @nfHwDbm: HW noise floor in dBm per chain, per 20MHz subband
+ * @nf_hw_dbm: HW noise floor in dBm per chain, per 20MHz subband
  */
 struct cdp_rssi_dbm_conv_param_dp {
 	uint32_t curr_bw;
@@ -539,7 +624,7 @@ struct cdp_rssi_dbm_conv_param_dp {
 	int8_t nf_hw_dbm[CDP_MAX_NUM_ANTENNA][CDP_MAX_20MHZ_SEGS];
 };
 
-/*
+/**
  * struct cdp_rssi_db2dbm_param_dp
  * @pdev_id: pdev_id
  * @rssi_temp_off_present: to check temp offset values present or not
@@ -556,8 +641,8 @@ struct cdp_rssi_db2dbm_param_dp {
 	struct cdp_rssi_dbm_conv_param_dp rssi_dbm_param;
 };
 
-/*
- * enum cdp_mon_reap_source: trigger source of the reap timer of
+/**
+ * enum cdp_mon_reap_source - trigger source of the reap timer of
  * monitor status ring
  * @CDP_MON_REAP_SOURCE_PKTLOG: pktlog
  * @CDP_MON_REAP_SOURCE_CFR: CFR

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -25,14 +25,42 @@
 #include "wlan_mgmt_txrx_main_i.h"
 #include <qdf_util.h>
 #include <wlan_mlo_mgr_cmn.h>
+#include <wlan_mlo_mgr_setup.h>
+#include <qdf_platform.h>
+#include <qdf_types.h>
+#include "wlan_utility.h"
 
-static struct mgmt_rx_reo_context *g_rx_reo_ctx;
+static struct mgmt_rx_reo_context *g_rx_reo_ctx[WLAN_MAX_MLO_GROUPS];
 
-#define mgmt_rx_reo_get_context()        (g_rx_reo_ctx)
-#define mgmt_rx_reo_set_context(c)       (g_rx_reo_ctx = c)
+#define mgmt_rx_reo_get_context(_grp_id) (g_rx_reo_ctx[_grp_id])
+#define mgmt_rx_reo_set_context(grp_id, c)       (g_rx_reo_ctx[grp_id] = c)
 
 #define MGMT_RX_REO_PKT_CTR_HALF_RANGE (0x8000)
 #define MGMT_RX_REO_PKT_CTR_FULL_RANGE (MGMT_RX_REO_PKT_CTR_HALF_RANGE << 1)
+
+/**
+ * wlan_mgmt_rx_reo_get_ctx_from_pdev - Get MGMT Rx REO Context from pdev
+ * @pdev: Pointer to pdev structure object
+ *
+ * API to get the MGMT RX reo context of the pdev using the appropriate
+ * MLO group id.
+ *
+ * Return: Mgmt rx reo context for the pdev
+ */
+
+static inline struct mgmt_rx_reo_context*
+wlan_mgmt_rx_reo_get_ctx_from_pdev(struct wlan_objmgr_pdev *pdev)
+{
+	uint8_t ml_grp_id;
+
+	ml_grp_id = wlan_get_mlo_grp_id_from_pdev(pdev);
+	if (ml_grp_id >= WLAN_MAX_MLO_GROUPS) {
+		mgmt_rx_reo_err("REO context - Invalid ML Group ID");
+		return NULL;
+	}
+
+	return mgmt_rx_reo_get_context(ml_grp_id);
+}
 
 /**
  * mgmt_rx_reo_compare_pkt_ctrs_gte() - Compare given mgmt packet counters
@@ -104,11 +132,316 @@ mgmt_rx_reo_compare_global_timestamps_gte(uint32_t ts1, uint32_t ts2)
 	return delta <= MGMT_RX_REO_GLOBAL_TS_HALF_RANGE;
 }
 
+#ifdef WLAN_MGMT_RX_REO_ERROR_HANDLING
+/**
+ * handle_snapshot_sanity_failures() - Handle snapshot sanity failure
+ * @desc: Pointer to frame descriptor
+ * @link: Link ID
+ *
+ * API to handle snapshot sanity failure. Host drops management frames which
+ * results in snapshot sanity failure.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+handle_snapshot_sanity_failures(struct mgmt_rx_reo_frame_descriptor *desc,
+				uint8_t link)
+{
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	mgmt_rx_reo_debug_rl("Snapshot sanity check for link %u failed", link);
+
+	desc->drop = true;
+	desc->drop_reason = MGMT_RX_REO_SNAPSHOT_SANITY_FAILURE;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * handle_out_of_order_pkt_ctr() - Handle management frames with out of order
+ * packet counter values
+ * @desc: Pointer to frame descriptor
+ * @host_ss: Pointer to host snapshot
+ *
+ * API to handle management frames with out of order packet counter values.
+ * This API implements the design choice to drop management frames with packet
+ * counter value less than than or equal to the last management frame received
+ * in the same link.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+handle_out_of_order_pkt_ctr(struct mgmt_rx_reo_frame_descriptor *desc,
+			    struct mgmt_rx_reo_snapshot_params *host_ss)
+{
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!host_ss) {
+		mgmt_rx_reo_err("Mgmt Rx REO host snapshot is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	mgmt_rx_reo_debug_rl("Cur frame ctr <= last frame ctr for link = %u",
+			     mgmt_rx_reo_get_link_id(desc->rx_params));
+
+	desc->drop = true;
+	if (mgmt_rx_reo_get_pkt_counter(desc->rx_params) ==
+	    host_ss->mgmt_pkt_ctr)
+		desc->drop_reason = MGMT_RX_REO_DUPLICATE_PKT_CTR;
+	else
+		desc->drop_reason = MGMT_RX_REO_OUT_OF_ORDER_PKT_CTR;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * check_and_handle_zero_frame_duration() - Check and handle zero duration error
+ * @pdev: Pointer to pdev object
+ * @desc: Pointer to frame descriptor
+ *
+ * API to check for zero duration management frames. Host will be able to
+ * reorder such frames with the limitation that parallel rx detection may fail.
+ * Hence don't drop management frames with zero duration.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+check_and_handle_zero_frame_duration(struct wlan_objmgr_pdev *pdev,
+				     struct mgmt_rx_reo_frame_descriptor *desc)
+{
+	struct mgmt_rx_reo_params *reo_params;
+
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!desc->rx_params) {
+		mgmt_rx_reo_err("Mgmt Rx params is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_params = desc->rx_params->reo_params;
+	if (!reo_params) {
+		mgmt_rx_reo_err("Mgmt Rx REO params is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
+	    !mgmt_rx_reo_get_duration_us(desc->rx_params)) {
+		mgmt_rx_reo_debug_rl("0 dur: link= %u,valid= %u,ctr= %u,ts= %u",
+				     reo_params->link_id, reo_params->valid,
+				     reo_params->mgmt_pkt_ctr,
+				     reo_params->global_timestamp);
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * check_and_handle_invalid_reo_params() - Check and handle invalid reo
+ * parameters error
+ * @desc: Pointer to frame descriptor
+ *
+ * API to check for invalid reo parameter error. Host won't be able to reorder
+ * this frame and hence drop this frame.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+check_and_handle_invalid_reo_params(struct mgmt_rx_reo_frame_descriptor *desc)
+{
+	struct mgmt_rx_reo_params *reo_params;
+
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!desc->rx_params) {
+		mgmt_rx_reo_err("Mgmt Rx params is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_params = desc->rx_params->reo_params;
+	if (!reo_params) {
+		mgmt_rx_reo_err("Mgmt Rx REO params is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!reo_params->valid) {
+		mgmt_rx_reo_debug_rl("Invalid param: link= %u, ctr= %u, ts= %u",
+				     reo_params->link_id,
+				     reo_params->mgmt_pkt_ctr,
+				     reo_params->global_timestamp);
+		desc->drop = true;
+		desc->drop_reason = MGMT_RX_REO_INVALID_REO_PARAMS;
+
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+/**
+ * handle_snapshot_sanity_failures() - Handle snapshot sanity failure
+ * @desc: Pointer to frame descriptor
+ * @link: Link ID
+ *
+ * API to handle snapshot sanity failure. Host drops management frames which
+ * results in snapshot sanity failure.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+handle_snapshot_sanity_failures(struct mgmt_rx_reo_frame_descriptor *desc,
+				uint8_t link)
+{
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	mgmt_rx_reo_err_rl("Snapshot sanity check for link %u failed", link);
+
+	desc->drop = true;
+	desc->drop_reason = MGMT_RX_REO_SNAPSHOT_SANITY_FAILURE;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * handle_out_of_order_pkt_ctr() - Handle management frames with out of order
+ * packet counter values
+ * @desc: Pointer to frame descriptor
+ * @host_ss: Pointer to host snapshot
+ *
+ * API to handle management frames with out of order packet counter values.
+ * This API implements the design choice to assert on reception of management
+ * frames with packet counter value less than than or equal to the last
+ * management frame received in the same link.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+handle_out_of_order_pkt_ctr(struct mgmt_rx_reo_frame_descriptor *desc,
+			    struct mgmt_rx_reo_snapshot_params *host_ss)
+{
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	mgmt_rx_reo_err_rl("Cur frame ctr <= last frame ctr for link = %u",
+			   mgmt_rx_reo_get_link_id(desc->rx_params));
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+/**
+ * check_and_handle_zero_frame_duration() - Check and handle zero duration error
+ * @pdev: Pointer to pdev object
+ * @desc: Pointer to frame descriptor
+ *
+ * API to check for zero duration management frames and assert.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+check_and_handle_zero_frame_duration(struct wlan_objmgr_pdev *pdev,
+				     struct mgmt_rx_reo_frame_descriptor *desc)
+{
+	struct mgmt_rx_reo_params *reo_params;
+
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!desc->rx_params) {
+		mgmt_rx_reo_err("Mgmt Rx params is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_params = desc->rx_params->reo_params;
+	if (!reo_params) {
+		mgmt_rx_reo_err("Mgmt Rx REO params is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
+	    !mgmt_rx_reo_get_duration_us(desc->rx_params)) {
+		mgmt_rx_reo_err_rl("0 dur: link= %u,valid= %u,ctr= %u,ts= %u",
+				   reo_params->link_id, reo_params->valid,
+				   reo_params->mgmt_pkt_ctr,
+				   reo_params->global_timestamp);
+		mgmt_rx_reo_err("Triggering self recovery, zero duration pkt");
+		qdf_trigger_self_recovery(wlan_pdev_get_psoc(pdev),
+					  QDF_MGMT_RX_REO_ZERO_DURATION_PKT);
+
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * check_and_handle_invalid_reo_params() - Check and handle invalid reo
+ * parameters error
+ * @desc: Pointer to frame descriptor
+ *
+ * API to check for invalid reo parameter error. Host won't be able to reorder
+ * this frame and hence drop this frame.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+check_and_handle_invalid_reo_params(struct mgmt_rx_reo_frame_descriptor *desc)
+{
+	struct mgmt_rx_reo_params *reo_params;
+
+	if (!desc) {
+		mgmt_rx_reo_err("Mgmt Rx REO frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!desc->rx_params) {
+		mgmt_rx_reo_err("Mgmt Rx params is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_params = desc->rx_params->reo_params;
+	if (!reo_params) {
+		mgmt_rx_reo_err("Mgmt Rx REO params is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!reo_params->valid) {
+		mgmt_rx_reo_err_rl("Invalid params: link= %u, ctr= %u, ts= %u",
+				   reo_params->link_id,
+				   reo_params->mgmt_pkt_ctr,
+				   reo_params->global_timestamp);
+		desc->drop = true;
+		desc->drop_reason = MGMT_RX_REO_INVALID_REO_PARAMS;
+
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* WLAN_MGMT_RX_REO_ERROR_HANDLING */
+
 /**
  * mgmt_rx_reo_is_stale_frame()- API to check whether the given management frame
  * is stale
- * @ts_last_released_frame: pointer to global time stamp of the last frame
- * removed from the reorder list
+ * @last_delivered_frame: pointer to the info of the last frame delivered to
+ * upper layer
  * @frame_desc: pointer to frame descriptor
  *
  * This API checks whether the current management frame under processing is
@@ -123,14 +456,16 @@ mgmt_rx_reo_compare_global_timestamps_gte(uint32_t ts1, uint32_t ts2)
  */
 static QDF_STATUS
 mgmt_rx_reo_is_stale_frame(
-		struct mgmt_rx_reo_global_ts_info *ts_last_released_frame,
+		struct mgmt_rx_reo_frame_info *last_delivered_frame,
 		struct mgmt_rx_reo_frame_descriptor *frame_desc)
 {
 	uint32_t cur_frame_start_ts;
 	uint32_t cur_frame_end_ts;
+	uint32_t last_delivered_frame_start_ts;
+	uint32_t last_delivered_frame_end_ts;
 
-	if (!ts_last_released_frame) {
-		mgmt_rx_reo_err("Last released frame time stamp info is null");
+	if (!last_delivered_frame) {
+		mgmt_rx_reo_err("Last delivered frame info is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
@@ -141,21 +476,29 @@ mgmt_rx_reo_is_stale_frame(
 
 	frame_desc->is_stale = false;
 	frame_desc->is_parallel_rx = false;
+	frame_desc->last_delivered_frame = *last_delivered_frame;
 
-	if (!ts_last_released_frame->valid)
+	if (!frame_desc->reo_required)
+		return QDF_STATUS_SUCCESS;
+
+	if (!last_delivered_frame->valid)
 		return QDF_STATUS_SUCCESS;
 
 	cur_frame_start_ts = mgmt_rx_reo_get_start_ts(frame_desc->rx_params);
 	cur_frame_end_ts = mgmt_rx_reo_get_end_ts(frame_desc->rx_params);
+	last_delivered_frame_start_ts =
+			last_delivered_frame->reo_params.start_timestamp;
+	last_delivered_frame_end_ts =
+			last_delivered_frame->reo_params.end_timestamp;
 
 	frame_desc->is_stale =
 		!mgmt_rx_reo_compare_global_timestamps_gte(cur_frame_start_ts,
-					ts_last_released_frame->start_ts);
+					last_delivered_frame_start_ts);
 
 	if (mgmt_rx_reo_compare_global_timestamps_gte
-		(ts_last_released_frame->start_ts, cur_frame_start_ts) &&
+		(last_delivered_frame_start_ts, cur_frame_start_ts) &&
 	    mgmt_rx_reo_compare_global_timestamps_gte
-		(cur_frame_end_ts, ts_last_released_frame->end_ts)) {
+		(cur_frame_end_ts, last_delivered_frame_end_ts)) {
 		frame_desc->is_parallel_rx = true;
 		frame_desc->is_stale = false;
 	}
@@ -170,6 +513,7 @@ mgmt_rx_reo_validate_mlo_link_info(struct wlan_objmgr_psoc *psoc)
 	uint16_t valid_link_bitmap;
 	int8_t num_active_links_shmem;
 	int8_t num_active_links;
+	uint8_t grp_id = 0;
 	QDF_STATUS status;
 
 	if (!psoc) {
@@ -186,12 +530,30 @@ mgmt_rx_reo_validate_mlo_link_info(struct wlan_objmgr_psoc *psoc)
 		mgmt_rx_reo_err("Failed to get number of active MLO HW links");
 		return QDF_STATUS_E_FAILURE;
 	}
-	qdf_assert_always(num_active_links_shmem > 0);
 
-	num_active_links = wlan_mlo_get_num_active_links();
-	qdf_assert_always(num_active_links > 0);
+	if (num_active_links_shmem <= 0) {
+		mgmt_rx_reo_err("Invalid number of active links from shmem %d",
+				num_active_links_shmem);
+		return QDF_STATUS_E_INVAL;
+	}
 
-	qdf_assert_always(num_active_links_shmem == num_active_links);
+	if (!mlo_psoc_get_grp_id(psoc, &grp_id)) {
+		mgmt_rx_reo_err("Failed to get valid MLO Group id");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	num_active_links = wlan_mlo_get_num_active_links(grp_id);
+	if (num_active_links <= 0) {
+		mgmt_rx_reo_err("Invalid number of active links %d",
+				num_active_links);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (num_active_links_shmem != num_active_links) {
+		mgmt_rx_reo_err("Mismatch in active links %d and %d",
+				num_active_links_shmem, num_active_links);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	status = tgt_mgmt_rx_reo_get_valid_hw_link_bitmap(psoc,
 							  &valid_link_bitmap_shmem);
@@ -199,12 +561,23 @@ mgmt_rx_reo_validate_mlo_link_info(struct wlan_objmgr_psoc *psoc)
 		mgmt_rx_reo_err("Failed to get valid MLO HW link bitmap");
 		return QDF_STATUS_E_INVAL;
 	}
-	qdf_assert_always(valid_link_bitmap_shmem != 0);
 
-	valid_link_bitmap = wlan_mlo_get_valid_link_bitmap();
-	qdf_assert_always(valid_link_bitmap_shmem != 0);
+	if (!valid_link_bitmap_shmem) {
+		mgmt_rx_reo_err("Valid link bitmap from shmem is 0");
+		return QDF_STATUS_E_INVAL;
+	}
 
-	qdf_assert_always(valid_link_bitmap_shmem == valid_link_bitmap);
+	valid_link_bitmap = wlan_mlo_get_valid_link_bitmap(grp_id);
+	if (!valid_link_bitmap) {
+		mgmt_rx_reo_err("Valid link bitmap is 0");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (valid_link_bitmap_shmem != valid_link_bitmap) {
+		mgmt_rx_reo_err("Mismatch in valid link bit map 0x%x and 0x%x",
+				valid_link_bitmap_shmem, valid_link_bitmap);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -212,11 +585,13 @@ mgmt_rx_reo_validate_mlo_link_info(struct wlan_objmgr_psoc *psoc)
 #ifndef WLAN_MGMT_RX_REO_SIM_SUPPORT
 /**
  * mgmt_rx_reo_is_valid_link() - Check whether the given HW link is valid
+ * @link_id: Link id to be checked
+ * @grp_id: MLO Group id which it belongs to
  *
  * Return: true if @link_id is a valid link else false
  */
 static bool
-mgmt_rx_reo_is_valid_link(uint8_t link_id)
+mgmt_rx_reo_is_valid_link(uint8_t link_id, uint8_t grp_id)
 {
 	uint16_t valid_hw_link_bitmap;
 
@@ -225,8 +600,11 @@ mgmt_rx_reo_is_valid_link(uint8_t link_id)
 		return false;
 	}
 
-	valid_hw_link_bitmap = wlan_mlo_get_valid_link_bitmap();
-	qdf_assert_always(valid_hw_link_bitmap);
+	valid_hw_link_bitmap = wlan_mlo_get_valid_link_bitmap(grp_id);
+	if (!valid_hw_link_bitmap) {
+		mgmt_rx_reo_err("Valid HW link bitmap is zero");
+		return false;
+	}
 
 	return (valid_hw_link_bitmap & (1 << link_id));
 }
@@ -235,18 +613,21 @@ mgmt_rx_reo_is_valid_link(uint8_t link_id)
  * mgmt_rx_reo_get_num_mlo_links() - Get number of MLO HW links active in the
  * system
  * @reo_context: Pointer to reo context object
+ * @grp_id: MLO group id which it belongs to
  *
  * Return: On success returns number of active MLO HW links. On failure
  * returns WLAN_MLO_INVALID_NUM_LINKS.
  */
 static int8_t
-mgmt_rx_reo_get_num_mlo_links(struct mgmt_rx_reo_context *reo_context) {
+mgmt_rx_reo_get_num_mlo_links(struct mgmt_rx_reo_context *reo_context,
+			      uint8_t grp_id)
+{
 	if (!reo_context) {
 		mgmt_rx_reo_err("Mgmt reo context is null");
 		return WLAN_MLO_INVALID_NUM_LINKS;
 	}
 
-	return wlan_mlo_get_num_active_links();
+	return wlan_mlo_get_num_active_links(grp_id);
 }
 
 static QDF_STATUS
@@ -266,6 +647,8 @@ mgmt_rx_reo_handle_stale_frame(struct mgmt_rx_reo_list *reo_list,
 #else
 /**
  * mgmt_rx_reo_sim_is_valid_link() - Check whether the given HW link is valid
+ * @sim_context: Pointer to reo simulation context object
+ * @link_id: Link id to be checked
  *
  * Return: true if @link_id is a valid link, else false
  */
@@ -297,15 +680,17 @@ mgmt_rx_reo_sim_is_valid_link(struct mgmt_rx_reo_sim_context *sim_context,
 
 /**
  * mgmt_rx_reo_is_valid_link() - Check whether the given HW link is valid
+ * @ml_grp_id: MLO Group id on which the Link ID  belongs to
+ * @link_id: HW Link ID to be verified
  *
  * Return: true if @link_id is a valid link else false
  */
 static bool
-mgmt_rx_reo_is_valid_link(uint8_t link_id)
+mgmt_rx_reo_is_valid_link(uint8_t ml_grp_id, uint8_t link_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 
 	if (!reo_context) {
 		mgmt_rx_reo_err("Mgmt reo context is null");
@@ -351,12 +736,15 @@ mgmt_rx_reo_sim_get_num_mlo_links(struct mgmt_rx_reo_sim_context *sim_context)
  * mgmt_rx_reo_get_num_mlo_links() - Get number of MLO links from the reo
  * context object
  * @reo_context: Pointer to reo context object
+ * @grp_id: MLO Group id which it belongs to
  *
  * Return: On success returns number of MLO HW links. On failure
  * returns WLAN_MLO_INVALID_NUM_LINKS.
  */
 static int8_t
-mgmt_rx_reo_get_num_mlo_links(struct mgmt_rx_reo_context *reo_context) {
+mgmt_rx_reo_get_num_mlo_links(struct mgmt_rx_reo_context *reo_context,
+			      uint8_t grp_id)
+{
 	if (!reo_context) {
 		mgmt_rx_reo_err("Mgmt reo context is null");
 		return WLAN_MLO_INVALID_NUM_LINKS;
@@ -368,16 +756,17 @@ mgmt_rx_reo_get_num_mlo_links(struct mgmt_rx_reo_context *reo_context) {
 /**
  * mgmt_rx_reo_sim_get_context() - Helper API to get the management
  * rx reorder simulation context
+ * @ml_grp_id: MLO group id for the rx reordering
  *
  * Return: On success returns the pointer to management rx reorder
  * simulation context. On failure returns NULL.
  */
 static struct mgmt_rx_reo_sim_context *
-mgmt_rx_reo_sim_get_context(void)
+mgmt_rx_reo_sim_get_context(uint8_t ml_grp_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("Mgmt reo context is null");
 		return NULL;
@@ -395,7 +784,7 @@ mgmt_rx_reo_sim_get_mlo_link_id_from_pdev(struct wlan_objmgr_pdev *pdev)
 	sim_context = mgmt_rx_reo_sim_get_context();
 	if (!sim_context) {
 		mgmt_rx_reo_err("Mgmt reo simulation context is null");
-		return MGMT_RX_REO_INVALID_LINK_ID;
+		return MGMT_RX_REO_INVALID_LINK;
 	}
 
 	qdf_spin_lock(&sim_context->link_id_to_pdev_map.lock);
@@ -406,7 +795,7 @@ mgmt_rx_reo_sim_get_mlo_link_id_from_pdev(struct wlan_objmgr_pdev *pdev)
 
 	/* pdev is not found in map */
 	if (link_id == MAX_MLO_LINKS)
-		link_id = MGMT_RX_REO_INVALID_LINK_ID;
+		link_id = MGMT_RX_REO_INVALID_LINK;
 
 	qdf_spin_unlock(&sim_context->link_id_to_pdev_map.lock);
 
@@ -619,8 +1008,7 @@ mgmt_rx_reo_handle_stale_frame(struct mgmt_rx_reo_list *reo_list,
 static bool
 mgmt_rx_reo_is_potential_premature_delivery(uint8_t release_reason)
 {
-	return !(release_reason &
-			MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_ZERO_WAIT_COUNT);
+	return !(release_reason & RELEASE_REASON_ZERO_WAIT_COUNT);
 }
 
 /**
@@ -710,6 +1098,21 @@ mgmt_rx_reo_invalidate_stale_snapshots
 	if (!mac_hw_ss->valid)
 		return QDF_STATUS_SUCCESS;
 
+	if (host_ss->valid) {
+		if (!mgmt_rx_reo_compare_global_timestamps_gte
+					(mac_hw_ss->global_timestamp,
+					 host_ss->global_timestamp) ||
+		    !mgmt_rx_reo_compare_pkt_ctrs_gte
+					(mac_hw_ss->mgmt_pkt_ctr,
+					 host_ss->mgmt_pkt_ctr)) {
+			mgmt_rx_reo_print_snapshots(mac_hw_ss, fw_forwarded_ss,
+						    fw_consumed_ss, host_ss);
+			mgmt_rx_reo_debug("Invalidate host snapshot, link %u",
+					  link);
+			host_ss->valid = false;
+		}
+	}
+
 	if (fw_forwarded_ss->valid) {
 		if (!mgmt_rx_reo_compare_global_timestamps_gte
 					(mac_hw_ss->global_timestamp,
@@ -717,6 +1120,20 @@ mgmt_rx_reo_invalidate_stale_snapshots
 		    !mgmt_rx_reo_compare_pkt_ctrs_gte
 					(mac_hw_ss->mgmt_pkt_ctr,
 					 fw_forwarded_ss->mgmt_pkt_ctr)) {
+			mgmt_rx_reo_print_snapshots(mac_hw_ss, fw_forwarded_ss,
+						    fw_consumed_ss, host_ss);
+			mgmt_rx_reo_debug("Invalidate FW forwarded SS, link %u",
+					  link);
+			fw_forwarded_ss->valid = false;
+		}
+
+		if (host_ss->valid && fw_forwarded_ss->valid &&
+		    (mgmt_rx_reo_compare_global_timestamps_gte
+					(host_ss->global_timestamp,
+					 fw_forwarded_ss->global_timestamp) !=
+		     mgmt_rx_reo_compare_pkt_ctrs_gte
+					(host_ss->mgmt_pkt_ctr,
+					 fw_forwarded_ss->mgmt_pkt_ctr))) {
 			mgmt_rx_reo_print_snapshots(mac_hw_ss, fw_forwarded_ss,
 						    fw_consumed_ss, host_ss);
 			mgmt_rx_reo_debug("Invalidate FW forwarded SS, link %u",
@@ -738,20 +1155,19 @@ mgmt_rx_reo_invalidate_stale_snapshots
 					  link);
 			fw_consumed_ss->valid = false;
 		}
-	}
 
-	if (host_ss->valid) {
-		if (!mgmt_rx_reo_compare_global_timestamps_gte
-					(mac_hw_ss->global_timestamp,
-					 host_ss->global_timestamp) ||
-		    !mgmt_rx_reo_compare_pkt_ctrs_gte
-					(mac_hw_ss->mgmt_pkt_ctr,
-					 host_ss->mgmt_pkt_ctr)) {
+		if (host_ss->valid && fw_consumed_ss->valid &&
+		    (mgmt_rx_reo_compare_global_timestamps_gte
+					(host_ss->global_timestamp,
+					 fw_consumed_ss->global_timestamp) !=
+		     mgmt_rx_reo_compare_pkt_ctrs_gte
+					(host_ss->mgmt_pkt_ctr,
+					 fw_consumed_ss->mgmt_pkt_ctr))) {
 			mgmt_rx_reo_print_snapshots(mac_hw_ss, fw_forwarded_ss,
 						    fw_consumed_ss, host_ss);
-			mgmt_rx_reo_debug("Invalidate host snapshot, link %u",
+			mgmt_rx_reo_debug("Invalidate FW consumed SS, link %u",
 					  link);
-			host_ss->valid = false;
+			fw_consumed_ss->valid = false;
 		}
 	}
 
@@ -780,7 +1196,7 @@ mgmt_rx_reo_snapshots_check_sanity
 	if (!mac_hw_ss->valid) {
 		if (fw_forwarded_ss->valid || fw_consumed_ss->valid ||
 		    host_ss->valid) {
-			mgmt_rx_reo_err("MAC HW SS is invalid");
+			mgmt_rx_reo_warn_rl("MAC HW SS is invalid");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -790,7 +1206,7 @@ mgmt_rx_reo_snapshots_check_sanity
 
 	if (!fw_forwarded_ss->valid && !fw_consumed_ss->valid) {
 		if (host_ss->valid) {
-			mgmt_rx_reo_err("FW forwarded and consumed SS invalid");
+			mgmt_rx_reo_warn_rl("FW fwd and consumed SS invalid");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -802,7 +1218,7 @@ mgmt_rx_reo_snapshots_check_sanity
 		if (!mgmt_rx_reo_compare_global_timestamps_gte
 					(mac_hw_ss->global_timestamp,
 					 fw_forwarded_ss->global_timestamp)) {
-			mgmt_rx_reo_err("TS: MAC HW SS < FW forwarded SS");
+			mgmt_rx_reo_warn_rl("TS: MAC HW SS < FW forwarded SS");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -810,7 +1226,7 @@ mgmt_rx_reo_snapshots_check_sanity
 		if (!mgmt_rx_reo_compare_pkt_ctrs_gte
 					(mac_hw_ss->mgmt_pkt_ctr,
 					 fw_forwarded_ss->mgmt_pkt_ctr)) {
-			mgmt_rx_reo_err("PKT CTR: MAC HW SS < FW forwarded SS");
+			mgmt_rx_reo_warn_rl("CTR: MAC HW SS < FW forwarded SS");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -820,7 +1236,7 @@ mgmt_rx_reo_snapshots_check_sanity
 		if (!mgmt_rx_reo_compare_global_timestamps_gte
 					(mac_hw_ss->global_timestamp,
 					 fw_consumed_ss->global_timestamp)) {
-			mgmt_rx_reo_err("TS: MAC HW SS < FW consumed SS");
+			mgmt_rx_reo_warn_rl("TS: MAC HW SS < FW consumed SS");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -828,7 +1244,7 @@ mgmt_rx_reo_snapshots_check_sanity
 		if (!mgmt_rx_reo_compare_pkt_ctrs_gte
 					(mac_hw_ss->mgmt_pkt_ctr,
 					 fw_consumed_ss->mgmt_pkt_ctr)) {
-			mgmt_rx_reo_err("PKT CTR: MAC HW SS < FW consumed SS");
+			mgmt_rx_reo_warn_rl("CTR: MAC HW SS < FW consumed SS");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -838,7 +1254,7 @@ mgmt_rx_reo_snapshots_check_sanity
 		if (!mgmt_rx_reo_compare_global_timestamps_gte
 					(mac_hw_ss->global_timestamp,
 					 host_ss->global_timestamp)) {
-			mgmt_rx_reo_err("TS: MAC HW SS < host SS");
+			mgmt_rx_reo_warn_rl("TS: MAC HW SS < host SS");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -846,7 +1262,7 @@ mgmt_rx_reo_snapshots_check_sanity
 		if (!mgmt_rx_reo_compare_pkt_ctrs_gte
 					(mac_hw_ss->mgmt_pkt_ctr,
 					 host_ss->mgmt_pkt_ctr)) {
-			mgmt_rx_reo_err("PKT CTR: MAC HW SS < host SS");
+			mgmt_rx_reo_warn_rl("PKT CTR: MAC HW SS < host SS");
 			status = QDF_STATUS_E_INVAL;
 			goto fail;
 		}
@@ -855,7 +1271,7 @@ mgmt_rx_reo_snapshots_check_sanity
 			if (!mgmt_rx_reo_compare_global_timestamps_gte
 					(fw_forwarded_ss->global_timestamp,
 					 host_ss->global_timestamp)) {
-				mgmt_rx_reo_err("TS: FW forwarded < host SS");
+				mgmt_rx_reo_warn_rl("TS: FW fwd < host SS");
 				status = QDF_STATUS_E_INVAL;
 				goto fail;
 			}
@@ -863,7 +1279,7 @@ mgmt_rx_reo_snapshots_check_sanity
 			if (!mgmt_rx_reo_compare_pkt_ctrs_gte
 					(fw_forwarded_ss->mgmt_pkt_ctr,
 					 host_ss->mgmt_pkt_ctr)) {
-				mgmt_rx_reo_err("CTR: FW forwarded < host SS");
+				mgmt_rx_reo_warn_rl("CTR: FW fwd < host SS");
 				status = QDF_STATUS_E_INVAL;
 				goto fail;
 			}
@@ -873,7 +1289,7 @@ mgmt_rx_reo_snapshots_check_sanity
 			if (!mgmt_rx_reo_compare_global_timestamps_gte
 					(fw_consumed_ss->global_timestamp,
 					 host_ss->global_timestamp)) {
-				mgmt_rx_reo_err("TS: FW consumed < host SS");
+				mgmt_rx_reo_warn_rl("TS: FW consumed < host");
 				status = QDF_STATUS_E_INVAL;
 				goto fail;
 			}
@@ -881,7 +1297,7 @@ mgmt_rx_reo_snapshots_check_sanity
 			if (!mgmt_rx_reo_compare_pkt_ctrs_gte
 					(fw_consumed_ss->mgmt_pkt_ctr,
 					 host_ss->mgmt_pkt_ctr)) {
-				mgmt_rx_reo_err("CTR: FW consumed < host SS");
+				mgmt_rx_reo_warn_rl("CTR: FW consumed < host");
 				status = QDF_STATUS_E_INVAL;
 				goto fail;
 			}
@@ -894,7 +1310,7 @@ mgmt_rx_reo_snapshots_check_sanity
 			    !mgmt_rx_reo_compare_global_timestamps_gte
 					(fw_forwarded_ss->global_timestamp,
 					 host_ss->global_timestamp)) {
-				mgmt_rx_reo_err("TS: FW consumed/forwarded < host");
+				mgmt_rx_reo_warn_rl("TS: FW consumed/fwd<host");
 				status = QDF_STATUS_E_INVAL;
 				goto fail;
 			}
@@ -905,7 +1321,7 @@ mgmt_rx_reo_snapshots_check_sanity
 			    !mgmt_rx_reo_compare_pkt_ctrs_gte
 					(fw_forwarded_ss->mgmt_pkt_ctr,
 					 host_ss->mgmt_pkt_ctr)) {
-				mgmt_rx_reo_err("CTR: FW consumed/forwarded < host");
+				mgmt_rx_reo_warn_rl("CTR:FW consumed/fwd<host");
 				status = QDF_STATUS_E_INVAL;
 				goto fail;
 			}
@@ -915,20 +1331,20 @@ mgmt_rx_reo_snapshots_check_sanity
 	return QDF_STATUS_SUCCESS;
 
 fail:
-	mgmt_rx_reo_debug("HW SS: valid = %u, ctr = %u, ts = %u",
-			  mac_hw_ss->valid, mac_hw_ss->mgmt_pkt_ctr,
-			  mac_hw_ss->global_timestamp);
-	mgmt_rx_reo_debug("FW forwarded SS: valid = %u, ctr = %u, ts = %u",
-			  fw_forwarded_ss->valid,
-			  fw_forwarded_ss->mgmt_pkt_ctr,
-			  fw_forwarded_ss->global_timestamp);
-	mgmt_rx_reo_debug("FW consumed SS: valid = %u, ctr = %u, ts = %u",
-			  fw_consumed_ss->valid,
-			  fw_consumed_ss->mgmt_pkt_ctr,
-			  fw_consumed_ss->global_timestamp);
-	mgmt_rx_reo_debug("HOST SS: valid = %u, ctr = %u, ts = %u",
-			  host_ss->valid, host_ss->mgmt_pkt_ctr,
-			  host_ss->global_timestamp);
+	mgmt_rx_reo_warn_rl("HW SS: valid = %u, ctr = %u, ts = %u",
+			    mac_hw_ss->valid, mac_hw_ss->mgmt_pkt_ctr,
+			    mac_hw_ss->global_timestamp);
+	mgmt_rx_reo_warn_rl("FW forwarded SS: valid = %u, ctr = %u, ts = %u",
+			    fw_forwarded_ss->valid,
+			    fw_forwarded_ss->mgmt_pkt_ctr,
+			    fw_forwarded_ss->global_timestamp);
+	mgmt_rx_reo_warn_rl("FW consumed SS: valid = %u, ctr = %u, ts = %u",
+			    fw_consumed_ss->valid,
+			    fw_consumed_ss->mgmt_pkt_ctr,
+			    fw_consumed_ss->global_timestamp);
+	mgmt_rx_reo_warn_rl("HOST SS: valid = %u, ctr = %u, ts = %u",
+			    host_ss->valid, host_ss->mgmt_pkt_ctr,
+			    host_ss->global_timestamp);
 
 	return status;
 }
@@ -959,6 +1375,7 @@ wlan_mgmt_rx_reo_algo_calculate_wait_count(
 {
 	QDF_STATUS status;
 	uint8_t link;
+	int8_t grp_id;
 	int8_t in_frame_link;
 	int frames_pending, delta_fwd_host;
 	uint8_t snapshot_id;
@@ -998,9 +1415,17 @@ wlan_mgmt_rx_reo_algo_calculate_wait_count(
 
 	/* Get the MLO link ID of incoming frame */
 	in_frame_link = wlan_get_mlo_link_id_from_pdev(in_frame_pdev);
-	qdf_assert_always(in_frame_link >= 0);
-	qdf_assert_always(in_frame_link < MAX_MLO_LINKS);
-	qdf_assert_always(mgmt_rx_reo_is_valid_link(in_frame_link));
+	grp_id = wlan_get_mlo_grp_id_from_pdev(in_frame_pdev);
+	if (in_frame_link < 0 || in_frame_link >= MAX_MLO_LINKS) {
+		mgmt_rx_reo_err("Invalid frame link = %d", in_frame_link);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (!mgmt_rx_reo_is_valid_link(in_frame_link, grp_id)) {
+		mgmt_rx_reo_err("Invalid link = %d and group = %d",
+				in_frame_link, grp_id);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	in_frame_rx_reo_pdev_ctx =
 			wlan_mgmt_rx_reo_get_priv_object(in_frame_pdev);
@@ -1014,12 +1439,12 @@ wlan_mgmt_rx_reo_algo_calculate_wait_count(
 	/* Iterate over all the valid MLO links */
 	for (link = 0; link < MAX_MLO_LINKS; link++) {
 		/* No need wait for any frames on an invalid link */
-		if (!mgmt_rx_reo_is_valid_link(link)) {
+		if (!mgmt_rx_reo_is_valid_link(link, grp_id)) {
 			frames_pending = 0;
 			goto update_pending_frames;
 		}
 
-		pdev = wlan_get_pdev_from_mlo_link_id(link,
+		pdev = wlan_get_pdev_from_mlo_link_id(link, grp_id,
 						      WLAN_MGMT_RX_REO_ID);
 
 		/* No need to wait for any frames if the pdev is not found */
@@ -1119,8 +1544,15 @@ wlan_mgmt_rx_reo_algo_calculate_wait_count(
 		status = mgmt_rx_reo_snapshots_check_sanity
 			(mac_hw_ss, fw_forwarded_ss, fw_consumed_ss, host_ss);
 		if (QDF_IS_STATUS_ERROR(status)) {
-			mgmt_rx_reo_err_rl("Snapshot sanity for link %u failed",
-					   link);
+			QDF_STATUS ret;
+
+			ret = handle_snapshot_sanity_failures(desc, link);
+			if (QDF_IS_STATUS_ERROR(ret)) {
+				mgmt_rx_reo_err_rl("Err:SS sanity fail handle");
+				return ret;
+			}
+			mgmt_rx_reo_warn_rl("Drop frame due to SS sanity fail");
+
 			return status;
 		}
 
@@ -1344,7 +1776,7 @@ print_wait_count:
 	return QDF_STATUS_SUCCESS;
 }
 
-/*
+/**
  * struct mgmt_rx_reo_list_entry_debug_info - This structure holds the necessary
  * information about a reo list entry for debug purposes.
  * @link_id: link id
@@ -1462,6 +1894,120 @@ mgmt_rx_reo_egress_frame_debug_info_enabled
 }
 
 /**
+ * mgmt_rx_reo_debug_print_scheduler_stats() - API to print the stats
+ * related to frames getting scheduled by mgmt rx reo scheduler
+ * @reo_ctx: Pointer to reorder context
+ *
+ * API to print the stats related to frames getting scheduled by management
+ * Rx reorder scheduler.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_debug_print_scheduler_stats(struct mgmt_rx_reo_context *reo_ctx)
+{
+	struct reo_scheduler_stats *stats;
+	uint64_t scheduled_count_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t scheduled_count_per_context[MGMT_RX_REO_CONTEXT_MAX] = {0};
+	uint64_t total_scheduled_count = 0;
+	uint64_t rescheduled_count_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t rescheduled_count_per_context[MGMT_RX_REO_CONTEXT_MAX] = {0};
+	uint64_t total_rescheduled_count = 0;
+	uint64_t total_scheduler_cb_count = 0;
+	uint8_t link_id;
+	uint8_t ctx;
+
+	if (!reo_ctx)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	stats = &reo_ctx->scheduler_debug_info.stats;
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		for (ctx = 0; ctx < MGMT_RX_REO_CONTEXT_MAX; ctx++) {
+			scheduled_count_per_link[link_id] +=
+				stats->scheduled_count[link_id][ctx];
+			rescheduled_count_per_link[link_id] +=
+				stats->rescheduled_count[link_id][ctx];
+		}
+
+		total_scheduled_count += scheduled_count_per_link[link_id];
+		total_rescheduled_count += rescheduled_count_per_link[link_id];
+		total_scheduler_cb_count += stats->scheduler_cb_count[link_id];
+	}
+
+	for (ctx = 0; ctx < MGMT_RX_REO_CONTEXT_MAX; ctx++) {
+		for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+			scheduled_count_per_context[ctx] +=
+				stats->scheduled_count[link_id][ctx];
+			rescheduled_count_per_context[ctx] +=
+				stats->rescheduled_count[link_id][ctx];
+		}
+	}
+
+	mgmt_rx_reo_alert("Scheduler stats:");
+	mgmt_rx_reo_alert("\t1) Scheduled count");
+	mgmt_rx_reo_alert("\t\t0 - MGMT_RX_REO_CONTEXT_MGMT_RX");
+	mgmt_rx_reo_alert("\t\t1 - MGMT_RX_REO_CONTEXT_INGRESS_LIST_TIMEOUT");
+	mgmt_rx_reo_alert("\t\t2 - MGMT_RX_REO_CONTEXT_SCHEDULER_CB");
+	mgmt_rx_reo_alert("\t------------------------------------");
+	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
+	mgmt_rx_reo_alert("\t|context   |      0|      1|      2|");
+	mgmt_rx_reo_alert("\t-------------------------------------------");
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%10u|%7llu|%7llu|%7llu|%7llu", link_id,
+				  stats->scheduled_count[link_id][0],
+				  stats->scheduled_count[link_id][1],
+				  stats->scheduled_count[link_id][2],
+				  scheduled_count_per_link[link_id]);
+		mgmt_rx_reo_alert("\t-------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t           |%7llu|%7llu|%7llu|%7llu\n\n",
+			  scheduled_count_per_context[0],
+			  scheduled_count_per_context[1],
+			  scheduled_count_per_context[2],
+			  total_scheduled_count);
+
+	mgmt_rx_reo_alert("\t2) Rescheduled count");
+	mgmt_rx_reo_alert("\t\t0 - MGMT_RX_REO_CONTEXT_MGMT_RX");
+	mgmt_rx_reo_alert("\t\t1 - MGMT_RX_REO_CONTEXT_INGRESS_LIST_TIMEOUT");
+	mgmt_rx_reo_alert("\t\t2 - MGMT_RX_REO_CONTEXT_SCHEDULER_CB");
+	mgmt_rx_reo_alert("\t------------------------------------");
+	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
+	mgmt_rx_reo_alert("\t|context   |      0|      1|      2|");
+	mgmt_rx_reo_alert("\t-------------------------------------------");
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%10u|%7llu|%7llu|%7llu|%7llu", link_id,
+				  stats->rescheduled_count[link_id][0],
+				  stats->rescheduled_count[link_id][1],
+				  stats->rescheduled_count[link_id][2],
+				  rescheduled_count_per_link[link_id]);
+		mgmt_rx_reo_alert("\t-------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t           |%7llu|%7llu|%7llu|%7llu\n\n",
+			  rescheduled_count_per_context[0],
+			  rescheduled_count_per_context[1],
+			  rescheduled_count_per_context[2],
+			  total_rescheduled_count);
+
+	mgmt_rx_reo_alert("\t3) Per link stats:");
+	mgmt_rx_reo_alert("\t----------------------");
+	mgmt_rx_reo_alert("\t|link id|Scheduler CB|");
+	mgmt_rx_reo_alert("\t|       |    Count   |");
+	mgmt_rx_reo_alert("\t----------------------");
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%7u|%12llu|", link_id,
+				  stats->scheduler_cb_count[link_id]);
+		mgmt_rx_reo_alert("\t----------------------");
+	}
+	mgmt_rx_reo_alert("\t%8s|%12llu|\n\n", "", total_scheduler_cb_count);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
  * mgmt_rx_reo_debug_print_egress_frame_stats() - API to print the stats
  * related to frames going out of the reorder module
  * @reo_ctx: Pointer to reorder context
@@ -1477,14 +2023,18 @@ mgmt_rx_reo_debug_print_egress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 	struct reo_egress_frame_stats *stats;
 	uint8_t link_id;
 	uint8_t reason;
+	uint8_t ctx;
 	uint64_t total_delivery_attempts_count = 0;
 	uint64_t total_delivery_success_count = 0;
+	uint64_t total_drop_count = 0;
 	uint64_t total_premature_delivery_count = 0;
 	uint64_t delivery_count_per_link[MAX_MLO_LINKS] = {0};
-	uint64_t delivery_count_per_reason[MGMT_RX_REO_RELEASE_REASON_MAX] = {0};
+	uint64_t delivery_count_per_reason[RELEASE_REASON_MAX] = {0};
+	uint64_t delivery_count_per_context[MGMT_RX_REO_CONTEXT_MAX] = {0};
 	uint64_t total_delivery_count = 0;
 	char delivery_reason_stats_boarder_a[MGMT_RX_REO_EGRESS_FRAME_DELIVERY_REASON_STATS_BOARDER_A_MAX_SIZE + 1] = {0};
 	char delivery_reason_stats_boarder_b[MGMT_RX_REO_EGRESS_FRAME_DELIVERY_REASON_STATS_BOARDER_B_MAX_SIZE + 1] = {0};
+	QDF_STATUS status;
 
 	if (!reo_ctx)
 		return QDF_STATUS_E_NULL_VALUE;
@@ -1496,50 +2046,61 @@ mgmt_rx_reo_debug_print_egress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 				stats->delivery_attempts_count[link_id];
 		total_delivery_success_count +=
 				stats->delivery_success_count[link_id];
+		total_drop_count += stats->drop_count[link_id];
 		total_premature_delivery_count +=
 				stats->premature_delivery_count[link_id];
 	}
 
 	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
-		for (reason = 0; reason < MGMT_RX_REO_RELEASE_REASON_MAX;
+		for (reason = 0; reason < RELEASE_REASON_MAX;
 		     reason++)
 			delivery_count_per_link[link_id] +=
-				stats->delivery_count[link_id][reason];
+				stats->delivery_reason_count[link_id][reason];
 		total_delivery_count += delivery_count_per_link[link_id];
 	}
-	for (reason = 0; reason < MGMT_RX_REO_RELEASE_REASON_MAX; reason++)
+	for (reason = 0; reason < RELEASE_REASON_MAX; reason++)
 		for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++)
 			delivery_count_per_reason[reason] +=
-				stats->delivery_count[link_id][reason];
+				stats->delivery_reason_count[link_id][reason];
+	for (ctx = 0; ctx < MGMT_RX_REO_CONTEXT_MAX; ctx++)
+		for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++)
+			delivery_count_per_context[ctx] +=
+				stats->delivery_context_count[link_id][ctx];
 
 	mgmt_rx_reo_alert("Egress frame stats:");
 	mgmt_rx_reo_alert("\t1) Delivery related stats:");
-	mgmt_rx_reo_alert("\t------------------------------------------");
-	mgmt_rx_reo_alert("\t|link id   |Attempts |Success |Premature |");
-	mgmt_rx_reo_alert("\t|          | count   | count  | count    |");
-	mgmt_rx_reo_alert("\t------------------------------------------");
+	mgmt_rx_reo_alert("\t------------------------------------------------");
+	mgmt_rx_reo_alert("\t|link id  |Attempts|Success |Premature|Drop    |");
+	mgmt_rx_reo_alert("\t|         | count  | count  | count   |count   |");
+	mgmt_rx_reo_alert("\t------------------------------------------------");
 	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
-		mgmt_rx_reo_alert("\t|%10u|%9llu|%8llu|%10llu|", link_id,
+		mgmt_rx_reo_alert("\t|%9u|%8llu|%8llu|%9llu|%8llu|", link_id,
 				  stats->delivery_attempts_count[link_id],
 				  stats->delivery_success_count[link_id],
-				  stats->premature_delivery_count[link_id]);
-	mgmt_rx_reo_alert("\t------------------------------------------");
+				  stats->premature_delivery_count[link_id],
+				  stats->drop_count[link_id]);
+		mgmt_rx_reo_alert("\t------------------------------------------------");
 	}
-	mgmt_rx_reo_alert("\t%11s|%9llu|%8llu|%10llu|\n\n", "",
+	mgmt_rx_reo_alert("\t%10s|%8llu|%8llu|%9llu|%8llu|\n\n", "",
 			  total_delivery_attempts_count,
 			  total_delivery_success_count,
-			  total_premature_delivery_count);
+			  total_premature_delivery_count,
+			  total_drop_count);
 
 	mgmt_rx_reo_alert("\t2) Delivery reason related stats");
 	mgmt_rx_reo_alert("\tRelease Reason Values:-");
-	mgmt_rx_reo_alert("\tRELEASE_REASON_ZERO_WAIT_COUNT - 0x%lx",
-			  MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_ZERO_WAIT_COUNT);
-	mgmt_rx_reo_alert("\tRELEASE_REASON_AGED_OUT - 0x%lx",
-			  MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_AGED_OUT);
-	mgmt_rx_reo_alert("\tRELEASE_REASON_OLDER_THAN_AGED_OUT_FRAME - 0x%lx",
-			  MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_OLDER_THAN_AGED_OUT_FRAME);
-	mgmt_rx_reo_alert("\tRELEASE_REASON_LIST_MAX_SIZE_EXCEEDED - 0x%lx",
-			  MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_LIST_MAX_SIZE_EXCEEDED);
+	mgmt_rx_reo_alert("\tREASON_ZERO_WAIT_COUNT - 0x%lx",
+			  RELEASE_REASON_ZERO_WAIT_COUNT);
+	mgmt_rx_reo_alert("\tREASON_AGED_OUT - 0x%lx",
+			  RELEASE_REASON_AGED_OUT);
+	mgmt_rx_reo_alert("\tREASON_OLDER_THAN_AGED_OUT_FRAME - 0x%lx",
+			  RELEASE_REASON_OLDER_THAN_AGED_OUT_FRAME);
+	mgmt_rx_reo_alert("\tREASON_INGRESS_LIST_OVERFLOW - 0x%lx",
+			  RELEASE_REASON_INGRESS_LIST_OVERFLOW);
+	mgmt_rx_reo_alert("\tREASON_OLDER_THAN_READY_TO_DELIVER_FRAMES - 0x%lx",
+			  RELEASE_REASON_OLDER_THAN_READY_TO_DELIVER_FRAMES);
+	mgmt_rx_reo_alert("\tREASON_EGRESS_LIST_OVERFLOW - 0x%lx",
+			  RELEASE_REASON_EGRESS_LIST_OVERFLOW);
 
 	qdf_mem_set(delivery_reason_stats_boarder_a,
 		    MGMT_RX_REO_EGRESS_FRAME_DELIVERY_REASON_STATS_BOARDER_A_MAX_SIZE, '-');
@@ -1553,14 +2114,15 @@ mgmt_rx_reo_debug_print_egress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 			  "0", "1", "2", "3", "4", "5");
 	mgmt_rx_reo_alert("\t%s", delivery_reason_stats_boarder_b);
 
-	for (reason = 0; reason < MGMT_RX_REO_RELEASE_REASON_MAX; reason++) {
+	for (reason = 0; reason < RELEASE_REASON_MAX; reason++) {
 		mgmt_rx_reo_alert("\t|%16x|%7llu|%7llu|%7llu|%7llu|%7llu|%7llu|%7llu",
-				  reason, stats->delivery_count[0][reason],
-				  stats->delivery_count[1][reason],
-				  stats->delivery_count[2][reason],
-				  stats->delivery_count[3][reason],
-				  stats->delivery_count[4][reason],
-				  stats->delivery_count[5][reason],
+				  reason,
+				  stats->delivery_reason_count[0][reason],
+				  stats->delivery_reason_count[1][reason],
+				  stats->delivery_reason_count[2][reason],
+				  stats->delivery_reason_count[3][reason],
+				  stats->delivery_reason_count[4][reason],
+				  stats->delivery_reason_count[5][reason],
 				  delivery_count_per_reason[reason]);
 		mgmt_rx_reo_alert("\t%s", delivery_reason_stats_boarder_b);
 	}
@@ -1572,6 +2134,39 @@ mgmt_rx_reo_debug_print_egress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 			  delivery_count_per_link[4],
 			  delivery_count_per_link[5],
 			  total_delivery_count);
+
+	mgmt_rx_reo_alert("\t3) Delivery context related stats");
+	mgmt_rx_reo_alert("\t\t0 - MGMT_RX_REO_CONTEXT_MGMT_RX");
+	mgmt_rx_reo_alert("\t\t1 - MGMT_RX_REO_CONTEXT_INGRESS_LIST_TIMEOUT");
+	mgmt_rx_reo_alert("\t\t2 - MGMT_RX_REO_CONTEXT_SCHEDULER_CB");
+	mgmt_rx_reo_alert("\t------------------------------------");
+	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
+	mgmt_rx_reo_alert("\t|context   |      0|      1|      2|");
+	mgmt_rx_reo_alert("\t-------------------------------------------");
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%10u|%7llu|%7llu|%7llu|%7llu", link_id,
+				  stats->delivery_context_count[link_id][0],
+				  stats->delivery_context_count[link_id][1],
+				  stats->delivery_context_count[link_id][2],
+				  delivery_count_per_link[link_id]);
+		mgmt_rx_reo_alert("\t-------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t           |%7llu|%7llu|%7llu|%7llu\n\n",
+			  delivery_count_per_context[0],
+			  delivery_count_per_context[1],
+			  delivery_count_per_context[2],
+			  total_delivery_count);
+
+	mgmt_rx_reo_alert("\t4) Misc stats:");
+	mgmt_rx_reo_alert("\t\tEgress list overflow count = %llu\n\n",
+			  reo_ctx->egress_list.reo_list.overflow_count);
+
+	status = mgmt_rx_reo_debug_print_scheduler_stats(reo_ctx);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to print scheduler stats");
+		return status;
+	}
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1627,10 +2222,22 @@ mgmt_rx_reo_log_egress_frame_before_delivery(
 	qdf_mem_copy(cur_frame_debug_info->host_snapshot, entry->host_snapshot,
 		     qdf_min(sizeof(cur_frame_debug_info->host_snapshot),
 			     sizeof(entry->host_snapshot)));
-	cur_frame_debug_info->insertion_ts = entry->insertion_ts;
 	cur_frame_debug_info->ingress_timestamp = entry->ingress_timestamp;
-	cur_frame_debug_info->removal_ts =  entry->removal_ts;
+	cur_frame_debug_info->ingress_list_insertion_ts =
+					entry->ingress_list_insertion_ts;
+	cur_frame_debug_info->ingress_list_removal_ts =
+					entry->ingress_list_removal_ts;
+	cur_frame_debug_info->egress_list_insertion_ts =
+					entry->egress_list_insertion_ts;
+	cur_frame_debug_info->egress_list_removal_ts =
+					entry->egress_list_removal_ts;
 	cur_frame_debug_info->egress_timestamp = qdf_get_log_timestamp();
+	cur_frame_debug_info->egress_list_size = entry->egress_list_size;
+	cur_frame_debug_info->first_scheduled_ts = entry->first_scheduled_ts;
+	cur_frame_debug_info->last_scheduled_ts = entry->last_scheduled_ts;
+	cur_frame_debug_info->scheduled_count =
+				qdf_atomic_read(&entry->scheduled_count);
+	cur_frame_debug_info->ctx_info = entry->ctx_info;
 	cur_frame_debug_info->release_reason = entry->release_reason;
 	cur_frame_debug_info->is_premature_delivery =
 						entry->is_premature_delivery;
@@ -1645,6 +2252,7 @@ mgmt_rx_reo_log_egress_frame_before_delivery(
  * delivery to upper layer.
  * @reo_ctx: management rx reorder context
  * @entry: Pointer to reorder list entry
+ * @link_id: multi-link link ID
  *
  * Return: QDF_STATUS of operation
  */
@@ -1657,19 +2265,27 @@ mgmt_rx_reo_log_egress_frame_after_delivery(
 	struct reo_egress_debug_info *egress_frame_debug_info;
 	struct reo_egress_debug_frame_info *cur_frame_debug_info;
 	struct reo_egress_frame_stats *stats;
+	uint8_t context;
 
 	if (!reo_ctx || !entry)
 		return QDF_STATUS_E_NULL_VALUE;
 
 	egress_frame_debug_info = &reo_ctx->egress_frame_debug_info;
+	context = entry->ctx_info.context;
+	if (context >= MGMT_RX_REO_CONTEXT_MAX)
+		return QDF_STATUS_E_INVAL;
 
 	stats = &egress_frame_debug_info->stats;
 	if (entry->is_delivered) {
 		uint8_t release_reason = entry->release_reason;
 
-		stats->delivery_count[link_id][release_reason]++;
+		stats->delivery_reason_count[link_id][release_reason]++;
+		stats->delivery_context_count[link_id][context]++;
 		stats->delivery_success_count[link_id]++;
 	}
+
+	if (entry->is_dropped)
+		stats->drop_count[link_id]++;
 
 	if (!mgmt_rx_reo_egress_frame_debug_info_enabled
 						(egress_frame_debug_info))
@@ -1679,6 +2295,7 @@ mgmt_rx_reo_log_egress_frame_after_delivery(
 			[egress_frame_debug_info->next_index];
 
 	cur_frame_debug_info->is_delivered = entry->is_delivered;
+	cur_frame_debug_info->is_dropped = entry->is_dropped;
 	cur_frame_debug_info->egress_duration = qdf_get_log_timestamp() -
 					cur_frame_debug_info->egress_timestamp;
 
@@ -1737,9 +2354,6 @@ mgmt_rx_reo_debug_print_egress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 			       num_entries_to_print +
 			       egress_frame_debug_info->frame_list_size)
 			      % egress_frame_debug_info->frame_list_size;
-
-		qdf_assert_always(start_index >= 0 &&
-				  start_index < egress_frame_debug_info->frame_list_size);
 	}
 
 	mgmt_rx_reo_alert_no_fl("Egress Frame Info:-");
@@ -1756,23 +2370,25 @@ mgmt_rx_reo_debug_print_egress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 	boarder = egress_frame_debug_info->boarder;
 
 	mgmt_rx_reo_alert_no_fl("%s", boarder);
-	mgmt_rx_reo_alert_no_fl("|%3s|%5s|%4s|%5s|%10s|%11s|%11s|%11s|%11s|%5s|%7s|%5s|%4s|%69s|%69s|%94s|%94s|%94s|%94s|%94s|%94s|",
+	mgmt_rx_reo_alert_no_fl("|%3s|%5s|%4s|%5s|%10s|%11s|%11s|%11s|%11s|%11s|%11s|%5s|%7s|%7s|%5s|%4s|%69s|%69s|%94s|%94s|%94s|%94s|%94s|%94s|",
 				"No.", "CPU", "Link", "SeqNo", "Global ts",
-				"Ingress ts", "Insert. ts", "Removal ts",
-				"Egress ts", "E Dur", "W Dur", "Flags", "Rea.",
-				"Final wait count", "Initial wait count",
-				"Snapshot : link 0", "Snapshot : link 1",
-				"Snapshot : link 2", "Snapshot : link 3",
-				"Snapshot : link 4", "Snapshot : link 5");
+				"Ingress ts", "Ing Insert",
+				"Ing Remove", "Eg Insert", "Eg Remove",
+				"Egress ts", "E Dur", "I W Dur", "E W Dur",
+				"Flags", "Rea.", "Final wait count",
+				"Initial wait count", "Snapshot : link 0",
+				"Snapshot : link 1", "Snapshot : link 2",
+				"Snapshot : link 3", "Snapshot : link 4",
+				"Snapshot : link 5");
 	mgmt_rx_reo_alert_no_fl("%s", boarder);
 
 	index = start_index;
 	for (entry = 0; entry < num_entries_to_print; entry++) {
 		struct reo_egress_debug_frame_info *info;
-		char flags[MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_FLAG_MAX_SIZE + 1] = {'\0'};
-		char final_wait_count[MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_WAIT_COUNT_MAX_SIZE + 1] = {'\0'};
-		char initial_wait_count[MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_WAIT_COUNT_MAX_SIZE + 1] = {'\0'};
-		char snapshots[MAX_MLO_LINKS][MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_PER_LINK_SNAPSHOTS_MAX_SIZE + 1] = {'\0'};
+		char flags[MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_FLAG_MAX_SIZE + 1] = {0};
+		char final_wait_count[MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_WAIT_COUNT_MAX_SIZE + 1] = {0};
+		char initial_wait_count[MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_WAIT_COUNT_MAX_SIZE + 1] = {0};
+		char snapshots[MAX_MLO_LINKS][MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_PER_LINK_SNAPSHOTS_MAX_SIZE + 1] = {0};
 		char flag_premature_delivery = ' ';
 		char flag_error = ' ';
 		uint8_t link;
@@ -1846,15 +2462,21 @@ mgmt_rx_reo_debug_print_egress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 				 fw_forwarded, host);
 		}
 
-		mgmt_rx_reo_alert_no_fl("|%3u|%5d|%4u|%5u|%10u|%11llu|%11llu|%11llu|%11llu|%5llu|%7llu|%5s|%4x|%69s|%69s|%94s|%94s|%94s|%94s|%94s|%94s|",
+		mgmt_rx_reo_alert_no_fl("|%3u|%5d|%4u|%5u|%10u|%11llu|%11llu|%11llu|%11llu|%11llu|%11llu|%5llu|%7llu|%7llu|%5s|%4x|%69s|%69s|%94s|%94s|%94s|%94s|%94s|%94s|",
 					entry, info->cpu_id, info->link_id,
 					info->mgmt_pkt_ctr,
 					info->global_timestamp,
 					info->ingress_timestamp,
-					info->insertion_ts, info->removal_ts,
+					info->ingress_list_insertion_ts,
+					info->ingress_list_removal_ts,
+					info->egress_list_insertion_ts,
+					info->egress_list_removal_ts,
 					info->egress_timestamp,
 					info->egress_duration,
-					info->removal_ts - info->insertion_ts,
+					info->ingress_list_removal_ts -
+					info->ingress_list_insertion_ts,
+					info->egress_list_removal_ts -
+					info->egress_list_insertion_ts,
 					flags, info->release_reason,
 					final_wait_count, initial_wait_count,
 					snapshots[0], snapshots[1],
@@ -1907,15 +2529,16 @@ mgmt_rx_reo_log_egress_frame_before_delivery(
  * frame exiting the reorder module. Logging is done after attempting the frame
  * delivery to upper layer.
  * @reo_ctx: management rx reorder context
- * @is_delivered: Flag to indicate whether the frame is delivered to upper
- * layers
+ * @entry: Pointer to reorder list entry
+ * @link_id: multi-link link ID
  *
  * Return: QDF_STATUS of operation
  */
 static QDF_STATUS
 mgmt_rx_reo_log_egress_frame_after_delivery(
 					struct mgmt_rx_reo_context *reo_ctx,
-					bool is_delivered)
+					struct mgmt_rx_reo_list_entry *entry,
+					uint8_t link_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -1948,68 +2571,79 @@ mgmt_rx_reo_debug_print_egress_frame_info(struct mgmt_rx_reo_context *reo_ctx)
 static uint8_t
 mgmt_rx_reo_list_entry_get_release_reason(struct mgmt_rx_reo_list_entry *entry)
 {
-	uint8_t release_reason = 0;
+	uint8_t reason = 0;
 
 	if (!entry)
 		return 0;
 
-	if (MGMT_RX_REO_LIST_ENTRY_IS_MAX_SIZE_EXCEEDED(entry))
-		release_reason |=
-		   MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_LIST_MAX_SIZE_EXCEEDED;
+	if (!LIST_ENTRY_IS_WAITING_FOR_FRAME_ON_OTHER_LINK(entry))
+		reason |= RELEASE_REASON_ZERO_WAIT_COUNT;
 
-	if (!MGMT_RX_REO_LIST_ENTRY_IS_WAITING_FOR_FRAME_ON_OTHER_LINK(entry))
-		release_reason |=
-			MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_ZERO_WAIT_COUNT;
+	if (LIST_ENTRY_IS_AGED_OUT(entry))
+		reason |= RELEASE_REASON_AGED_OUT;
 
-	if (MGMT_RX_REO_LIST_ENTRY_IS_AGED_OUT(entry))
-		release_reason |=
-				MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_AGED_OUT;
+	if (LIST_ENTRY_IS_OLDER_THAN_LATEST_AGED_OUT_FRAME(entry))
+		reason |= RELEASE_REASON_OLDER_THAN_AGED_OUT_FRAME;
 
-	if (MGMT_RX_REO_LIST_ENTRY_IS_OLDER_THAN_LATEST_AGED_OUT_FRAME(entry))
-		release_reason |=
-		MGMT_RX_REO_LIST_ENTRY_RELEASE_REASON_OLDER_THAN_AGED_OUT_FRAME;
+	if (LIST_ENTRY_IS_REMOVED_DUE_TO_INGRESS_LIST_OVERFLOW(entry))
+		reason |= RELEASE_REASON_INGRESS_LIST_OVERFLOW;
 
-	return release_reason;
+	if (LIST_ENTRY_IS_OLDER_THAN_READY_TO_DELIVER_FRAMES(entry))
+		reason |= RELEASE_REASON_OLDER_THAN_READY_TO_DELIVER_FRAMES;
+
+	if (LIST_ENTRY_IS_REMOVED_DUE_TO_EGRESS_LIST_OVERFLOW(entry))
+		reason |= RELEASE_REASON_EGRESS_LIST_OVERFLOW;
+
+	return reason;
 }
 
 /**
  * mgmt_rx_reo_list_entry_send_up() - API to send the frame to the upper layer.
- * @reo_list: Pointer to reorder list
+ * @reo_context: Pointer to reorder context
  * @entry: List entry
+ * @deliver: Indicates whether this entry has to be delivered to upper layers
+ * or dropped in the reo layer itself.
  *
  * API to send the frame to the upper layer. This API has to be called only
  * for entries which can be released to upper layer. It is the caller's
  * responsibility to ensure that entry can be released (by using API
- * mgmt_rx_reo_list_is_ready_to_send_up_entry). This API is called after
+ * mgmt_rx_reo_is_entry_ready_to_send_up). This API is called after
  * acquiring the lock which serializes the frame delivery to the upper layers.
  *
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_list_entry_send_up(struct mgmt_rx_reo_list *reo_list,
-			       struct mgmt_rx_reo_list_entry *entry)
+mgmt_rx_reo_list_entry_send_up(struct mgmt_rx_reo_context *reo_context,
+			       struct mgmt_rx_reo_list_entry *entry,
+			       bool deliver)
 {
 	uint8_t release_reason;
 	uint8_t link_id;
 	uint32_t entry_global_ts;
 	QDF_STATUS status;
 	QDF_STATUS temp;
-	struct mgmt_rx_reo_context *reo_context;
 
-	qdf_assert_always(reo_list);
-	qdf_assert_always(entry);
+	if (!reo_context) {
+		mgmt_rx_reo_err("Reo context is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
-	reo_context = mgmt_rx_reo_get_context_from_reo_list(reo_list);
-	qdf_assert_always(reo_context);
+	if (!entry) {
+		mgmt_rx_reo_err("Entry is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	link_id = mgmt_rx_reo_get_link_id(entry->rx_params);
 	entry_global_ts = mgmt_rx_reo_get_global_ts(entry->rx_params);
 
 	release_reason = mgmt_rx_reo_list_entry_get_release_reason(entry);
-
-	qdf_assert_always(release_reason != 0);
+	if (!release_reason) {
+		mgmt_rx_reo_err("Release reason is zero");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	entry->is_delivered = false;
+	entry->is_dropped = false;
 	entry->is_premature_delivery = false;
 	entry->release_reason = release_reason;
 
@@ -2026,16 +2660,23 @@ mgmt_rx_reo_list_entry_send_up(struct mgmt_rx_reo_list *reo_list,
 	if (QDF_IS_STATUS_ERROR(status))
 		goto exit;
 
-	status = wlan_mgmt_txrx_process_rx_frame(entry->pdev, entry->nbuf,
-						 entry->rx_params);
-	/* Above call frees nbuf and rx_params, make it null explicitly */
-	entry->nbuf = NULL;
-	entry->rx_params = NULL;
+	if (deliver) {
+		status = wlan_mgmt_txrx_process_rx_frame(entry->pdev,
+							 entry->nbuf,
+							 entry->rx_params);
+		/* Above call frees nbuf and rx_params, make them null */
+		entry->nbuf = NULL;
+		entry->rx_params = NULL;
 
-	if (QDF_IS_STATUS_ERROR(status))
-		goto exit_log;
+		if (QDF_IS_STATUS_ERROR(status))
+			goto exit_log;
 
-	entry->is_delivered = true;
+		entry->is_delivered = true;
+	} else {
+		free_mgmt_rx_event_params(entry->rx_params);
+		qdf_nbuf_free(entry->nbuf);
+		entry->is_dropped = true;
+	}
 
 	status = QDF_STATUS_SUCCESS;
 
@@ -2055,32 +2696,256 @@ exit:
 }
 
 /**
- * mgmt_rx_reo_list_is_ready_to_send_up_entry() - API to check whether the
+ * mgmt_rx_reo_is_entry_ready_to_send_up() - API to check whether the
  * list entry can be send to upper layers.
- * @reo_list: Pointer to reorder list
  * @entry: List entry
  *
  * Return: QDF_STATUS
  */
 static bool
-mgmt_rx_reo_list_is_ready_to_send_up_entry(struct mgmt_rx_reo_list *reo_list,
-					   struct mgmt_rx_reo_list_entry *entry)
+mgmt_rx_reo_is_entry_ready_to_send_up(struct mgmt_rx_reo_list_entry *entry)
 {
-	if (!reo_list || !entry)
+	if (!entry) {
+		mgmt_rx_reo_err("Entry is null");
 		return false;
+	}
 
-	return mgmt_rx_reo_list_max_size_exceeded(reo_list) ||
-	       !MGMT_RX_REO_LIST_ENTRY_IS_WAITING_FOR_FRAME_ON_OTHER_LINK(
-	       entry) || MGMT_RX_REO_LIST_ENTRY_IS_AGED_OUT(entry) ||
-	       MGMT_RX_REO_LIST_ENTRY_IS_OLDER_THAN_LATEST_AGED_OUT_FRAME
-	       (entry);
+	return LIST_ENTRY_IS_REMOVED_DUE_TO_INGRESS_LIST_OVERFLOW(entry) ||
+	       LIST_ENTRY_IS_REMOVED_DUE_TO_EGRESS_LIST_OVERFLOW(entry) ||
+	       !LIST_ENTRY_IS_WAITING_FOR_FRAME_ON_OTHER_LINK(entry) ||
+	       LIST_ENTRY_IS_AGED_OUT(entry) ||
+	       LIST_ENTRY_IS_OLDER_THAN_LATEST_AGED_OUT_FRAME(entry) ||
+	       LIST_ENTRY_IS_OLDER_THAN_READY_TO_DELIVER_FRAMES(entry);
+}
+
+#ifdef WLAN_MGMT_RX_REO_DEBUG_SUPPORT
+/**
+ * mgmt_rx_reo_scheduler_debug_info_enabled() - API to check whether scheduler
+ * debug feaure is enabled
+ * @scheduler_debug_info: Pointer to scheduler debug info object
+ *
+ * Return: true or false
+ */
+static bool
+mgmt_rx_reo_scheduler_debug_info_enabled
+			(struct reo_scheduler_debug_info *scheduler_debug_info)
+{
+	return scheduler_debug_info->frame_list_size;
 }
 
 /**
- * mgmt_rx_reo_list_release_entries() - Release entries from the reorder list
- * @reo_context: Pointer to management Rx reorder context
+ * mgmt_rx_reo_log_scheduler_debug_info() - Log the information about a
+ * frame getting scheduled by mgmt rx reo scheduler
+ * @reo_ctx: management rx reorder context
+ * @entry: Pointer to reorder list entry
+ * @reschedule: Indicates rescheduling
  *
- * This API releases the entries from the reorder list based on the following
+ * Return: QDF_STATUS of operation
+ */
+static QDF_STATUS
+mgmt_rx_reo_log_scheduler_debug_info(struct mgmt_rx_reo_context *reo_ctx,
+				     struct mgmt_rx_reo_list_entry *entry,
+				     bool reschedule)
+{
+	struct reo_scheduler_debug_info *scheduler_debug_info;
+	struct reo_scheduler_debug_frame_info *cur_frame_debug_info;
+	struct reo_scheduler_stats *stats;
+	uint8_t link_id;
+
+	if (!reo_ctx || !entry)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	scheduler_debug_info = &reo_ctx->scheduler_debug_info;
+
+	stats = &scheduler_debug_info->stats;
+	link_id = mgmt_rx_reo_get_link_id(entry->rx_params);
+	stats->scheduled_count[link_id][entry->ctx_info.context]++;
+	if (reschedule)
+		stats->rescheduled_count[link_id][entry->ctx_info.context]++;
+
+	if (!mgmt_rx_reo_scheduler_debug_info_enabled(scheduler_debug_info))
+		return QDF_STATUS_SUCCESS;
+
+	cur_frame_debug_info = &scheduler_debug_info->frame_list
+			[scheduler_debug_info->next_index];
+
+	cur_frame_debug_info->link_id = link_id;
+	cur_frame_debug_info->mgmt_pkt_ctr =
+				mgmt_rx_reo_get_pkt_counter(entry->rx_params);
+	cur_frame_debug_info->global_timestamp =
+				mgmt_rx_reo_get_global_ts(entry->rx_params);
+	cur_frame_debug_info->initial_wait_count = entry->initial_wait_count;
+	cur_frame_debug_info->final_wait_count = entry->wait_count;
+	qdf_mem_copy(cur_frame_debug_info->shared_snapshots,
+		     entry->shared_snapshots,
+		     qdf_min(sizeof(cur_frame_debug_info->shared_snapshots),
+			     sizeof(entry->shared_snapshots)));
+	qdf_mem_copy(cur_frame_debug_info->host_snapshot, entry->host_snapshot,
+		     qdf_min(sizeof(cur_frame_debug_info->host_snapshot),
+			     sizeof(entry->host_snapshot)));
+	cur_frame_debug_info->ingress_timestamp = entry->ingress_timestamp;
+	cur_frame_debug_info->ingress_list_insertion_ts =
+					entry->ingress_list_insertion_ts;
+	cur_frame_debug_info->ingress_list_removal_ts =
+					entry->ingress_list_removal_ts;
+	cur_frame_debug_info->egress_list_insertion_ts =
+					entry->egress_list_insertion_ts;
+	cur_frame_debug_info->scheduled_ts = qdf_get_log_timestamp();
+	cur_frame_debug_info->first_scheduled_ts = entry->first_scheduled_ts;
+	cur_frame_debug_info->last_scheduled_ts = entry->last_scheduled_ts;
+	cur_frame_debug_info->scheduled_count =
+				qdf_atomic_read(&entry->scheduled_count);
+	cur_frame_debug_info->cpu_id = qdf_get_smp_processor_id();
+	cur_frame_debug_info->ctx_info = entry->ctx_info;
+
+	scheduler_debug_info->next_index++;
+	scheduler_debug_info->next_index %=
+				scheduler_debug_info->frame_list_size;
+	if (scheduler_debug_info->next_index == 0)
+		scheduler_debug_info->wrap_aroud = true;
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+/**
+ * mgmt_rx_reo_log_scheduler_debug_info() - Log the information about a
+ * frame getting scheduled by mgmt rx reo scheduler
+ * @reo_ctx: management rx reorder context
+ * @entry: Pointer to reorder list entry
+ * @reschedule: Indicates rescheduling
+ *
+ * Return: QDF_STATUS of operation
+ */
+static inline QDF_STATUS
+mgmt_rx_reo_log_scheduler_debug_info(struct mgmt_rx_reo_context *reo_ctx,
+				     struct mgmt_rx_reo_list_entry *entry,
+				     bool reschedule)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* WLAN_MGMT_RX_REO_DEBUG_SUPPORT */
+
+/**
+ * mgmt_rx_reo_defer_delivery() - Helper API to check whether a management
+ * frame can be delivered in the current context or it has to be scheduled
+ * for delivery in a different context
+ * @entry: List entry
+ * @link_bitmap: Link bitmap
+ *
+ * Return: true if frame can't be delivered in the current context and its
+ * delivery has to be done in a different context
+ */
+bool
+mgmt_rx_reo_defer_delivery(struct mgmt_rx_reo_list_entry *entry,
+			   uint32_t link_bitmap)
+{
+	uint8_t link_id;
+	uint8_t mlo_grp_id;
+	struct wlan_objmgr_pdev *pdev;
+
+	if (!entry) {
+		mgmt_rx_reo_err("Entry is null");
+		return true;
+	}
+
+	link_id = mgmt_rx_reo_get_link_id(entry->rx_params);
+	mlo_grp_id = entry->rx_params->reo_params->mlo_grp_id;
+
+	pdev = wlan_get_pdev_from_mlo_link_id(link_id, mlo_grp_id,
+					      WLAN_MGMT_RX_REO_ID);
+	if (!pdev) {
+		mgmt_rx_reo_err("pdev for link %u, group %u is null",
+				link_id, mlo_grp_id);
+		return false;
+	}
+
+	if (!wlan_mgmt_rx_reo_is_scheduler_enabled_at_pdev(pdev)) {
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_MGMT_RX_REO_ID);
+		return false;
+	}
+
+	wlan_objmgr_pdev_release_ref(pdev, WLAN_MGMT_RX_REO_ID);
+
+	return !(link_bitmap & (1 << link_id));
+}
+
+/**
+ * mgmt_rx_reo_schedule_delivery() - Helper API to schedule the delivery of
+ * a management frames.
+ * @reo_context: Pointer to reorder context
+ * @entry: List entry corresponding to the frame which has to be scheduled
+ * for delivery
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+mgmt_rx_reo_schedule_delivery(struct mgmt_rx_reo_context *reo_context,
+			      struct mgmt_rx_reo_list_entry *entry)
+{
+	int scheduled_count;
+	int8_t link_id;
+	uint8_t mlo_grp_id;
+	struct wlan_objmgr_pdev *pdev;
+	QDF_STATUS status;
+	bool reschedule;
+
+	if (!reo_context) {
+		mgmt_rx_reo_err("Reo context is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!entry) {
+		mgmt_rx_reo_err("List entry is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	scheduled_count = qdf_atomic_inc_return(&entry->scheduled_count);
+
+	reschedule = (scheduled_count > 1);
+	status = mgmt_rx_reo_log_scheduler_debug_info(reo_context, entry,
+						      reschedule);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to log scheduler debug info");
+		return status;
+	}
+
+	if (reschedule) {
+		entry->last_scheduled_ts = qdf_get_log_timestamp();
+		return QDF_STATUS_SUCCESS;
+	}
+
+	link_id = mgmt_rx_reo_get_link_id(entry->rx_params);
+	mlo_grp_id = entry->rx_params->reo_params->mlo_grp_id;
+	pdev = wlan_get_pdev_from_mlo_link_id(link_id, mlo_grp_id,
+					      WLAN_MGMT_RX_REO_ID);
+	if (!pdev) {
+		mgmt_rx_reo_err("pdev for link %u, group %u is null",
+				link_id, mlo_grp_id);
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	entry->first_scheduled_ts = qdf_get_log_timestamp();
+	status = tgt_mgmt_rx_reo_schedule_delivery(wlan_pdev_get_psoc(pdev));
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to schedule for link %u, group %u",
+				link_id, mlo_grp_id);
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_MGMT_RX_REO_ID);
+		return status;
+	}
+	wlan_objmgr_pdev_release_ref(pdev, WLAN_MGMT_RX_REO_ID);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_release_egress_list_entries() - Release entries from the
+ * egress list
+ * @reo_context: Pointer to management Rx reorder context
+ * @link_bitmap: Bitmap of links for which frames can be released in the current
+ * context
+ * @ctx: Current execution context info
+ *
+ * This API releases the entries from the egress list based on the following
  * conditions.
  *   a) Entries with total wait count equal to 0
  *   b) Entries which are timed out or entries with global time stamp <= global
@@ -2092,17 +2957,23 @@ mgmt_rx_reo_list_is_ready_to_send_up_entry(struct mgmt_rx_reo_list *reo_list,
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_list_release_entries(struct mgmt_rx_reo_context *reo_context)
+mgmt_rx_reo_release_egress_list_entries(struct mgmt_rx_reo_context *reo_context,
+					uint32_t link_bitmap,
+					struct mgmt_rx_reo_context_info *ctx)
 {
-	struct mgmt_rx_reo_list *reo_list;
 	QDF_STATUS status;
+	struct mgmt_rx_reo_egress_list *egress_list;
+	struct mgmt_rx_reo_list *reo_egress_list;
+	qdf_timer_t *egress_inactivity_timer;
 
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
-	reo_list = &reo_context->reo_list;
+	egress_list = &reo_context->egress_list;
+	reo_egress_list = &egress_list->reo_list;
+	egress_inactivity_timer = &egress_list->egress_inactivity_timer;
 
 	qdf_spin_lock(&reo_context->frame_release_lock);
 
@@ -2110,42 +2981,57 @@ mgmt_rx_reo_list_release_entries(struct mgmt_rx_reo_context *reo_context)
 		struct mgmt_rx_reo_list_entry *first_entry;
 		/* TODO yield if release_count > THRESHOLD */
 		uint16_t release_count = 0;
-		struct mgmt_rx_reo_global_ts_info *ts_last_released_frame =
-					&reo_list->ts_last_released_frame;
-		uint32_t entry_global_ts;
+		uint32_t first_entry_ts;
+		struct mgmt_rx_event_params *rx_params;
+		struct mgmt_rx_reo_frame_info *last_released_frame =
+					&reo_egress_list->last_released_frame;
+		uint32_t last_released_frame_ts;
+		bool ready;
+		bool defer;
+		bool overflow;
 
-		qdf_spin_lock_bh(&reo_list->list_lock);
+		qdf_spin_lock_bh(&reo_egress_list->list_lock);
 
 		first_entry = qdf_list_first_entry_or_null(
-			&reo_list->list, struct mgmt_rx_reo_list_entry, node);
-
+					&reo_egress_list->list,
+					struct mgmt_rx_reo_list_entry, node);
 		if (!first_entry) {
 			status = QDF_STATUS_SUCCESS;
-			goto exit_unlock_list_lock;
+			goto exit_unlock_egress_list_lock;
 		}
 
-		if (!mgmt_rx_reo_list_is_ready_to_send_up_entry(reo_list,
-								first_entry)) {
-			status = QDF_STATUS_SUCCESS;
-			goto exit_unlock_list_lock;
+		ready = mgmt_rx_reo_is_entry_ready_to_send_up(first_entry);
+		if (!ready) {
+			status = QDF_STATUS_E_FAILURE;
+			goto exit_unlock_egress_list_lock;
 		}
 
-		if (mgmt_rx_reo_list_max_size_exceeded(reo_list))
-			first_entry->status |=
-				MGMT_RX_REO_STATUS_LIST_MAX_SIZE_EXCEEDED;
+		first_entry->ctx_info = *ctx;
+		defer = mgmt_rx_reo_defer_delivery(first_entry, link_bitmap);
+		overflow =
+		 LIST_ENTRY_IS_REMOVED_DUE_TO_EGRESS_LIST_OVERFLOW(first_entry);
+		if (defer && !overflow) {
+			status = mgmt_rx_reo_schedule_delivery(reo_context,
+							       first_entry);
+			if (QDF_IS_STATUS_ERROR(status))
+				mgmt_rx_reo_err("Failed to schedule delivery");
+			goto exit_unlock_egress_list_lock;
+		}
 
-		status = qdf_list_remove_node(&reo_list->list,
+		first_entry->egress_list_size =
+					qdf_list_size(&reo_egress_list->list);
+		status = qdf_list_remove_node(&reo_egress_list->list,
 					      &first_entry->node);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			status = QDF_STATUS_E_FAILURE;
-			goto exit_unlock_list_lock;
+			goto exit_unlock_egress_list_lock;
 		}
-		first_entry->removal_ts = qdf_get_log_timestamp();
+		first_entry->egress_list_removal_ts = qdf_get_log_timestamp();
 
 		/**
 		 * Last released frame global time stamp is invalid means that
 		 * current frame is the first frame to be released to the
-		 * upper layer from the reorder list. Blindly update the last
+		 * upper layer from the egress list. Blindly update the last
 		 * released frame global time stamp to the current frame's
 		 * global time stamp and set the valid to true.
 		 * If the last released frame global time stamp is valid and
@@ -2153,26 +3039,22 @@ mgmt_rx_reo_list_release_entries(struct mgmt_rx_reo_context *reo_context)
 		 * global time stamp, deliver the current frame to upper layer
 		 * and update the last released frame global time stamp.
 		 */
-		entry_global_ts =
-			mgmt_rx_reo_get_global_ts(first_entry->rx_params);
+		rx_params = first_entry->rx_params;
+		first_entry_ts = mgmt_rx_reo_get_global_ts(rx_params);
+		last_released_frame_ts =
+			last_released_frame->reo_params.global_timestamp;
 
-		if (!ts_last_released_frame->valid ||
+		if (!last_released_frame->valid ||
 		    mgmt_rx_reo_compare_global_timestamps_gte(
-			entry_global_ts, ts_last_released_frame->global_ts)) {
-			struct mgmt_rx_event_params *params;
+			first_entry_ts, last_released_frame_ts)) {
+			qdf_timer_sync_cancel(egress_inactivity_timer);
 
-			params = first_entry->rx_params;
+			last_released_frame->reo_params =
+						*rx_params->reo_params;
+			last_released_frame->valid = true;
 
-			ts_last_released_frame->global_ts = entry_global_ts;
-			ts_last_released_frame->start_ts =
-					mgmt_rx_reo_get_start_ts(params);
-			ts_last_released_frame->end_ts =
-					mgmt_rx_reo_get_end_ts(params);
-			ts_last_released_frame->valid = true;
-
-			qdf_timer_mod
-				(&reo_list->global_mgmt_rx_inactivity_timer,
-				 MGMT_RX_REO_GLOBAL_MGMT_RX_INACTIVITY_TIMEOUT);
+			qdf_timer_mod(egress_inactivity_timer,
+				      MGMT_RX_REO_EGRESS_INACTIVITY_TIMEOUT);
 		} else {
 			/**
 			 * This should never happen. All the frames older than
@@ -2182,10 +3064,11 @@ mgmt_rx_reo_list_release_entries(struct mgmt_rx_reo_context *reo_context)
 			qdf_assert_always(first_entry->is_parallel_rx);
 		}
 
-		qdf_spin_unlock_bh(&reo_list->list_lock);
+		qdf_spin_unlock_bh(&reo_egress_list->list_lock);
 
-		status = mgmt_rx_reo_list_entry_send_up(reo_list,
-							first_entry);
+		status = mgmt_rx_reo_list_entry_send_up(reo_context,
+							first_entry,
+							!defer || !overflow);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			status = QDF_STATUS_E_FAILURE;
 			qdf_mem_free(first_entry);
@@ -2199,108 +3082,547 @@ mgmt_rx_reo_list_release_entries(struct mgmt_rx_reo_context *reo_context)
 	status = QDF_STATUS_SUCCESS;
 	goto exit_unlock_frame_release_lock;
 
-exit_unlock_list_lock:
-	qdf_spin_unlock_bh(&reo_list->list_lock);
+exit_unlock_egress_list_lock:
+	if (qdf_list_size(&reo_egress_list->list) >
+	    reo_egress_list->max_list_size)
+		mgmt_rx_reo_err("Egress list overflow size =%u, max = %u",
+				qdf_list_size(&reo_egress_list->list),
+				reo_egress_list->max_list_size);
+	qdf_spin_unlock_bh(&reo_egress_list->list_lock);
 exit_unlock_frame_release_lock:
 	qdf_spin_unlock(&reo_context->frame_release_lock);
 
 	return status;
 }
 
+#ifdef WLAN_MGMT_RX_REO_DEBUG_SUPPORT
 /**
- * mgmt_rx_reo_list_ageout_timer_handler() - Periodic ageout timer handler
+ * mgmt_rx_reo_scheduler_cb_stats_inc() - API to increment scheduler_cb_count.
+ * @link_bitmap: Bitmap of links for which frames can be released in the current
+ * context
+ * @reo_context: Pointer to management Rx reorder context
+ *
+ * This API increments the scheduler_cb_count of links for which frames can be
+ * released in the current context
+ */
+static void mgmt_rx_reo_scheduler_cb_stats_inc(uint32_t link_bitmap,
+					       struct mgmt_rx_reo_context
+					       *reo_context)
+{
+	uint8_t link;
+
+	for (link = 0; link < MAX_MLO_LINKS; link++)
+		if (link_bitmap & (1 << link)) {
+			struct reo_scheduler_stats *stats;
+
+			stats = &reo_context->scheduler_debug_info.stats;
+			stats->scheduler_cb_count[link]++;
+		}
+}
+#else
+static void mgmt_rx_reo_scheduler_cb_stats_inc(uint32_t link_bitmap,
+					       struct mgmt_rx_reo_context
+					       *reo_context)
+{
+}
+#endif
+
+QDF_STATUS
+mgmt_rx_reo_release_frames(uint8_t mlo_grp_id, uint32_t link_bitmap)
+{
+	struct mgmt_rx_reo_context *reo_context;
+	QDF_STATUS ret;
+	struct mgmt_rx_reo_context_info ctx_info = {0};
+
+	if (mlo_grp_id >= WLAN_MAX_MLO_GROUPS) {
+		mgmt_rx_reo_err("Invalid mlo grp id");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	reo_context = mgmt_rx_reo_get_context(mlo_grp_id);
+	if (!reo_context) {
+		mgmt_rx_reo_err("Mgmt rx reo context is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	mgmt_rx_reo_scheduler_cb_stats_inc(link_bitmap, reo_context);
+	ctx_info.context = MGMT_RX_REO_CONTEXT_SCHEDULER_CB;
+	ctx_info.context_id = qdf_atomic_inc_return(&reo_context->context_id);
+	ret = mgmt_rx_reo_release_egress_list_entries(reo_context, link_bitmap,
+						      &ctx_info);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		mgmt_rx_reo_err("Failure to release frames grp = %u bm = 0x%x",
+				mlo_grp_id, link_bitmap);
+		return ret;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_check_sanity_list() - Check the sanity of reorder list
+ * @reo_list: Pointer to reorder list
+ *
+ * Check the sanity of ingress reorder list or egress reorder list.
+ * Ingress/Egress reorder list entries should be in the non decreasing order
+ * of global time stamp.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_check_sanity_list(struct mgmt_rx_reo_list *reo_list)
+{
+	struct mgmt_rx_reo_list_entry *first;
+	struct mgmt_rx_reo_list_entry *cur;
+	uint32_t ts_prev;
+	uint32_t ts_cur;
+
+	if (!reo_list) {
+		mgmt_rx_reo_err("Reo list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (qdf_list_empty(&reo_list->list))
+		return QDF_STATUS_SUCCESS;
+
+	first = qdf_list_first_entry_or_null(&reo_list->list,
+					     struct mgmt_rx_reo_list_entry,
+					     node);
+	if (!first) {
+		mgmt_rx_reo_err("First entry is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	cur = first;
+	ts_prev = mgmt_rx_reo_get_global_ts(first->rx_params);
+
+	qdf_list_for_each_continue(&reo_list->list, cur, node) {
+		ts_cur = mgmt_rx_reo_get_global_ts(cur->rx_params);
+
+		if (!mgmt_rx_reo_compare_global_timestamps_gte(ts_cur,
+							       ts_prev))
+			return QDF_STATUS_E_INVAL;
+
+		ts_prev = ts_cur;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_check_sanity_lists() - Check the sanity of ingress and
+ * egress reorder lists
+ * @reo_egress_list: Pointer to egress reorder list
+ * @reo_ingress_list: Pointer to ingress reorder list
+ *
+ * Check the sanity of ingress reorder list and egress reorder list.
+ * This API does the following sanity checks.
+ *
+ * 1. Ingress list entries should be in the non decreasing order of global
+ *    time stamp.
+ * 2. Egress list entries should be in the non decreasing order of global
+ *    time stamp.
+ * 3. All the entries in egress list should have global time stamp less
+ *    than or equal to all the entries in ingress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_check_sanity_lists(struct mgmt_rx_reo_list *reo_egress_list,
+			       struct mgmt_rx_reo_list *reo_ingress_list)
+{
+	QDF_STATUS status;
+	struct mgmt_rx_reo_list_entry *last_entry_egress_list;
+	uint32_t ts_egress_last_entry;
+	struct mgmt_rx_reo_list_entry *first_entry_ingress_list;
+	uint32_t ts_ingress_first_entry;
+
+	if (!reo_egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!reo_ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	status = mgmt_rx_reo_check_sanity_list(reo_egress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Sanity check of egress list failed");
+		return status;
+	}
+
+	status = mgmt_rx_reo_check_sanity_list(reo_ingress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Sanity check of ingress list failed");
+		return status;
+	}
+
+	if (qdf_list_empty(&reo_egress_list->list) ||
+	    qdf_list_empty(&reo_ingress_list->list))
+		return QDF_STATUS_SUCCESS;
+
+	last_entry_egress_list =
+		qdf_list_last_entry(&reo_egress_list->list,
+				    struct mgmt_rx_reo_list_entry, node);
+	ts_egress_last_entry =
+		mgmt_rx_reo_get_global_ts(last_entry_egress_list->rx_params);
+
+	first_entry_ingress_list =
+		qdf_list_first_entry_or_null(&reo_ingress_list->list,
+					     struct mgmt_rx_reo_list_entry,
+					     node);
+	if (!first_entry_ingress_list) {
+		mgmt_rx_reo_err("Ingress list is expected to be non empty");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	ts_ingress_first_entry =
+		mgmt_rx_reo_get_global_ts(first_entry_ingress_list->rx_params);
+
+	if (!mgmt_rx_reo_compare_global_timestamps_gte(ts_ingress_first_entry,
+						       ts_egress_last_entry))
+		return QDF_STATUS_E_INVAL;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_handle_egress_overflow() - Handle overflow of management
+ * rx reorder egress list
+ * @reo_egress_list: Pointer to egress reorder list
+ *
+ * API to handle overflow of management rx reorder egress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_handle_egress_overflow(struct mgmt_rx_reo_list *reo_egress_list)
+{
+	struct mgmt_rx_reo_list_entry *cur_entry;
+	uint32_t egress_list_max_size;
+	uint32_t egress_list_cur_size;
+	uint32_t num_overflow_frames;
+
+	if (!reo_egress_list) {
+		mgmt_rx_reo_err("Egress reorder list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_egress_list->overflow_count++;
+	reo_egress_list->last_overflow_ts = qdf_get_log_timestamp();
+	mgmt_rx_reo_debug_rl("Egress overflow, cnt:%llu size:%u",
+			     reo_egress_list->overflow_count,
+			     qdf_list_size(&reo_egress_list->list));
+
+	egress_list_cur_size = qdf_list_size(&reo_egress_list->list);
+	egress_list_max_size = reo_egress_list->max_list_size;
+	num_overflow_frames = egress_list_cur_size - egress_list_max_size;
+
+	qdf_list_for_each(&reo_egress_list->list, cur_entry, node) {
+		if (num_overflow_frames > 0) {
+			cur_entry->status |= STATUS_EGRESS_LIST_OVERFLOW;
+			num_overflow_frames--;
+		}
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_move_entries_ingress_to_egress_list() - Moves frames in
+ * the ingress list which are ready to be delivered to the egress list
+ * @ingress_list: Pointer to ingress list
+ * @egress_list: Pointer to egress list
+ *
+ * This API moves frames in the ingress list which are ready to be delivered
+ * to the egress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_move_entries_ingress_to_egress_list
+		(struct mgmt_rx_reo_ingress_list *ingress_list,
+		 struct mgmt_rx_reo_egress_list *egress_list)
+{
+	struct mgmt_rx_reo_list *reo_ingress_list;
+	struct mgmt_rx_reo_list *reo_egress_list;
+	QDF_STATUS status;
+	struct mgmt_rx_reo_list_entry *ingress_list_entry;
+	struct mgmt_rx_reo_list_entry *latest_frame_ready_to_deliver = NULL;
+	uint16_t num_frames_ready_to_deliver = 0;
+	uint32_t num_overflow_frames = 0;
+	uint32_t ingress_list_max_size;
+	uint32_t ingress_list_cur_size;
+
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_ingress_list = &ingress_list->reo_list;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_egress_list = &egress_list->reo_list;
+
+	qdf_spin_lock_bh(&reo_ingress_list->list_lock);
+
+	ingress_list_cur_size = qdf_list_size(&reo_ingress_list->list);
+	ingress_list_max_size = reo_ingress_list->max_list_size;
+	if (mgmt_rx_reo_list_overflowed(reo_ingress_list))
+		num_overflow_frames =
+				ingress_list_cur_size - ingress_list_max_size;
+
+	qdf_list_for_each(&reo_ingress_list->list, ingress_list_entry, node) {
+		if (num_overflow_frames > 0) {
+			ingress_list_entry->status |=
+						STATUS_INGRESS_LIST_OVERFLOW;
+			num_overflow_frames--;
+		}
+
+		if (!mgmt_rx_reo_is_entry_ready_to_send_up(ingress_list_entry))
+			break;
+
+		ingress_list_entry->ingress_list_removal_ts =
+							qdf_get_log_timestamp();
+		ingress_list_entry->egress_list_insertion_ts =
+							qdf_get_log_timestamp();
+		latest_frame_ready_to_deliver = ingress_list_entry;
+		num_frames_ready_to_deliver++;
+	}
+
+	/* Check if ingress list has at least one frame ready to be delivered */
+	if (num_frames_ready_to_deliver) {
+		qdf_list_t temp_list_frames_to_deliver;
+
+		qdf_list_create(&temp_list_frames_to_deliver,
+				INGRESS_TO_EGRESS_MOVEMENT_TEMP_LIST_MAX_SIZE);
+
+		status = qdf_list_split(&temp_list_frames_to_deliver,
+					&reo_ingress_list->list,
+					&latest_frame_ready_to_deliver->node);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mgmt_rx_reo_err("Failed to split list");
+			qdf_list_destroy(&temp_list_frames_to_deliver);
+			goto exit_unlock_ingress_list;
+		}
+
+		if (num_frames_ready_to_deliver !=
+		    qdf_list_size(&temp_list_frames_to_deliver)) {
+			uint32_t list_size;
+
+			list_size = qdf_list_size(&temp_list_frames_to_deliver);
+			mgmt_rx_reo_err("Mismatch in frames ready %u and %u",
+					num_frames_ready_to_deliver,
+					list_size);
+			status = QDF_STATUS_E_INVAL;
+			qdf_list_destroy(&temp_list_frames_to_deliver);
+			goto exit_unlock_ingress_list;
+		}
+
+		qdf_spin_lock_bh(&reo_egress_list->list_lock);
+
+		status = qdf_list_join(&reo_egress_list->list,
+				       &temp_list_frames_to_deliver);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mgmt_rx_reo_err("Failed to join lists");
+			qdf_list_destroy(&temp_list_frames_to_deliver);
+			goto exit_unlock_egress_and_ingress_list;
+		}
+
+		if (mgmt_rx_reo_list_overflowed(reo_egress_list)) {
+			status =
+			    mgmt_rx_reo_handle_egress_overflow(reo_egress_list);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				mgmt_rx_reo_err("Failed to handle overflow");
+				qdf_list_destroy(&temp_list_frames_to_deliver);
+				goto exit_unlock_egress_and_ingress_list;
+			}
+		}
+
+		status = mgmt_rx_reo_check_sanity_lists(reo_egress_list,
+							reo_ingress_list);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mgmt_rx_reo_err("Sanity check of reo lists failed");
+			qdf_list_destroy(&temp_list_frames_to_deliver);
+			goto exit_unlock_egress_and_ingress_list;
+		}
+
+		qdf_spin_unlock_bh(&reo_egress_list->list_lock);
+
+		qdf_list_destroy(&temp_list_frames_to_deliver);
+	}
+
+	status = QDF_STATUS_SUCCESS;
+	goto exit_unlock_ingress_list;
+
+exit_unlock_egress_and_ingress_list:
+	qdf_spin_unlock_bh(&reo_egress_list->list_lock);
+exit_unlock_ingress_list:
+	qdf_spin_unlock_bh(&reo_ingress_list->list_lock);
+
+	return status;
+}
+
+/**
+ * mgmt_rx_reo_ageout_entries_ingress_list() - Helper API to ageout entries
+ * in the ingress list
+ * @ingress_list: Pointer to the ingress list
+ * @latest_aged_out_entry: Double pointer to the latest agedout entry in the
+ * ingress list
+ *
+ * Helper API to ageout entries in the ingress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_ageout_entries_ingress_list
+			(struct mgmt_rx_reo_ingress_list *ingress_list,
+			 struct mgmt_rx_reo_list_entry **latest_aged_out_entry)
+{
+	struct mgmt_rx_reo_list *reo_ingress_list;
+	struct mgmt_rx_reo_list_entry *cur_entry;
+	uint64_t cur_ts;
+
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!latest_aged_out_entry) {
+		mgmt_rx_reo_err("Latest aged out entry is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	*latest_aged_out_entry = NULL;
+	reo_ingress_list = &ingress_list->reo_list;
+
+	qdf_spin_lock_bh(&reo_ingress_list->list_lock);
+
+	cur_ts = qdf_get_log_timestamp();
+
+	qdf_list_for_each(&reo_ingress_list->list, cur_entry, node) {
+		if (cur_ts - cur_entry->ingress_list_insertion_ts >=
+		    ingress_list->list_entry_timeout_us) {
+			*latest_aged_out_entry = cur_entry;
+			cur_entry->status |= STATUS_AGED_OUT;
+		}
+	}
+
+	if (!*latest_aged_out_entry)
+		goto exit_release_list_lock;
+
+	qdf_list_for_each(&reo_ingress_list->list, cur_entry, node) {
+		if (cur_entry == *latest_aged_out_entry)
+			break;
+		cur_entry->status |= STATUS_OLDER_THAN_LATEST_AGED_OUT_FRAME;
+	}
+
+exit_release_list_lock:
+	qdf_spin_unlock_bh(&reo_ingress_list->list_lock);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_ingress_list_ageout_timer_handler() - Periodic ageout timer
+ * handler
  * @arg: Argument to timer handler
  *
  * This is the handler for periodic ageout timer used to timeout entries in the
- * reorder list.
+ * ingress list.
  *
  * Return: void
  */
 static void
-mgmt_rx_reo_list_ageout_timer_handler(void *arg)
+mgmt_rx_reo_ingress_list_ageout_timer_handler(void *arg)
 {
-	struct mgmt_rx_reo_list *reo_list = arg;
-	struct mgmt_rx_reo_list_entry *cur_entry;
-	uint64_t cur_ts;
-	QDF_STATUS status;
-	struct mgmt_rx_reo_context *reo_context;
+	struct mgmt_rx_reo_ingress_list *ingress_list = arg;
+	struct mgmt_rx_reo_egress_list *egress_list;
+	QDF_STATUS ret;
+	struct mgmt_rx_reo_context *reo_ctx;
 	/**
-	 * Stores the pointer to the entry in reorder list for the latest aged
+	 * Stores the pointer to the entry in ingress list for the latest aged
 	 * out frame. Latest aged out frame is the aged out frame in reorder
 	 * list which has the largest global time stamp value.
 	 */
 	struct mgmt_rx_reo_list_entry *latest_aged_out_entry = NULL;
+	struct mgmt_rx_reo_context_info ctx_info = {0};
 
-	qdf_assert_always(reo_list);
-
-	qdf_timer_mod(&reo_list->ageout_timer,
-		      MGMT_RX_REO_AGEOUT_TIMER_PERIOD_MS);
-
-	reo_context = mgmt_rx_reo_get_context_from_reo_list(reo_list);
-	qdf_assert_always(reo_context);
-
-	qdf_spin_lock_bh(&reo_list->list_lock);
-
-	cur_ts = qdf_get_log_timestamp();
-
-	qdf_list_for_each(&reo_list->list, cur_entry, node) {
-		if (cur_ts - cur_entry->insertion_ts >=
-		    reo_list->list_entry_timeout_us) {
-			latest_aged_out_entry = cur_entry;
-			cur_entry->status |= MGMT_RX_REO_STATUS_AGED_OUT;
-		}
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return;
 	}
 
-	if (latest_aged_out_entry) {
-		qdf_list_for_each(&reo_list->list, cur_entry, node) {
-			if (cur_entry == latest_aged_out_entry)
-				break;
-			cur_entry->status |= MGMT_RX_REO_STATUS_OLDER_THAN_LATEST_AGED_OUT_FRAME;
-		}
+	reo_ctx = mgmt_rx_reo_get_context_from_ingress_list(ingress_list);
+	if (!reo_ctx) {
+		mgmt_rx_reo_err("Reo context is null");
+		return;
+	}
+	egress_list = &reo_ctx->egress_list;
+
+	qdf_timer_mod(&ingress_list->ageout_timer,
+		      MGMT_RX_REO_INGRESS_LIST_AGEOUT_TIMER_PERIOD_MS);
+
+	ret = mgmt_rx_reo_ageout_entries_ingress_list(ingress_list,
+						      &latest_aged_out_entry);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		mgmt_rx_reo_err("Failure to ageout entries in ingress list");
+		return;
 	}
 
-	qdf_spin_unlock_bh(&reo_list->list_lock);
+	if (!latest_aged_out_entry)
+		return;
 
-	if (latest_aged_out_entry) {
-		status = mgmt_rx_reo_list_release_entries(reo_context);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			mgmt_rx_reo_err("Failed to release entries, ret = %d",
-					status);
-			return;
-		}
+	ret = mgmt_rx_reo_move_entries_ingress_to_egress_list(ingress_list,
+							      egress_list);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		mgmt_rx_reo_err("Ingress to egress list movement failure(%d)",
+				ret);
+		return;
+	}
+
+	ctx_info.context = MGMT_RX_REO_CONTEXT_INGRESS_LIST_TIMEOUT;
+	ctx_info.context_id = qdf_atomic_inc_return(&reo_ctx->context_id);
+	ret = mgmt_rx_reo_release_egress_list_entries(reo_ctx, 0, &ctx_info);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		mgmt_rx_reo_err("Failure to release entries, ret = %d", ret);
+		return;
 	}
 }
 
 /**
- * mgmt_rx_reo_global_mgmt_rx_inactivity_timer_handler() - Timer handler
- * for global management Rx inactivity timer
+ * mgmt_rx_reo_egress_inactivity_timer_handler() - Timer handler
+ * for egress inactivity timer
  * @arg: Argument to timer handler
  *
- * This is the timer handler for tracking management Rx inactivity across
- * links.
+ * This is the timer handler for tracking management Rx inactivity
+ * across links.
  *
  * Return: void
  */
 static void
-mgmt_rx_reo_global_mgmt_rx_inactivity_timer_handler(void *arg)
+mgmt_rx_reo_egress_inactivity_timer_handler(void *arg)
 {
-	struct mgmt_rx_reo_list *reo_list = arg;
-	struct mgmt_rx_reo_context *reo_context;
-	struct mgmt_rx_reo_global_ts_info *ts_last_released_frame;
+	struct mgmt_rx_reo_egress_list *egress_list = arg;
+	struct mgmt_rx_reo_list *reo_egress_list;
+	struct mgmt_rx_reo_frame_info *last_delivered_frame;
 
-	qdf_assert_always(reo_list);
-	ts_last_released_frame = &reo_list->ts_last_released_frame;
+	if (!egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return;
+	}
 
-	reo_context = mgmt_rx_reo_get_context_from_reo_list(reo_list);
-	qdf_assert_always(reo_context);
+	reo_egress_list = &egress_list->reo_list;
+	last_delivered_frame = &reo_egress_list->last_released_frame;
 
-	qdf_spin_lock(&reo_context->frame_release_lock);
-	qdf_spin_lock_bh(&reo_list->list_lock);
+	qdf_spin_lock(&reo_egress_list->list_lock);
 
-	qdf_mem_zero(ts_last_released_frame, sizeof(*ts_last_released_frame));
+	qdf_mem_zero(last_delivered_frame, sizeof(*last_delivered_frame));
 
-	qdf_spin_unlock_bh(&reo_list->list_lock);
-	qdf_spin_unlock(&reo_context->frame_release_lock);
+	qdf_spin_unlock(&reo_egress_list->list_lock);
 }
 
 /**
@@ -2323,6 +3645,7 @@ mgmt_rx_reo_prepare_list_entry(
 	struct mgmt_rx_reo_list_entry *list_entry;
 	struct wlan_objmgr_pdev *pdev;
 	uint8_t link_id;
+	uint8_t ml_grp_id;
 
 	if (!frame_desc) {
 		mgmt_rx_reo_err("frame descriptor is null");
@@ -2335,8 +3658,10 @@ mgmt_rx_reo_prepare_list_entry(
 	}
 
 	link_id = mgmt_rx_reo_get_link_id(frame_desc->rx_params);
+	ml_grp_id = mgmt_rx_reo_get_mlo_grp_id(frame_desc->rx_params);
 
-	pdev = wlan_get_pdev_from_mlo_link_id(link_id, WLAN_MGMT_RX_REO_ID);
+	pdev = wlan_get_pdev_from_mlo_link_id(link_id, ml_grp_id,
+					      WLAN_MGMT_RX_REO_ID);
 	if (!pdev) {
 		mgmt_rx_reo_err("pdev corresponding to link %u is null",
 				link_id);
@@ -2363,8 +3688,8 @@ mgmt_rx_reo_prepare_list_entry(
 			     sizeof(frame_desc->host_snapshot)));
 	list_entry->status = 0;
 	if (list_entry->wait_count.total_count)
-		list_entry->status |=
-			MGMT_RX_REO_STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
+		list_entry->status |= STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
+	qdf_atomic_init(&list_entry->scheduled_count);
 
 	*entry = list_entry;
 
@@ -2394,8 +3719,15 @@ mgmt_rx_reo_update_wait_count(
 {
 	uint8_t link_id;
 
-	qdf_assert_always(wait_count_old_frame);
-	qdf_assert_always(wait_count_new_frame);
+	if (!wait_count_old_frame) {
+		mgmt_rx_reo_err("Pointer to old frame wait count is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!wait_count_new_frame) {
+		mgmt_rx_reo_err("Pointer to new frame wait count is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
 		if (wait_count_old_frame->per_link_count[link_id]) {
@@ -2420,9 +3752,11 @@ mgmt_rx_reo_update_wait_count(
 }
 
 /**
- * mgmt_rx_reo_update_list() - Modify the reorder list when a frame is received
- * @reo_list: Pointer to reorder list
+ * mgmt_rx_reo_update_ingress_list() - Modify the reorder list when a frame is
+ * received
+ * @ingress_list: Pointer to ingress list
  * @frame_desc: Pointer to frame descriptor
+ * @new: pointer to the list entry for the current frame
  * @is_queued: Whether this frame is queued in the REO list
  *
  * API to update the reorder list on every management frame reception.
@@ -2447,143 +3781,167 @@ mgmt_rx_reo_update_wait_count(
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_update_list(struct mgmt_rx_reo_list *reo_list,
-			struct mgmt_rx_reo_frame_descriptor *frame_desc,
-			bool *is_queued)
+mgmt_rx_reo_update_ingress_list(struct mgmt_rx_reo_ingress_list *ingress_list,
+				struct mgmt_rx_reo_frame_descriptor *frame_desc,
+				struct mgmt_rx_reo_list_entry *new,
+				bool *is_queued)
 {
-	struct mgmt_rx_reo_list_entry *cur_entry;
-	struct mgmt_rx_reo_list_entry *least_greater_entry = NULL;
+	struct mgmt_rx_reo_list *reo_ingress_list;
+	struct mgmt_rx_reo_list_entry *cur;
+	struct mgmt_rx_reo_list_entry *least_greater = NULL;
 	bool least_greater_entry_found = false;
 	QDF_STATUS status;
-	uint32_t new_frame_global_ts;
-	struct mgmt_rx_reo_list_entry *new_entry = NULL;
 	uint16_t list_insertion_pos = 0;
+	uint32_t ts_new;
 
-	if (!is_queued)
-		return QDF_STATUS_E_NULL_VALUE;
-	*is_queued = false;
-
-	if (!reo_list) {
-		mgmt_rx_reo_err("Mgmt Rx reo list is null");
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Mgmt Rx reo ingress list is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
+	reo_ingress_list = &ingress_list->reo_list;
 
 	if (!frame_desc) {
 		mgmt_rx_reo_err("Mgmt frame descriptor is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
-	new_frame_global_ts = mgmt_rx_reo_get_global_ts(frame_desc->rx_params);
-
-	/* Prepare the list entry before acquiring lock */
-	if (frame_desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
-	    frame_desc->reo_required) {
-		status = mgmt_rx_reo_prepare_list_entry(frame_desc, &new_entry);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			mgmt_rx_reo_err("Failed to prepare list entry");
-			return QDF_STATUS_E_FAILURE;
-		}
+	if (!(frame_desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
+	      frame_desc->reo_required) != !new) {
+		mgmt_rx_reo_err("Invalid input");
+		return QDF_STATUS_E_INVAL;
 	}
 
-	qdf_spin_lock_bh(&reo_list->list_lock);
-
-	frame_desc->list_size_rx = qdf_list_size(&reo_list->list);
-
-	status = mgmt_rx_reo_is_stale_frame(&reo_list->ts_last_released_frame,
-					    frame_desc);
-	if (QDF_IS_STATUS_ERROR(status))
-		goto exit_free_entry;
-
-	if (frame_desc->is_stale) {
-		status = mgmt_rx_reo_handle_stale_frame(reo_list, frame_desc);
-		if (QDF_IS_STATUS_ERROR(status))
-			goto exit_free_entry;
+	if (!is_queued) {
+		mgmt_rx_reo_err("Pointer to queued indication is null");
+		return QDF_STATUS_E_NULL_VALUE;
 	}
+	*is_queued = false;
 
-	qdf_list_for_each(&reo_list->list, cur_entry, node) {
-		uint32_t cur_entry_global_ts;
+	/**
+	 * In some cases, the current frame and its associated
+	 * rx_params/reo_params may get freed immediately after the frame
+	 * is queued to egress list. Hence fetching the global time stamp from
+	 * "frame_desc->rx_params->reo_params" could lead to use after free.
+	 * Store a copy of "reo_params" in the frame descriptor and access
+	 * the copy after the frame is queued to egress list.
+	 *
+	 * TODO:- Fix this cleanly using refcount mechanism or structure
+	 * duplication.
+	 */
+	ts_new = frame_desc->reo_params_copy.global_timestamp;
 
-		cur_entry_global_ts = mgmt_rx_reo_get_global_ts(
-					cur_entry->rx_params);
+	frame_desc->ingress_list_size_rx =
+				qdf_list_size(&reo_ingress_list->list);
 
-		if (!mgmt_rx_reo_compare_global_timestamps_gte(
-		    new_frame_global_ts, cur_entry_global_ts)) {
-			least_greater_entry = cur_entry;
-			least_greater_entry_found = true;
+	qdf_list_for_each(&reo_ingress_list->list, cur, node) {
+		uint32_t ts_cur;
+
+		ts_cur = mgmt_rx_reo_get_global_ts(cur->rx_params);
+
+		least_greater_entry_found =
+		     !mgmt_rx_reo_compare_global_timestamps_gte(ts_new, ts_cur);
+		if (least_greater_entry_found) {
+			least_greater = cur;
 			break;
 		}
 
+		qdf_assert_always(!frame_desc->is_stale || cur->is_parallel_rx);
+
 		list_insertion_pos++;
 
-		status = mgmt_rx_reo_update_wait_count(
-					&cur_entry->wait_count,
-					&frame_desc->wait_count);
+		status = mgmt_rx_reo_update_wait_count(&cur->wait_count,
+						       &frame_desc->wait_count);
 		if (QDF_IS_STATUS_ERROR(status))
-			goto exit_free_entry;
+			return status;
 
-		if (cur_entry->wait_count.total_count == 0)
-			cur_entry->status &=
-			      ~MGMT_RX_REO_STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
+		if (cur->wait_count.total_count == 0)
+			cur->status &= ~STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
 	}
 
-	if (frame_desc->is_stale)
-		qdf_assert_always(!list_insertion_pos);
-
 	if (frame_desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
-	    !frame_desc->is_stale && frame_desc->reo_required) {
+	    !frame_desc->is_stale && frame_desc->reo_required &&
+	    (frame_desc->queued_list != MGMT_RX_REO_LIST_TYPE_EGRESS)) {
+		bool overflow;
+
 		if (least_greater_entry_found) {
 			status = mgmt_rx_reo_update_wait_count(
-					&new_entry->wait_count,
-					&least_greater_entry->wait_count);
+					&new->wait_count,
+					&least_greater->wait_count);
 
 			if (QDF_IS_STATUS_ERROR(status))
-				goto exit_free_entry;
+				return status;
 
-			frame_desc->wait_count = new_entry->wait_count;
+			frame_desc->wait_count = new->wait_count;
 
-			if (new_entry->wait_count.total_count == 0)
-				new_entry->status &=
-					~MGMT_RX_REO_STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
+			if (new->wait_count.total_count == 0)
+				new->status &=
+					~STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
 		}
 
-		new_entry->insertion_ts = qdf_get_log_timestamp();
-		new_entry->ingress_timestamp = frame_desc->ingress_timestamp;
-		new_entry->is_parallel_rx = frame_desc->is_parallel_rx;
-		frame_desc->list_insertion_pos = list_insertion_pos;
+		new->ingress_list_insertion_ts = qdf_get_log_timestamp();
+		new->ingress_timestamp = frame_desc->ingress_timestamp;
+		new->is_parallel_rx = frame_desc->is_parallel_rx;
+		frame_desc->ingress_list_insertion_pos = list_insertion_pos;
 
 		if (least_greater_entry_found)
 			status = qdf_list_insert_before(
-					&reo_list->list, &new_entry->node,
-					&least_greater_entry->node);
+					&reo_ingress_list->list, &new->node,
+					&least_greater->node);
 		else
 			status = qdf_list_insert_back(
-					&reo_list->list, &new_entry->node);
+					&reo_ingress_list->list, &new->node);
 
 		if (QDF_IS_STATUS_ERROR(status))
-			goto exit_free_entry;
+			return status;
 
 		*is_queued = true;
+		frame_desc->queued_list = MGMT_RX_REO_LIST_TYPE_INGRESS;
 
-		if (new_entry->wait_count.total_count == 0)
+		overflow = (qdf_list_size(&reo_ingress_list->list) >
+					  reo_ingress_list->max_list_size);
+		if (overflow) {
+			qdf_list_t *ingress_list_ptr = &reo_ingress_list->list;
+
+			reo_ingress_list->overflow_count++;
+			reo_ingress_list->last_overflow_ts =
+							qdf_get_log_timestamp();
+			mgmt_rx_reo_debug_rl("Ingress ovrflw, cnt:%llu size:%u",
+					     reo_ingress_list->overflow_count,
+					     qdf_list_size(ingress_list_ptr));
+		}
+
+		if (new->wait_count.total_count == 0)
 			frame_desc->zero_wait_count_rx = true;
 
 		if (frame_desc->zero_wait_count_rx &&
-		    qdf_list_first_entry_or_null(&reo_list->list,
+		    qdf_list_first_entry_or_null(&reo_ingress_list->list,
 						 struct mgmt_rx_reo_list_entry,
-						 node) == new_entry)
+						 node) == new)
 			frame_desc->immediate_delivery = true;
 	}
 
 	if (least_greater_entry_found) {
-		cur_entry = least_greater_entry;
+		cur = least_greater;
 
-		qdf_list_for_each_from(&reo_list->list, cur_entry, node) {
+		qdf_list_for_each_from(&reo_ingress_list->list, cur, node) {
 			uint8_t frame_link_id;
 			struct mgmt_rx_reo_wait_count *wait_count;
 
-			frame_link_id =
-				mgmt_rx_reo_get_link_id(frame_desc->rx_params);
-			wait_count = &cur_entry->wait_count;
+			/**
+			 * In some cases, the current frame and its associated
+			 * rx_params/reo_params may get freed immediately after
+			 * the frame is queued to egress list. Hence fetching
+			 * the link ID from
+			 * "frame_desc->rx_params->reo_params" could lead to
+			 * use after free. Store a copy of "reo_params" in the
+			 * frame descriptor and access the copy after the frame
+			 * is queued to egress list.
+			 *
+			 * TODO:- Fix this cleanly using refcount mechanism or
+			 * structure duplication.
+			 */
+			frame_link_id = frame_desc->reo_params_copy.link_id;
+			wait_count = &cur->wait_count;
 			if (wait_count->per_link_count[frame_link_id]) {
 				uint32_t old_wait_count;
 				uint32_t new_wait_count;
@@ -2608,15 +3966,257 @@ mgmt_rx_reo_update_list(struct mgmt_rx_reo_list *reo_list,
 				wait_count->total_count -= wait_count_diff;
 
 				if (wait_count->total_count == 0)
-					cur_entry->status &=
-						~MGMT_RX_REO_STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
+					cur->status &=
+					  ~STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
 			}
 		}
 	}
 
-	status = QDF_STATUS_SUCCESS;
+	return QDF_STATUS_SUCCESS;
+}
 
-exit_free_entry:
+static QDF_STATUS
+mgmt_rx_reo_update_egress_list(struct mgmt_rx_reo_egress_list *egress_list,
+			       struct mgmt_rx_reo_frame_descriptor *frame_desc,
+			       struct mgmt_rx_reo_list_entry *new,
+			       bool *is_queued)
+{
+	struct mgmt_rx_reo_list *reo_egress_list;
+	struct mgmt_rx_reo_list_entry *cur;
+	struct mgmt_rx_reo_list_entry *last;
+	struct mgmt_rx_reo_list_entry *least_greater = NULL;
+	bool least_greater_entry_found = false;
+	uint32_t ts_last;
+	uint32_t ts_new;
+	uint16_t list_insertion_pos = 0;
+	QDF_STATUS ret;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Mgmt Rx reo egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_egress_list = &egress_list->reo_list;
+
+	if (!frame_desc) {
+		mgmt_rx_reo_err("Mgmt frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!(frame_desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
+	      frame_desc->reo_required) != !new) {
+		mgmt_rx_reo_err("Invalid input");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (!is_queued) {
+		mgmt_rx_reo_err("Pointer to queued indication is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	*is_queued = false;
+
+	ts_new = mgmt_rx_reo_get_global_ts(frame_desc->rx_params);
+	frame_desc->egress_list_size_rx = qdf_list_size(&reo_egress_list->list);
+
+	ret = mgmt_rx_reo_is_stale_frame(&reo_egress_list->last_released_frame,
+					 frame_desc);
+	if (QDF_IS_STATUS_ERROR(ret))
+		return ret;
+
+	if (frame_desc->is_stale) {
+		ret = mgmt_rx_reo_handle_stale_frame(reo_egress_list,
+						     frame_desc);
+		if (QDF_IS_STATUS_ERROR(ret))
+			return ret;
+
+		qdf_list_for_each(&reo_egress_list->list, cur, node) {
+			uint32_t ts_cur;
+
+			ts_cur = mgmt_rx_reo_get_global_ts(cur->rx_params);
+
+			if (!mgmt_rx_reo_compare_global_timestamps_gte(ts_new,
+								       ts_cur))
+				break;
+
+			qdf_assert_always(cur->is_parallel_rx);
+		}
+
+		return QDF_STATUS_SUCCESS;
+	}
+
+	if (!new)
+		return QDF_STATUS_SUCCESS;
+
+	if (qdf_list_empty(&reo_egress_list->list))
+		return QDF_STATUS_SUCCESS;
+
+	last = qdf_list_last_entry(&reo_egress_list->list,
+				   struct mgmt_rx_reo_list_entry, node);
+
+	ts_last = mgmt_rx_reo_get_global_ts(last->rx_params);
+
+	if (mgmt_rx_reo_compare_global_timestamps_gte(ts_new, ts_last))
+		return QDF_STATUS_SUCCESS;
+
+	qdf_list_for_each(&reo_egress_list->list, cur, node) {
+		uint32_t ts_cur;
+
+		ts_cur = mgmt_rx_reo_get_global_ts(cur->rx_params);
+
+		if (!mgmt_rx_reo_compare_global_timestamps_gte(ts_new,
+							       ts_cur)) {
+			least_greater = cur;
+			least_greater_entry_found = true;
+			break;
+		}
+
+		list_insertion_pos++;
+	}
+
+	if (!least_greater_entry_found) {
+		mgmt_rx_reo_err("Lest greater entry not found");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	ret = mgmt_rx_reo_update_wait_count(&new->wait_count,
+					    &least_greater->wait_count);
+
+	if (QDF_IS_STATUS_ERROR(ret))
+		return ret;
+
+	frame_desc->wait_count = new->wait_count;
+
+	if (new->wait_count.total_count == 0)
+		new->status &= ~STATUS_WAIT_FOR_FRAME_ON_OTHER_LINKS;
+
+	new->egress_list_insertion_ts = qdf_get_log_timestamp();
+	new->ingress_timestamp = frame_desc->ingress_timestamp;
+	new->is_parallel_rx = frame_desc->is_parallel_rx;
+	new->status |= STATUS_OLDER_THAN_READY_TO_DELIVER_FRAMES;
+	frame_desc->egress_list_insertion_pos = list_insertion_pos;
+
+	ret = qdf_list_insert_before(&reo_egress_list->list, &new->node,
+				     &least_greater->node);
+	if (QDF_IS_STATUS_ERROR(ret))
+		return ret;
+
+	if (mgmt_rx_reo_list_overflowed(reo_egress_list)) {
+		ret = mgmt_rx_reo_handle_egress_overflow(reo_egress_list);
+		if (QDF_IS_STATUS_ERROR(ret)) {
+			mgmt_rx_reo_err("Failed to handle egress overflow");
+		}
+	}
+
+	*is_queued = true;
+	frame_desc->queued_list = MGMT_RX_REO_LIST_TYPE_EGRESS;
+
+	if (frame_desc->wait_count.total_count == 0)
+		frame_desc->zero_wait_count_rx = true;
+	frame_desc->immediate_delivery = true;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS
+mgmt_rx_reo_update_lists(struct mgmt_rx_reo_ingress_list *ingress_list,
+			 struct mgmt_rx_reo_egress_list *egress_list,
+			 struct mgmt_rx_reo_frame_descriptor *frame_desc,
+			 bool *is_queued)
+{
+	struct mgmt_rx_reo_list *reo_ingress_list;
+	struct mgmt_rx_reo_list *reo_egress_list;
+	bool is_queued_to_ingress_list = false;
+	bool is_queued_to_egress_list = false;
+	QDF_STATUS status;
+	struct mgmt_rx_reo_list_entry *new_entry = NULL;
+	enum mgmt_rx_reo_list_type queued_list;
+
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Mgmt Rx reo ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_ingress_list = &ingress_list->reo_list;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Mgmt Rx reo egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_egress_list = &egress_list->reo_list;
+
+	if (!frame_desc) {
+		mgmt_rx_reo_err("Mgmt frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!is_queued) {
+		mgmt_rx_reo_err("Pointer to queued indication is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	*is_queued = false;
+
+	/* Prepare the list entry before acquiring lock */
+	if (frame_desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME &&
+	    frame_desc->reo_required) {
+		status = mgmt_rx_reo_prepare_list_entry(frame_desc, &new_entry);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mgmt_rx_reo_err("Failed to prepare list entry");
+			return QDF_STATUS_E_FAILURE;
+		}
+	}
+
+	qdf_spin_lock_bh(&reo_ingress_list->list_lock);
+
+	qdf_spin_lock_bh(&reo_egress_list->list_lock);
+
+	status = mgmt_rx_reo_update_egress_list(egress_list, frame_desc,
+						new_entry,
+						&is_queued_to_egress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Egress list update failed");
+		goto exit_release_egress_list_lock;
+	}
+
+	status = mgmt_rx_reo_check_sanity_list(reo_egress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Sanity check of egress list failed");
+		goto exit_release_egress_list_lock;
+	}
+
+	qdf_spin_unlock_bh(&reo_egress_list->list_lock);
+
+	status = mgmt_rx_reo_update_ingress_list(ingress_list, frame_desc,
+						 new_entry,
+						 &is_queued_to_ingress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Ingress list update failed");
+		goto exit_release_ingress_list_lock;
+	}
+
+	status = mgmt_rx_reo_check_sanity_list(reo_ingress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Sanity check of ingress list failed");
+		goto exit_release_ingress_list_lock;
+	}
+
+	status = QDF_STATUS_SUCCESS;
+	goto exit_release_ingress_list_lock;
+
+exit_release_egress_list_lock:
+	qdf_spin_unlock_bh(&reo_egress_list->list_lock);
+exit_release_ingress_list_lock:
+	qdf_spin_unlock_bh(&reo_ingress_list->list_lock);
+
+	if (is_queued_to_ingress_list && is_queued_to_egress_list)
+		mgmt_rx_reo_err("Frame is queued to ingress and egress lists");
+
+	*is_queued = is_queued_to_ingress_list || is_queued_to_egress_list;
+
+	queued_list = frame_desc->queued_list;
+	if (*is_queued && queued_list == MGMT_RX_REO_LIST_TYPE_INVALID)
+		mgmt_rx_reo_err("Invalid queued list type %d", queued_list);
+
+	if (!new_entry && *is_queued)
+		mgmt_rx_reo_err("Queued an invalid frame");
+
 	/* Cleanup the entry if it is not queued */
 	if (new_entry && !*is_queued) {
 		/**
@@ -2628,49 +4228,181 @@ exit_free_entry:
 		qdf_mem_free(new_entry);
 	}
 
-	qdf_spin_unlock_bh(&reo_list->list_lock);
-
-	if (!*is_queued)
-		return status;
-
 	return status;
 }
 
 /**
- * mgmt_rx_reo_list_init() - Initialize the management rx-reorder list
- * @reo_list: Pointer to reorder list
+ * mgmt_rx_reo_ingress_list_init() - Init of management rx-reorder
+ * ingress list
+ * @ingress_list: Pointer to ingress list
  *
- * API to initialize the management rx-reorder list.
+ * API to init the management rx-reorder ingress list.
  *
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_list_init(struct mgmt_rx_reo_list *reo_list)
+mgmt_rx_reo_ingress_list_init(struct mgmt_rx_reo_ingress_list *ingress_list)
+{
+	struct mgmt_rx_reo_list *reo_ingress_list;
+
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_ingress_list = &ingress_list->reo_list;
+
+	qdf_mem_zero(&reo_ingress_list->last_inserted_frame,
+		     sizeof(reo_ingress_list->last_inserted_frame));
+	qdf_mem_zero(&reo_ingress_list->last_released_frame,
+		     sizeof(reo_ingress_list->last_released_frame));
+
+	qdf_timer_start(&ingress_list->ageout_timer,
+			MGMT_RX_REO_INGRESS_LIST_AGEOUT_TIMER_PERIOD_MS);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_ingress_list_create() - Create the management rx-reorder
+ * ingress list
+ * @ingress_list: Pointer to ingress list
+ *
+ * API to Create the management rx-reorder ingress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_ingress_list_create(struct mgmt_rx_reo_ingress_list *ingress_list)
 {
 	QDF_STATUS status;
+	struct mgmt_rx_reo_list *reo_ingress_list;
 
-	reo_list->max_list_size = MGMT_RX_REO_LIST_MAX_SIZE;
-	reo_list->list_entry_timeout_us = MGMT_RX_REO_LIST_TIMEOUT_US;
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
-	qdf_list_create(&reo_list->list, reo_list->max_list_size);
-	qdf_spinlock_create(&reo_list->list_lock);
+	reo_ingress_list = &ingress_list->reo_list;
 
-	status = qdf_timer_init(NULL, &reo_list->ageout_timer,
-				mgmt_rx_reo_list_ageout_timer_handler, reo_list,
-				QDF_TIMER_TYPE_WAKE_APPS);
+	reo_ingress_list->max_list_size = MGMT_RX_REO_INGRESS_LIST_MAX_SIZE;
+	qdf_list_create(&reo_ingress_list->list,
+			reo_ingress_list->max_list_size);
+	qdf_spinlock_create(&reo_ingress_list->list_lock);
+
+	ingress_list->list_entry_timeout_us =
+					MGMT_RX_REO_INGRESS_LIST_TIMEOUT_US;
+
+	status = qdf_timer_init(NULL, &ingress_list->ageout_timer,
+				mgmt_rx_reo_ingress_list_ageout_timer_handler,
+				ingress_list, QDF_TIMER_TYPE_WAKE_APPS);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mgmt_rx_reo_err("Failed to initialize reo list ageout timer");
+		mgmt_rx_reo_err("Failed to initialize ingress ageout timer");
 		return status;
 	}
 
-	reo_list->ts_last_released_frame.valid = false;
+	return QDF_STATUS_SUCCESS;
+}
 
-	status = qdf_timer_init
-			(NULL, &reo_list->global_mgmt_rx_inactivity_timer,
-			 mgmt_rx_reo_global_mgmt_rx_inactivity_timer_handler,
-			 reo_list, QDF_TIMER_TYPE_WAKE_APPS);
+/**
+ * mgmt_rx_reo_egress_list_init() - Init of management rx-reorder
+ * egress list
+ * @egress_list: Pointer to egress list
+ *
+ * API to initialize the management rx-reorder egress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_egress_list_init(struct mgmt_rx_reo_egress_list *egress_list)
+{
+	struct mgmt_rx_reo_list *reo_egress_list;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_egress_list = &egress_list->reo_list;
+
+	qdf_mem_zero(&reo_egress_list->last_inserted_frame,
+		     sizeof(reo_egress_list->last_inserted_frame));
+	qdf_mem_zero(&reo_egress_list->last_released_frame,
+		     sizeof(reo_egress_list->last_released_frame));
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_egress_list_create() - Initialize the management rx-reorder
+ * egress list
+ * @egress_list: Pointer to egress list
+ *
+ * API to Create the management rx-reorder egress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_egress_list_create(struct mgmt_rx_reo_egress_list *egress_list)
+{
+	struct mgmt_rx_reo_list *reo_egress_list;
+	QDF_STATUS status;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	reo_egress_list = &egress_list->reo_list;
+
+	reo_egress_list->max_list_size = MGMT_RX_REO_EGRESS_LIST_MAX_SIZE;
+	qdf_list_create(&reo_egress_list->list, reo_egress_list->max_list_size);
+	qdf_spinlock_create(&reo_egress_list->list_lock);
+
+	status = qdf_timer_init(NULL, &egress_list->egress_inactivity_timer,
+				mgmt_rx_reo_egress_inactivity_timer_handler,
+				egress_list, QDF_TIMER_TYPE_WAKE_APPS);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mgmt_rx_reo_err("Failed to init glb mgmt rx inactivity timer");
+		mgmt_rx_reo_err("Failed to initialize egress inactivity timer");
+		return status;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * check_frame_sanity() - Check the sanity of a given management frame
+ * @pdev: Pointer to pdev object
+ * @desc: Pointer to frame descriptor
+ *
+ * API to check the sanity of a given management frame. This API checks for the
+ * following errors.
+ *
+ *     1. Invalid management rx reo parameters
+ *     2. Host consumed management frames with zero duration
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+check_frame_sanity(struct wlan_objmgr_pdev *pdev,
+		   struct mgmt_rx_reo_frame_descriptor *desc)
+{
+	QDF_STATUS status;
+
+	if (!desc) {
+		mgmt_rx_reo_err("Frame descriptor is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	status = check_and_handle_invalid_reo_params(desc);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_warn_rl("Drop frame with invalid reo params");
+		return status;
+	}
+
+	status = check_and_handle_zero_frame_duration(pdev, desc);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_warn_rl("Drop frame with zero duration");
 		return status;
 	}
 
@@ -2735,14 +4467,19 @@ wlan_mgmt_rx_reo_update_host_snapshot(struct wlan_objmgr_pdev *pdev,
 
 	if (mgmt_rx_reo_compare_pkt_ctrs_gte(host_ss->mgmt_pkt_ctr,
 					     reo_params->mgmt_pkt_ctr)) {
-		mgmt_rx_reo_err("Cur frame ctr > last frame ctr for link = %u",
-				reo_params->link_id);
-		goto failure_debug;
+		QDF_STATUS status;
+
+		status = handle_out_of_order_pkt_ctr(desc, host_ss);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mgmt_rx_reo_err_rl("Failed to handle out of order pkt");
+			goto failure_debug;
+		}
+
+		mgmt_rx_reo_warn_rl("Drop frame with out of order pkt ctr");
 	}
 
 	pkt_ctr_delta = mgmt_rx_reo_subtract_pkt_ctrs(reo_params->mgmt_pkt_ctr,
 						      host_ss->mgmt_pkt_ctr);
-	qdf_assert_always(pkt_ctr_delta > 0);
 	desc->pkt_ctr_delta = pkt_ctr_delta;
 
 	if (pkt_ctr_delta == 1)
@@ -2753,11 +4490,12 @@ wlan_mgmt_rx_reo_update_host_snapshot(struct wlan_objmgr_pdev *pdev,
 	 * WMI events. So holes in the management packet counter is expected.
 	 * Add a debug print and optional assert to track the holes.
 	 */
-	mgmt_rx_reo_debug("pkt_ctr_delta = %u", pkt_ctr_delta);
-	mgmt_rx_reo_debug("Cur frame valid = %u, pkt_ctr = %u, ts =%u",
+	mgmt_rx_reo_debug("pkt_ctr_delta = %d, link = %u", pkt_ctr_delta,
+			  reo_params->link_id);
+	mgmt_rx_reo_debug("Cur frame valid = %u, pkt_ctr = %u, ts = %u",
 			  reo_params->valid, reo_params->mgmt_pkt_ctr,
 			  reo_params->global_timestamp);
-	mgmt_rx_reo_debug("Last frame valid = %u, pkt_ctr = %u, ts =%u",
+	mgmt_rx_reo_debug("Last frame valid = %u, pkt_ctr = %u, ts = %u",
 			  host_ss->valid, host_ss->mgmt_pkt_ctr,
 			  host_ss->global_timestamp);
 
@@ -2778,13 +4516,14 @@ update_host_ss:
 	return QDF_STATUS_SUCCESS;
 
 failure_debug:
-	mgmt_rx_reo_err("Cur frame valid = %u, pkt_ctr = %u, ts =%u",
+	mgmt_rx_reo_err("Cur Pkt valid = %u, pkt_ctr = %u, ts = %u, link = %u",
 			reo_params->valid, reo_params->mgmt_pkt_ctr,
-			reo_params->global_timestamp);
-	mgmt_rx_reo_err("Last frame vailid = %u, pkt_ctr = %u, ts =%u",
+			reo_params->global_timestamp, reo_params->link_id);
+	mgmt_rx_reo_err("Last Pkt valid = %u, pkt_ctr = %u, ts = %u",
 			host_ss->valid, host_ss->mgmt_pkt_ctr,
 			host_ss->global_timestamp);
-	qdf_assert_always(0);
+	mgmt_rx_reo_err("Triggering self recovery, out of order pkt");
+	qdf_trigger_self_recovery(psoc, QDF_MGMT_RX_REO_OUT_OF_ORDER_PKT);
 
 	return QDF_STATUS_E_FAILURE;
 }
@@ -2820,18 +4559,36 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 	struct reo_ingress_frame_stats *stats;
 	uint8_t link_id;
 	uint8_t desc_type;
+	uint8_t reason;
+	uint8_t list_type;
 	uint64_t ingress_count_per_link[MAX_MLO_LINKS] = {0};
 	uint64_t ingress_count_per_desc_type[MGMT_RX_REO_FRAME_DESC_TYPE_MAX] = {0};
 	uint64_t total_ingress_count = 0;
+	uint64_t reo_count_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t reo_count_per_desc_type[MGMT_RX_REO_FRAME_DESC_TYPE_MAX] = {0};
+	uint64_t total_reo_count = 0;
 	uint64_t stale_count_per_link[MAX_MLO_LINKS] = {0};
 	uint64_t stale_count_per_desc_type[MGMT_RX_REO_FRAME_DESC_TYPE_MAX] = {0};
 	uint64_t total_stale_count = 0;
+	uint64_t parallel_rx_count_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t parallel_rx_per_desc[MGMT_RX_REO_FRAME_DESC_TYPE_MAX] = {0};
+	uint64_t total_parallel_rx_count = 0;
 	uint64_t error_count_per_link[MAX_MLO_LINKS] = {0};
 	uint64_t error_count_per_desc_type[MGMT_RX_REO_FRAME_DESC_TYPE_MAX] = {0};
 	uint64_t total_error_count = 0;
-	uint64_t total_queued_count = 0;
-	uint64_t total_zero_wait_count_rx_count = 0;
-	uint64_t total_immediate_delivery_count = 0;
+	uint64_t drop_count_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t drop_count_per_reason[MGMT_RX_REO_INGRESS_DROP_REASON_MAX] = {0};
+	uint64_t total_drop_count = 0;
+	uint64_t total_missing_count = 0;
+	uint64_t total_queued = 0;
+	uint64_t queued_per_list[MGMT_RX_REO_LIST_TYPE_MAX] = {0};
+	uint64_t queued_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t total_zero_wait_count_rx = 0;
+	uint64_t zero_wait_count_rx_per_list[MGMT_RX_REO_LIST_TYPE_MAX] = {0};
+	uint64_t zero_wait_count_rx_per_link[MAX_MLO_LINKS] = {0};
+	uint64_t total_immediate_delivery = 0;
+	uint64_t immediate_delivery_per_list[MGMT_RX_REO_LIST_TYPE_MAX] = {0};
+	uint64_t immediate_delivery_per_link[MAX_MLO_LINKS] = {0};
 
 	if (!reo_ctx)
 		return QDF_STATUS_E_NULL_VALUE;
@@ -2843,15 +4600,22 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 		     desc_type++) {
 			ingress_count_per_link[link_id] +=
 				stats->ingress_count[link_id][desc_type];
+			reo_count_per_link[link_id] +=
+				stats->reo_count[link_id][desc_type];
 			stale_count_per_link[link_id] +=
 					stats->stale_count[link_id][desc_type];
 			error_count_per_link[link_id] +=
 					stats->error_count[link_id][desc_type];
+			parallel_rx_count_per_link[link_id] +=
+				   stats->parallel_rx_count[link_id][desc_type];
 		}
 
 		total_ingress_count += ingress_count_per_link[link_id];
+		total_reo_count += reo_count_per_link[link_id];
 		total_stale_count += stale_count_per_link[link_id];
 		total_error_count += error_count_per_link[link_id];
+		total_parallel_rx_count += parallel_rx_count_per_link[link_id];
+		total_missing_count += stats->missing_count[link_id];
 	}
 
 	for (desc_type = 0; desc_type < MGMT_RX_REO_FRAME_DESC_TYPE_MAX;
@@ -2859,19 +4623,62 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 		for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
 			ingress_count_per_desc_type[desc_type] +=
 				stats->ingress_count[link_id][desc_type];
+			reo_count_per_desc_type[desc_type] +=
+				stats->reo_count[link_id][desc_type];
 			stale_count_per_desc_type[desc_type] +=
 					stats->stale_count[link_id][desc_type];
 			error_count_per_desc_type[desc_type] +=
 					stats->error_count[link_id][desc_type];
+			parallel_rx_per_desc[desc_type] +=
+				stats->parallel_rx_count[link_id][desc_type];
 		}
 	}
 
 	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
-		total_queued_count += stats->queued_count[link_id];
-		total_zero_wait_count_rx_count +=
-				stats->zero_wait_count_rx_count[link_id];
-		total_immediate_delivery_count +=
-				stats->immediate_delivery_count[link_id];
+		for (list_type = 0; list_type < MGMT_RX_REO_LIST_TYPE_MAX;
+		     list_type++) {
+			queued_per_link[link_id] +=
+				stats->queued_count[link_id][list_type];
+			zero_wait_count_rx_per_link[link_id] +=
+			    stats->zero_wait_count_rx_count[link_id][list_type];
+			immediate_delivery_per_link[link_id] +=
+			    stats->immediate_delivery_count[link_id][list_type];
+		}
+
+		total_queued += queued_per_link[link_id];
+		total_zero_wait_count_rx +=
+					zero_wait_count_rx_per_link[link_id];
+		total_immediate_delivery +=
+					immediate_delivery_per_link[link_id];
+	}
+
+	for (list_type = 0; list_type < MGMT_RX_REO_LIST_TYPE_MAX;
+	     list_type++) {
+		for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+			queued_per_list[list_type] +=
+				stats->queued_count[link_id][list_type];
+			zero_wait_count_rx_per_list[list_type] +=
+			    stats->zero_wait_count_rx_count[link_id][list_type];
+			immediate_delivery_per_list[list_type] +=
+			    stats->immediate_delivery_count[link_id][list_type];
+		}
+	}
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		for (reason = 0; reason < MGMT_RX_REO_INGRESS_DROP_REASON_MAX;
+		     reason++) {
+			drop_count_per_link[link_id] +=
+					stats->drop_count[link_id][reason];
+		}
+		total_drop_count += drop_count_per_link[link_id];
+	}
+
+	for (reason = 0; reason < MGMT_RX_REO_INGRESS_DROP_REASON_MAX;
+	     reason++) {
+		for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+			drop_count_per_reason[reason] +=
+					stats->drop_count[link_id][reason];
+		}
 	}
 
 	mgmt_rx_reo_alert("Ingress Frame Stats:");
@@ -2899,7 +4706,27 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 			  ingress_count_per_desc_type[2],
 			  total_ingress_count);
 
-	mgmt_rx_reo_alert("\t2) Stale Frame Count:");
+	mgmt_rx_reo_alert("\t2) Reo required Frame Count:");
+	mgmt_rx_reo_alert("\t------------------------------------");
+	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
+	mgmt_rx_reo_alert("\t|desc type |      0|      1|      2|");
+	mgmt_rx_reo_alert("\t-------------------------------------------");
+
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%10u|%7llu|%7llu|%7llu|%7llu", link_id,
+				  stats->reo_count[link_id][0],
+				  stats->reo_count[link_id][1],
+				  stats->reo_count[link_id][2],
+				  reo_count_per_link[link_id]);
+		mgmt_rx_reo_alert("\t-------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t           |%7llu|%7llu|%7llu|%7llu\n\n",
+			  reo_count_per_desc_type[0],
+			  reo_count_per_desc_type[1],
+			  reo_count_per_desc_type[2],
+			  total_reo_count);
+
+	mgmt_rx_reo_alert("\t3) Stale Frame Count:");
 	mgmt_rx_reo_alert("\t------------------------------------");
 	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
 	mgmt_rx_reo_alert("\t|desc type |      0|      1|      2|");
@@ -2918,7 +4745,24 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 			  stale_count_per_desc_type[2],
 			  total_stale_count);
 
-	mgmt_rx_reo_alert("\t3) Error Frame Count:");
+	mgmt_rx_reo_alert("\t4) Parallel rx Frame Count:");
+	mgmt_rx_reo_alert("\t------------------------------------");
+	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
+	mgmt_rx_reo_alert("\t|desc type |      0|      1|      2|");
+	mgmt_rx_reo_alert("\t-------------------------------------------");
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%10u|%7llu|%7llu|%7llu|%7llu", link_id,
+				  stats->parallel_rx_count[link_id][0],
+				  stats->parallel_rx_count[link_id][1],
+				  stats->parallel_rx_count[link_id][2],
+				  parallel_rx_count_per_link[link_id]);
+		mgmt_rx_reo_alert("\t-------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t           |%7llu|%7llu|%7llu|%7llu\n\n",
+			  parallel_rx_per_desc[0], parallel_rx_per_desc[1],
+			  parallel_rx_per_desc[2], total_parallel_rx_count);
+
+	mgmt_rx_reo_alert("\t5) Error Frame Count:");
 	mgmt_rx_reo_alert("\t------------------------------------");
 	mgmt_rx_reo_alert("\t|link id/  |       |       |       |");
 	mgmt_rx_reo_alert("\t|desc type |      0|      1|      2|");
@@ -2937,64 +4781,118 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 			  error_count_per_desc_type[2],
 			  total_error_count);
 
-	mgmt_rx_reo_alert("\t4) Host consumed frames related stats:");
+	mgmt_rx_reo_alert("\t6) Drop Frame Count:");
+	mgmt_rx_reo_alert("\t--------------------------------------------");
+	mgmt_rx_reo_alert("\t|link/|    |    |    |    |    |    |");
+	mgmt_rx_reo_alert("\t|reas.|   0|   1|   2|   3|   4|   5|");
+	mgmt_rx_reo_alert("\t--------------------------------------------");
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%5u|%4llu|%4llu|%4llu|%4llu|%4llu|%4llu|%7llu",
+				  link_id, stats->drop_count[link_id][0],
+				  stats->drop_count[link_id][1],
+				  stats->drop_count[link_id][2],
+				  stats->drop_count[link_id][3],
+				  stats->drop_count[link_id][4],
+				  stats->drop_count[link_id][5],
+				  drop_count_per_link[link_id]);
+		mgmt_rx_reo_alert("\t--------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t%6s|%4llu|%4llu|%4llu|%4llu|%4llu|%4llu|%7llu\n\n",
+			  "", drop_count_per_reason[0],
+			  drop_count_per_reason[1], drop_count_per_reason[2],
+			  drop_count_per_reason[3], drop_count_per_reason[4],
+			  drop_count_per_reason[5], total_drop_count);
+
+	mgmt_rx_reo_alert("\t7) Per link stats:");
+	mgmt_rx_reo_alert("\t----------------------------");
+	mgmt_rx_reo_alert("\t|link id   | Missing frame |");
+	mgmt_rx_reo_alert("\t|          |     count     |");
+	mgmt_rx_reo_alert("\t----------------------------");
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t|%10u|%15llu|", link_id,
+				  stats->missing_count[link_id]);
+		mgmt_rx_reo_alert("\t----------------------------");
+	}
+	mgmt_rx_reo_alert("\t%11s|%15llu|\n\n", "", total_missing_count);
+
+	mgmt_rx_reo_alert("\t8) Host consumed frames related stats:");
+	mgmt_rx_reo_alert("\tOverall:");
 	mgmt_rx_reo_alert("\t------------------------------------------------");
 	mgmt_rx_reo_alert("\t|link id   |Queued frame |Zero wait |Immediate |");
 	mgmt_rx_reo_alert("\t|          |    count    |  count   | delivery |");
 	mgmt_rx_reo_alert("\t------------------------------------------------");
 	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
 		mgmt_rx_reo_alert("\t|%10u|%13llu|%10llu|%10llu|", link_id,
-				  stats->queued_count[link_id],
-				  stats->zero_wait_count_rx_count[link_id],
-				  stats->immediate_delivery_count[link_id]);
+				  queued_per_link[link_id],
+				  zero_wait_count_rx_per_link[link_id],
+				  immediate_delivery_per_link[link_id]);
 		mgmt_rx_reo_alert("\t------------------------------------------------");
 	}
 	mgmt_rx_reo_alert("\t%11s|%13llu|%10llu|%10llu|\n\n", "",
-			  total_queued_count,
-			  total_zero_wait_count_rx_count,
-			  total_immediate_delivery_count);
+			  total_queued,
+			  total_zero_wait_count_rx,
+			  total_immediate_delivery);
+
+	mgmt_rx_reo_alert("\t\ta) Ingress List:");
+	mgmt_rx_reo_alert("\t\t------------------------------------------------");
+	mgmt_rx_reo_alert("\t\t|link id   |Queued frame |Zero wait |Immediate |");
+	mgmt_rx_reo_alert("\t\t|          |    count    |  count   | delivery |");
+	mgmt_rx_reo_alert("\t\t------------------------------------------------");
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t\t|%10u|%13llu|%10llu|%10llu|", link_id,
+				  stats->queued_count[link_id][0],
+				  stats->zero_wait_count_rx_count[link_id][0],
+				  stats->immediate_delivery_count[link_id][0]);
+		mgmt_rx_reo_alert("\t\t------------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t\t%11s|%13llu|%10llu|%10llu|\n\n", "",
+			  queued_per_list[0],
+			  zero_wait_count_rx_per_list[0],
+			  immediate_delivery_per_list[0]);
+
+	mgmt_rx_reo_alert("\t\tb) Egress List:");
+	mgmt_rx_reo_alert("\t\t------------------------------------------------");
+	mgmt_rx_reo_alert("\t\t|link id   |Queued frame |Zero wait |Immediate |");
+	mgmt_rx_reo_alert("\t\t|          |    count    |  count   | delivery |");
+	mgmt_rx_reo_alert("\t\t------------------------------------------------");
+	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++) {
+		mgmt_rx_reo_alert("\t\t|%10u|%13llu|%10llu|%10llu|", link_id,
+				  stats->queued_count[link_id][1],
+				  stats->zero_wait_count_rx_count[link_id][1],
+				  stats->immediate_delivery_count[link_id][1]);
+		mgmt_rx_reo_alert("\t\t------------------------------------------------");
+	}
+	mgmt_rx_reo_alert("\t\t%11s|%13llu|%10llu|%10llu|\n\n", "",
+			  queued_per_list[1],
+			  zero_wait_count_rx_per_list[1],
+			  immediate_delivery_per_list[1]);
+
+	mgmt_rx_reo_alert("\t9) Misc stats:");
+	mgmt_rx_reo_alert("\t\tIngress list overflow count = %llu\n\n",
+			  reo_ctx->ingress_list.reo_list.overflow_count);
 
 	return QDF_STATUS_SUCCESS;
 }
 
 /**
- * mgmt_rx_reo_log_ingress_frame() - Log the information about a frame entering
- * the reorder algorithm.
+ * log_ingress_frame_entry() - Log the information about a frame at the start
+ * of incoming frame processing
  * @reo_ctx: management rx reorder context
  * @desc: Pointer to frame descriptor
- * @is_queued: Indicates whether this frame is queued to reorder list
- * @is_error: Indicates whether any error occurred during processing this frame
  *
  * Return: QDF_STATUS of operation
  */
 static QDF_STATUS
-mgmt_rx_reo_log_ingress_frame(struct mgmt_rx_reo_context *reo_ctx,
-			      struct mgmt_rx_reo_frame_descriptor *desc,
-			      bool is_queued, bool is_error)
+log_ingress_frame_entry(struct mgmt_rx_reo_context *reo_ctx,
+			struct mgmt_rx_reo_frame_descriptor *desc)
 {
 	struct reo_ingress_debug_info *ingress_frame_debug_info;
 	struct reo_ingress_debug_frame_info *cur_frame_debug_info;
-	struct reo_ingress_frame_stats *stats;
-	uint8_t link_id;
 
 	if (!reo_ctx || !desc)
 		return QDF_STATUS_E_NULL_VALUE;
 
 	ingress_frame_debug_info = &reo_ctx->ingress_frame_debug_info;
-
-	stats = &ingress_frame_debug_info->stats;
-	link_id = mgmt_rx_reo_get_link_id(desc->rx_params);
-	stats->ingress_count[link_id][desc->type]++;
-	if (is_queued)
-		stats->queued_count[link_id]++;
-	if (desc->zero_wait_count_rx)
-		stats->zero_wait_count_rx_count[link_id]++;
-	if (desc->immediate_delivery)
-		stats->immediate_delivery_count[link_id]++;
-	if (is_error)
-		stats->error_count[link_id][desc->type]++;
-	if (desc->is_stale)
-		stats->stale_count[link_id][desc->type]++;
 
 	if (!mgmt_rx_reo_ingress_frame_debug_info_enabled
 						(ingress_frame_debug_info))
@@ -3003,7 +4901,8 @@ mgmt_rx_reo_log_ingress_frame(struct mgmt_rx_reo_context *reo_ctx,
 	cur_frame_debug_info = &ingress_frame_debug_info->frame_list
 			[ingress_frame_debug_info->next_index];
 
-	cur_frame_debug_info->link_id = link_id;
+	cur_frame_debug_info->link_id =
+				mgmt_rx_reo_get_link_id(desc->rx_params);
 	cur_frame_debug_info->mgmt_pkt_ctr =
 				mgmt_rx_reo_get_pkt_counter(desc->rx_params);
 	cur_frame_debug_info->global_timestamp =
@@ -3017,6 +4916,79 @@ mgmt_rx_reo_log_ingress_frame(struct mgmt_rx_reo_context *reo_ctx,
 	cur_frame_debug_info->desc_type = desc->type;
 	cur_frame_debug_info->frame_type = desc->frame_type;
 	cur_frame_debug_info->frame_subtype = desc->frame_subtype;
+	cur_frame_debug_info->cpu_id = qdf_get_smp_processor_id();
+	cur_frame_debug_info->reo_required = desc->reo_required;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * log_ingress_frame_exit() - Log the information about a frame at the end of
+ * incoming frame processing
+ * @reo_ctx: management rx reorder context
+ * @desc: Pointer to frame descriptor
+ * @is_queued: Indicates whether this frame is queued to reorder list
+ * @is_error: Indicates whether any error occurred during processing this frame
+ * @context_id: context identifier
+ * @link_id: Link ID
+ *
+ * Return: QDF_STATUS of operation
+ */
+static QDF_STATUS
+log_ingress_frame_exit(struct mgmt_rx_reo_context *reo_ctx,
+		       struct mgmt_rx_reo_frame_descriptor *desc,
+		       bool is_queued, bool is_error,
+		       int32_t context_id, uint8_t link_id)
+{
+	struct reo_ingress_debug_info *ingress_frame_debug_info;
+	struct reo_ingress_debug_frame_info *cur_frame_debug_info;
+	struct reo_ingress_frame_stats *stats;
+	enum mgmt_rx_reo_list_type queued_list;
+
+	if (!reo_ctx || !desc)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	if (link_id >= MAX_MLO_LINKS)
+		return QDF_STATUS_E_INVAL;
+
+	if (desc->type >= MGMT_RX_REO_FRAME_DESC_TYPE_MAX)
+		return QDF_STATUS_E_INVAL;
+
+	queued_list = desc->queued_list;
+
+	if (desc->drop_reason >= MGMT_RX_REO_INGRESS_DROP_REASON_MAX)
+		return QDF_STATUS_E_INVAL;
+
+	ingress_frame_debug_info = &reo_ctx->ingress_frame_debug_info;
+
+	stats = &ingress_frame_debug_info->stats;
+	stats->ingress_count[link_id][desc->type]++;
+	if (desc->reo_required)
+		stats->reo_count[link_id][desc->type]++;
+	if (is_queued && queued_list < MGMT_RX_REO_LIST_TYPE_MAX)
+		stats->queued_count[link_id][queued_list]++;
+	if (desc->zero_wait_count_rx && queued_list < MGMT_RX_REO_LIST_TYPE_MAX)
+		stats->zero_wait_count_rx_count[link_id][queued_list]++;
+	if (desc->immediate_delivery && queued_list < MGMT_RX_REO_LIST_TYPE_MAX)
+		stats->immediate_delivery_count[link_id][queued_list]++;
+	if (is_error)
+		stats->error_count[link_id][desc->type]++;
+	if (desc->is_stale)
+		stats->stale_count[link_id][desc->type]++;
+	if (desc->pkt_ctr_delta > 1)
+		stats->missing_count[link_id] += desc->pkt_ctr_delta - 1;
+	if (desc->is_parallel_rx)
+		stats->parallel_rx_count[link_id][desc->type]++;
+	if (desc->drop)
+		stats->drop_count[link_id][desc->drop_reason]++;
+
+	if (!mgmt_rx_reo_ingress_frame_debug_info_enabled
+						(ingress_frame_debug_info))
+		return QDF_STATUS_SUCCESS;
+
+	cur_frame_debug_info = &ingress_frame_debug_info->frame_list
+			[ingress_frame_debug_info->next_index];
+
 	cur_frame_debug_info->wait_count = desc->wait_count;
 	qdf_mem_copy(cur_frame_debug_info->shared_snapshots,
 		     desc->shared_snapshots,
@@ -3028,18 +5000,25 @@ mgmt_rx_reo_log_ingress_frame(struct mgmt_rx_reo_context *reo_ctx,
 	cur_frame_debug_info->is_queued = is_queued;
 	cur_frame_debug_info->is_stale = desc->is_stale;
 	cur_frame_debug_info->is_parallel_rx = desc->is_parallel_rx;
+	cur_frame_debug_info->queued_list = desc->queued_list;
 	cur_frame_debug_info->zero_wait_count_rx = desc->zero_wait_count_rx;
 	cur_frame_debug_info->immediate_delivery = desc->immediate_delivery;
 	cur_frame_debug_info->is_error = is_error;
-	cur_frame_debug_info->ts_last_released_frame =
-				reo_ctx->reo_list.ts_last_released_frame;
+	cur_frame_debug_info->last_delivered_frame = desc->last_delivered_frame;
 	cur_frame_debug_info->ingress_timestamp = desc->ingress_timestamp;
 	cur_frame_debug_info->ingress_duration =
 			qdf_get_log_timestamp() - desc->ingress_timestamp;
-	cur_frame_debug_info->list_size_rx = desc->list_size_rx;
-	cur_frame_debug_info->list_insertion_pos = desc->list_insertion_pos;
-	cur_frame_debug_info->cpu_id = qdf_get_smp_processor_id();
-	cur_frame_debug_info->reo_required = desc->reo_required;
+	cur_frame_debug_info->ingress_list_size_rx =
+					desc->ingress_list_size_rx;
+	cur_frame_debug_info->ingress_list_insertion_pos =
+					desc->ingress_list_insertion_pos;
+	cur_frame_debug_info->egress_list_size_rx =
+					desc->egress_list_size_rx;
+	cur_frame_debug_info->egress_list_insertion_pos =
+					desc->egress_list_insertion_pos;
+	cur_frame_debug_info->context_id = context_id;
+	cur_frame_debug_info->drop = desc->drop;
+	cur_frame_debug_info->drop_reason = desc->drop_reason;
 
 	ingress_frame_debug_info->next_index++;
 	ingress_frame_debug_info->next_index %=
@@ -3096,9 +5075,6 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 			       num_entries_to_print +
 			       ingress_frame_debug_info->frame_list_size)
 			      % ingress_frame_debug_info->frame_list_size;
-
-		qdf_assert_always(start_index >= 0 &&
-				  start_index < ingress_frame_debug_info->frame_list_size);
 	}
 
 	mgmt_rx_reo_alert_no_fl("Ingress Frame Info:-");
@@ -3115,12 +5091,13 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 	boarder = ingress_frame_debug_info->boarder;
 
 	mgmt_rx_reo_alert_no_fl("%s", boarder);
-	mgmt_rx_reo_alert_no_fl("|%5s|%5s|%6s|%6s|%9s|%4s|%5s|%10s|%10s|%10s|%5s|%10s|%11s|%13s|%11s|%4s|%3s|%69s|%94s|%94s|%94s|%94s|%94s|%94s|",
+	mgmt_rx_reo_alert_no_fl("|%5s|%5s|%6s|%6s|%9s|%4s|%5s|%10s|%10s|%10s|%5s|%10s|%11s|%13s|%4s|%11s|%6s|%5s|%6s|%5s|%69s|%94s|%94s|%94s|%94s|%94s|%94s|",
 				"Index", "CPU", "D.type", "F.type", "F.subtype",
 				"Link", "SeqNo", "Global ts",
 				"Start ts", "End ts", "Dur", "Last ts",
-				"Ingress ts", "Flags", "Ingress Dur", "Size",
-				"Pos", "Wait Count", "Snapshot : link 0",
+				"Ingress ts", "Flags", "List", "Ingress Dur",
+				"I Size", "I Pos", "E Size",
+				"E Pos", "Wait Count", "Snapshot : link 0",
 				"Snapshot : link 1", "Snapshot : link 2",
 				"Snapshot : link 3", "Snapshot : link 4",
 				"Snapshot : link 5");
@@ -3129,9 +5106,9 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 	index = start_index;
 	for (entry = 0; entry < num_entries_to_print; entry++) {
 		struct reo_ingress_debug_frame_info *info;
-		char flags[MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_FLAG_MAX_SIZE + 1] = {'\0'};
-		char wait_count[MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_WAIT_COUNT_MAX_SIZE + 1] = {'\0'};
-		char snapshots[MAX_MLO_LINKS][MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_PER_LINK_SNAPSHOTS_MAX_SIZE + 1] = {'\0'};
+		char flags[MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_FLAG_MAX_SIZE + 1] = {0};
+		char wait_count[MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_WAIT_COUNT_MAX_SIZE + 1] = {0};
+		char snapshots[MAX_MLO_LINKS][MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_PER_LINK_SNAPSHOTS_MAX_SIZE + 1] = {0};
 		char flag_queued = ' ';
 		char flag_stale = ' ';
 		char flag_parallel_rx = ' ';
@@ -3139,14 +5116,17 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 		char flag_zero_wait_count_rx = ' ';
 		char flag_immediate_delivery = ' ';
 		char flag_reo_required = ' ';
-		int64_t ts_last_released_frame = -1;
+		int64_t ts_last_delivered_frame = -1;
 		uint8_t link;
 
 		info = &reo_ctx->ingress_frame_debug_info.frame_list[index];
 
-		if (info->ts_last_released_frame.valid)
-			ts_last_released_frame =
-					info->ts_last_released_frame.global_ts;
+		if (info->last_delivered_frame.valid) {
+			struct mgmt_rx_reo_params *reo_params;
+
+			reo_params = &info->last_delivered_frame.reo_params;
+			ts_last_delivered_frame = reo_params->global_timestamp;
+		}
 
 		if (info->is_queued)
 			flag_queued = 'Q';
@@ -3169,7 +5149,7 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 		if (!info->reo_required)
 			flag_reo_required = 'N';
 
-		snprintf(flags, sizeof(flags), "%c %c %c %c %c %c %c", flag_error,
+		snprintf(flags, sizeof(flags), "%c %c %c %c %c %c %c",flag_error,
 			 flag_stale, flag_parallel_rx, flag_queued,
 			 flag_zero_wait_count_rx, flag_immediate_delivery,
 			 flag_reo_required);
@@ -3223,7 +5203,7 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 				 fw_forwarded, host);
 		}
 
-		mgmt_rx_reo_alert_no_fl("|%5u|%5d|%6u|%6x|%9x|%4u|%5u|%10u|%10u|%10u|%5u|%10lld|%11llu|%13s|%11llu|%4d|%3d|%69s|%70s|%70s|%70s|%70s|%70s|%70s|",
+		mgmt_rx_reo_alert_no_fl("|%5u|%5d|%6u|%6x|%9x|%4u|%5u|%10u|%10u|%10u|%5u|%10lld|%11llu|%11s|%4u|%11llu|%6d|%5d|%6d|%5d|%69s|%70s|%70s|%70s|%70s|%70s|%70s|",
 					entry, info->cpu_id, info->desc_type,
 					info->frame_type, info->frame_subtype,
 					info->link_id,
@@ -3232,11 +5212,15 @@ mgmt_rx_reo_debug_print_ingress_frame_info(struct mgmt_rx_reo_context *reo_ctx,
 					info->start_timestamp,
 					info->end_timestamp,
 					info->duration_us,
-					ts_last_released_frame,
+					ts_last_delivered_frame,
 					info->ingress_timestamp, flags,
+					info->queued_list,
 					info->ingress_duration,
-					info->list_size_rx,
-					info->list_insertion_pos, wait_count,
+					info->ingress_list_size_rx,
+					info->ingress_list_insertion_pos,
+					info->egress_list_size_rx,
+					info->egress_list_insertion_pos,
+					wait_count,
 					snapshots[0], snapshots[1],
 					snapshots[2], snapshots[3],
 					snapshots[4], snapshots[5]);
@@ -3266,19 +5250,37 @@ mgmt_rx_reo_debug_print_ingress_frame_stats(struct mgmt_rx_reo_context *reo_ctx)
 }
 
 /**
- * mgmt_rx_reo_log_ingress_frame() - Log the information about a frame entering
- * the reorder algorithm.
+ * log_ingress_frame_entry() - Log the information about a frame at the start
+ * of incoming frame processing
  * @reo_ctx: management rx reorder context
  * @desc: Pointer to frame descriptor
- * @is_queued: Indicates whether this frame is queued to reorder list
- * @is_error: Indicates whether any error occurred during processing this frame
  *
  * Return: QDF_STATUS of operation
  */
 static QDF_STATUS
-mgmt_rx_reo_log_ingress_frame(struct mgmt_rx_reo_context *reo_ctx,
-			      struct mgmt_rx_reo_frame_descriptor *desc,
-			      bool is_queued, bool is_error)
+log_ingress_frame_entry(struct mgmt_rx_reo_context *reo_ctx,
+			struct mgmt_rx_reo_frame_descriptor *desc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * log_ingress_frame_exit() - Log the information about a frame at the end of
+ * incoming frame processing
+ * @reo_ctx: management rx reorder context
+ * @desc: Pointer to frame descriptor
+ * @is_queued: Indicates whether this frame is queued to reorder list
+ * @is_error: Indicates whether any error occurred during processing this frame
+ * @context_id: context identifier
+ * @link_id: Link ID
+ *
+ * Return: QDF_STATUS of operation
+ */
+static QDF_STATUS
+log_ingress_frame_exit(struct mgmt_rx_reo_context *reo_ctx,
+		       struct mgmt_rx_reo_frame_descriptor *desc,
+		       bool is_queued, bool is_error,
+		       int32_t context_id, uint8_t link_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -3303,10 +5305,17 @@ wlan_mgmt_rx_reo_algo_entry(struct wlan_objmgr_pdev *pdev,
 			    bool *is_queued)
 {
 	struct mgmt_rx_reo_context *reo_ctx;
+	struct mgmt_rx_reo_ingress_list *ingress_list;
+	struct mgmt_rx_reo_egress_list *egress_list;
 	QDF_STATUS ret;
+	int16_t cur_link;
+	struct mgmt_rx_reo_context_info ctx_info = {0};
+	int32_t context_id = 0;
 
-	if (!is_queued)
+	if (!is_queued) {
+		mgmt_rx_reo_err("Pointer to queued indication is null");
 		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	*is_queued = false;
 
@@ -3315,11 +5324,13 @@ wlan_mgmt_rx_reo_algo_entry(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
-	reo_ctx = mgmt_rx_reo_get_context();
+	reo_ctx = wlan_mgmt_rx_reo_get_ctx_from_pdev(pdev);
 	if (!reo_ctx) {
 		mgmt_rx_reo_err("REO context is NULL");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
+	ingress_list = &reo_ctx->ingress_list;
+	egress_list = &reo_ctx->egress_list;
 
 	/**
 	 * Critical Section = Host snapshot update + Calculation of wait
@@ -3410,16 +5421,26 @@ wlan_mgmt_rx_reo_algo_entry(struct wlan_objmgr_pdev *pdev,
 	 */
 	qdf_spin_lock(&reo_ctx->reo_algo_entry_lock);
 
-	qdf_assert_always(desc->rx_params->reo_params->valid);
-	qdf_assert_always(desc->frame_type == IEEE80211_FC0_TYPE_MGT);
+	cur_link = mgmt_rx_reo_get_link_id(desc->rx_params);
+	if (desc->frame_type != IEEE80211_FC0_TYPE_MGT) {
+		ret = QDF_STATUS_E_INVAL;
+		goto failure;
+	}
 
-	if (desc->type == MGMT_RX_REO_FRAME_DESC_HOST_CONSUMED_FRAME ||
-	    desc->type == MGMT_RX_REO_FRAME_DESC_FW_CONSUMED_FRAME)
-		qdf_assert_always(desc->rx_params->reo_params->duration_us);
+	ret = log_ingress_frame_entry(reo_ctx, desc);
+	if (QDF_IS_STATUS_ERROR(ret))
+		goto failure;
+
+	ret = check_frame_sanity(pdev, desc);
+	if (QDF_IS_STATUS_ERROR(ret))
+		goto failure;
 
 	/* Update the Host snapshot */
 	ret = wlan_mgmt_rx_reo_update_host_snapshot(pdev, desc);
 	if (QDF_IS_STATUS_ERROR(ret))
+		goto failure;
+
+	if (desc->drop)
 		goto failure;
 
 	/* Compute wait count for this frame/event */
@@ -3427,13 +5448,16 @@ wlan_mgmt_rx_reo_algo_entry(struct wlan_objmgr_pdev *pdev,
 	if (QDF_IS_STATUS_ERROR(ret))
 		goto failure;
 
-	/* Update the REO list */
-	ret = mgmt_rx_reo_update_list(&reo_ctx->reo_list, desc, is_queued);
+	ctx_info.in_reo_params = *desc->rx_params->reo_params;
+	/* Update ingress and egress list */
+	ret = mgmt_rx_reo_update_lists(ingress_list, egress_list, desc,
+				       is_queued);
 	if (QDF_IS_STATUS_ERROR(ret))
 		goto failure;
 
-	ret = mgmt_rx_reo_log_ingress_frame(reo_ctx, desc,
-					    *is_queued, false);
+	context_id = qdf_atomic_inc_return(&reo_ctx->context_id);
+	ret = log_ingress_frame_exit(reo_ctx, desc, *is_queued,
+				     false, context_id, cur_link);
 	if (QDF_IS_STATUS_ERROR(ret)) {
 		qdf_spin_unlock(&reo_ctx->reo_algo_entry_lock);
 		return ret;
@@ -3441,15 +5465,25 @@ wlan_mgmt_rx_reo_algo_entry(struct wlan_objmgr_pdev *pdev,
 
 	qdf_spin_unlock(&reo_ctx->reo_algo_entry_lock);
 
+	ret = mgmt_rx_reo_move_entries_ingress_to_egress_list(ingress_list,
+							      egress_list);
+	if (QDF_IS_STATUS_ERROR(ret))
+		return ret;
+
+	ctx_info.context = MGMT_RX_REO_CONTEXT_MGMT_RX;
+	ctx_info.context_id = context_id;
+
 	/* Finally, release the entries for which pending frame is received */
-	return mgmt_rx_reo_list_release_entries(reo_ctx);
+	return mgmt_rx_reo_release_egress_list_entries(reo_ctx, 1 << cur_link,
+						       &ctx_info);
 
 failure:
 	/**
 	 * Ignore the return value of this function call, return
 	 * the actual reason for failure.
 	 */
-	mgmt_rx_reo_log_ingress_frame(reo_ctx, desc, *is_queued, true);
+	log_ingress_frame_exit(reo_ctx, desc, *is_queued, true,
+			       context_id, cur_link);
 
 	qdf_spin_unlock(&reo_ctx->reo_algo_entry_lock);
 
@@ -3723,7 +5757,7 @@ mgmt_rx_reo_sim_process_rx_frame(struct wlan_objmgr_pdev *pdev, qdf_nbuf_t buf,
 
 	reo_params = mgmt_rx_params->reo_params;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = wlan_mgmt_rx_reo_get_ctx_from_pdev(pdev);
 	if (!reo_context) {
 		mgmt_rx_reo_err("Mgmt reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -3878,6 +5912,7 @@ mgmt_rx_reo_sim_frame_handler_host(void *arg)
 	QDF_STATUS status;
 	struct mgmt_rx_reo_sim_context *sim_context;
 	struct wlan_objmgr_pdev *pdev;
+	uint8_t ml_grp_id;
 
 	if (!frame_fw) {
 		mgmt_rx_reo_err("HOST-%d : Pointer to FW frame struct is null",
@@ -3893,6 +5928,8 @@ mgmt_rx_reo_sim_frame_handler_host(void *arg)
 				link_id);
 		goto error_free_fw_frame;
 	}
+
+	ml_grp_id = sim_context->mlo_grp_id;
 
 	fw_to_host_delay_us = MGMT_RX_REO_SIM_DELAY_FW_TO_HOST_MIN +
 			      mgmt_rx_reo_sim_get_random_unsigned_int(
@@ -3941,7 +5978,8 @@ mgmt_rx_reo_sim_frame_handler_host(void *arg)
 	rx_params->reo_params->mgmt_pkt_ctr = frame_fw->params.mgmt_pkt_ctr;
 	rx_params->reo_params->valid = true;
 
-	pdev = wlan_get_pdev_from_mlo_link_id(link_id, WLAN_MGMT_RX_REO_SIM_ID);
+	pdev = wlan_get_pdev_from_mlo_link_id(
+			link_id, ml_grp_id, WLAN_MGMT_RX_REO_SIM_ID);
 	if (!pdev) {
 		mgmt_rx_reo_err("No pdev corresponding to link_id %d", link_id);
 		goto error_free_mgmt_rx_event_params;
@@ -3985,6 +6023,7 @@ error_print:
  * @link_id: link id
  * @id: snapshot id
  * @value: snapshot value
+ * @ml_grp_id: MLO group id which it belongs to
  *
  * This API writes the snapshots used for management frame reordering. MAC HW
  * and FW can use this API to update the MAC HW/FW consumed/FW forwarded
@@ -3993,7 +6032,7 @@ error_print:
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_sim_write_snapshot(uint8_t link_id,
+mgmt_rx_reo_sim_write_snapshot(uint8_t link_id, uint8_t ml_grp_id,
 			       enum mgmt_rx_reo_shared_snapshot_id id,
 			       struct mgmt_rx_reo_shared_snapshot value)
 {
@@ -4001,7 +6040,9 @@ mgmt_rx_reo_sim_write_snapshot(uint8_t link_id,
 	struct mgmt_rx_reo_shared_snapshot *snapshot_address;
 	QDF_STATUS status;
 
-	pdev = wlan_get_pdev_from_mlo_link_id(link_id, WLAN_MGMT_RX_REO_SIM_ID);
+	pdev = wlan_get_pdev_from_mlo_link_id(
+			link_id, ml_grp_id,
+			WLAN_MGMT_RX_REO_SIM_ID);
 
 	if (!pdev) {
 		mgmt_rx_reo_err("pdev is null");
@@ -4102,6 +6143,7 @@ mgmt_rx_reo_sim_frame_handler_fw(void *arg)
 	enum mgmt_rx_reo_shared_snapshot_id snapshot_id;
 	struct mgmt_rx_reo_shared_snapshot snapshot_value;
 	bool ret;
+	uint8_t ml_grp_id;
 
 	if (!frame_hw) {
 		mgmt_rx_reo_err("FW-%d : Pointer to HW frame struct is null",
@@ -4117,6 +6159,8 @@ mgmt_rx_reo_sim_frame_handler_fw(void *arg)
 				link_id);
 		goto error_free_mac_hw_frame;
 	}
+
+	ml_grp_id = sim_context->mlo_grp_id;
 
 	mac_hw_to_fw_delay_us = MGMT_RX_REO_SIM_DELAY_MAC_HW_TO_FW_MIN +
 			mgmt_rx_reo_sim_get_random_unsigned_int(
@@ -4167,8 +6211,9 @@ mgmt_rx_reo_sim_frame_handler_fw(void *arg)
 					frame_hw->params.global_timestamp,
 					frame_hw->params.mgmt_pkt_ctr);
 
-	status = mgmt_rx_reo_sim_write_snapshot(link_id, snapshot_id,
-						snapshot_value);
+	status = mgmt_rx_reo_sim_write_snapshot(
+			link_id, ml_grp_id,
+			snapshot_id, snapshot_value);
 
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mgmt_rx_reo_err("FW-%d : Failed to write snapshot %d",
@@ -4220,13 +6265,13 @@ mgmt_rx_reo_sim_get_link_id(uint8_t valid_link_list_index)
 	if (valid_link_list_index >= MAX_MLO_LINKS) {
 		mgmt_rx_reo_err("Invalid index %u to valid link list",
 				valid_link_list_index);
-		return MGMT_RX_REO_INVALID_LINK_ID;
+		return MGMT_RX_REO_INVALID_LINK;
 	}
 
 	sim_context = mgmt_rx_reo_sim_get_context();
 	if (!sim_context) {
 		mgmt_rx_reo_err("Mgmt reo simulation context is null");
-		return MGMT_RX_REO_INVALID_LINK_ID;
+		return MGMT_RX_REO_INVALID_LINK;
 	}
 
 	return sim_context->link_id_to_pdev_map.valid_link_list
@@ -4250,7 +6295,6 @@ mgmt_rx_reo_sim_receive_from_air(struct mgmt_rx_reo_sim_mac_hw *mac_hw,
 				 struct mgmt_rx_frame_params *frame)
 {
 	uint8_t valid_link_list_index;
-	QDF_STATUS status;
 	int8_t link_id;
 
 	if (!mac_hw) {
@@ -4345,6 +6389,7 @@ mgmt_rx_reo_sim_mac_hw_thread(void *data)
 		struct mgmt_rx_reo_shared_snapshot snapshot_value;
 		int8_t num_mlo_links;
 		bool ret;
+		uint8_t ml_grp_id;
 
 		num_mlo_links = mgmt_rx_reo_sim_get_num_mlo_links(sim_context);
 		if (num_mlo_links < 0 ||
@@ -4386,6 +6431,7 @@ mgmt_rx_reo_sim_mac_hw_thread(void *data)
 
 		frame_mac_hw->params = frame;
 		frame_mac_hw->sim_context = sim_context;
+		ml_grp_id = sim_context->ml_grp_id;
 
 		status = mgmt_rx_reo_sim_add_frame_to_pending_list(
 				&sim_context->master_frame_list, &frame);
@@ -4408,8 +6454,9 @@ mgmt_rx_reo_sim_mac_hw_thread(void *data)
 						frame.global_timestamp,
 						frame.mgmt_pkt_ctr);
 
-		status = mgmt_rx_reo_sim_write_snapshot(link_id, snapshot_id,
-							snapshot_value);
+		status = mgmt_rx_reo_sim_write_snapshot(
+				link_id, ml_grp_id
+				snapshot_id, snapshot_value);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			mgmt_rx_reo_err("HW-%d : Failed to write snapshot %d",
 					link_id, snapshot_id);
@@ -4459,7 +6506,7 @@ mgmt_rx_reo_sim_mac_hw_thread(void *data)
 /**
  * mgmt_rx_reo_sim_init_master_frame_list() - Initializes the master
  * management frame list
- * @pending_frame_list: Pointer to master frame list
+ * @master_frame_list: Pointer to master frame list
  *
  * This API initializes the master management frame list
  *
@@ -4515,19 +6562,19 @@ mgmt_rx_reo_sim_deinit_master_frame_list(
  */
 static QDF_STATUS
 mgmt_rx_reo_sim_generate_unique_link_id(
-		struct wlan_objmgr_pdev *link_id_to_pdev_map, uint8_t *link_id)
+		struct wlan_objmgr_pdev **link_id_to_pdev_map, uint8_t *link_id)
 {
 	uint8_t random_link_id;
-	uint8_t link_id;
+	uint8_t link;
 
 	if (!link_id_to_pdev_map || !link_id)
 		return QDF_STATUS_E_NULL_VALUE;
 
-	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++)
-		if (!link_id_to_pdev_map[link_id])
+	for (link = 0; link < MAX_MLO_LINKS; link++)
+		if (!link_id_to_pdev_map[link])
 			break;
 
-	if (link_id == MAX_MLO_LINKS) {
+	if (link == MAX_MLO_LINKS) {
 		mgmt_rx_reo_err("All link ids are already allocated");
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -4562,6 +6609,7 @@ mgmt_rx_reo_sim_insert_into_link_id_to_pdev_map(
 		struct wlan_objmgr_pdev *pdev)
 {
 	uint8_t link_id;
+	QDF_STATUS status;
 
 	if (!link_id_to_pdev_map) {
 		mgmt_rx_reo_err("Link id to pdev map is null");
@@ -4576,7 +6624,7 @@ mgmt_rx_reo_sim_insert_into_link_id_to_pdev_map(
 	qdf_spin_lock(&link_id_to_pdev_map->lock);
 
 	status = mgmt_rx_reo_sim_generate_unique_link_id(
-					link_id_to_pdev_map->map, &link_id)
+					link_id_to_pdev_map->map, &link_id);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		qdf_spin_unlock(&link_id_to_pdev_map->lock);
 		return QDF_STATUS_E_FAILURE;
@@ -4686,7 +6734,7 @@ mgmt_rx_reo_sim_pdev_object_destroy_notification(struct wlan_objmgr_pdev *pdev)
 }
 
 QDF_STATUS
-mgmt_rx_reo_sim_start(void)
+mgmt_rx_reo_sim_start(uint8_t ml_grp_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 	struct mgmt_rx_reo_sim_context *sim_context;
@@ -4695,7 +6743,7 @@ mgmt_rx_reo_sim_start(void)
 	uint8_t id;
 	QDF_STATUS status;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -4762,7 +6810,7 @@ error_destroy_fw_and_host_work_queues_till_last_link:
 }
 
 QDF_STATUS
-mgmt_rx_reo_sim_stop(void)
+mgmt_rx_reo_sim_stop(uint8_t ml_grp_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 	struct mgmt_rx_reo_sim_context *sim_context;
@@ -4770,7 +6818,7 @@ mgmt_rx_reo_sim_stop(void)
 	uint8_t link_id;
 	QDF_STATUS status;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -4797,13 +6845,15 @@ mgmt_rx_reo_sim_stop(void)
 				sim_context->host_mgmt_frame_handler[link_id]);
 	}
 
-	status = mgmt_rx_reo_print_ingress_frame_debug_info();
+	status = mgmt_rx_reo_print_ingress_frame_info
+			(MGMT_RX_REO_INGRESS_FRAME_DEBUG_INFO_PRINT_MAX_FRAMES);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mgmt_rx_reo_err("Failed to print ingress frame debug info");
 		return status;
 	}
 
-	status = mgmt_rx_reo_print_egress_frame_debug_info();
+	status = mgmt_rx_reo_print_egress_frame_info
+			(MGMT_RX_REO_EGRESS_FRAME_DEBUG_INFO_PRINT_MAX_FRAMES);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mgmt_rx_reo_err("Failed to print egress frame debug info");
 		return status;
@@ -4852,6 +6902,7 @@ mgmt_rx_reo_sim_init(struct mgmt_rx_reo_context *reo_context)
 	sim_context = &reo_context->sim_context;
 
 	qdf_mem_zero(sim_context, sizeof(*sim_context));
+	sim_context->mlo_grp_id = reo_context->mlo_grp_id;
 
 	status = mgmt_rx_reo_sim_init_master_frame_list(
 					&sim_context->master_frame_list);
@@ -4864,7 +6915,7 @@ mgmt_rx_reo_sim_init(struct mgmt_rx_reo_context *reo_context)
 
 	for (link_id = 0; link_id < MAX_MLO_LINKS; link_id++)
 		sim_context->link_id_to_pdev_map.valid_link_list[link_id] =
-					MGMT_RX_REO_INVALID_LINK_ID;
+					MGMT_RX_REO_INVALID_LINK;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -5054,6 +7105,56 @@ success:
 }
 
 /**
+ * mgmt_rx_reo_scheduler_debug_info_init() - Initialize the management
+ * rx-reorder scheduler debug info
+ * @psoc: Pointer to psoc
+ * @scheduler_debug_info_init_count: Initialization count
+ * @scheduler_debug_info: Scheduler debug info object
+ *
+ * API to initialize the management rx-reorder Scheduler debug info.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_scheduler_debug_info_init
+		(struct wlan_objmgr_psoc *psoc,
+		 qdf_atomic_t *scheduler_debug_info_init_count,
+		 struct reo_scheduler_debug_info *scheduler_debug_info)
+{
+	if (!psoc) {
+		mgmt_rx_reo_err("psoc is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!scheduler_debug_info) {
+		mgmt_rx_reo_err("scheduler debug info is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	/* We need to initialize only for the first invocation */
+	if (qdf_atomic_read(scheduler_debug_info_init_count))
+		goto success;
+
+	scheduler_debug_info->frame_list_size =
+		wlan_mgmt_rx_reo_get_scheduler_debug_list_size(psoc);
+
+	if (scheduler_debug_info->frame_list_size) {
+		scheduler_debug_info->frame_list = qdf_mem_malloc
+			(scheduler_debug_info->frame_list_size *
+			 sizeof(*scheduler_debug_info->frame_list));
+
+		if (!scheduler_debug_info->frame_list) {
+			mgmt_rx_reo_err("Failed to allocate debug info");
+			return QDF_STATUS_E_NOMEM;
+		}
+	}
+
+success:
+	qdf_atomic_inc(scheduler_debug_info_init_count);
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
  * mgmt_rx_reo_debug_info_init() - Initialize the management rx-reorder debug
  * info
  * @pdev: pointer to pdev object
@@ -5074,7 +7175,7 @@ mgmt_rx_reo_debug_info_init(struct wlan_objmgr_pdev *pdev)
 	if (!wlan_mgmt_rx_reo_is_feature_enabled_at_psoc(psoc))
 		return QDF_STATUS_SUCCESS;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = wlan_mgmt_rx_reo_get_ctx_from_pdev(pdev);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -5093,6 +7194,14 @@ mgmt_rx_reo_debug_info_init(struct wlan_objmgr_pdev *pdev)
 			 &reo_context->egress_frame_debug_info);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mgmt_rx_reo_err("Failed to initialize egress debug info");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	status = mgmt_rx_reo_scheduler_debug_info_init
+			(psoc, &reo_context->scheduler_debug_info_init_count,
+			 &reo_context->scheduler_debug_info);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to initialize scheduler debug info");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5198,6 +7307,52 @@ success:
 }
 
 /**
+ * mgmt_rx_reo_scheduler_debug_info_deinit() - De initialize the management
+ * rx-reorder scheduler debug info
+ * @psoc: Pointer to psoc
+ * @scheduler_debug_info_init_count: Initialization count
+ * @scheduler_debug_info: Scheduler debug info object
+ *
+ * API to de initialize the management rx-reorder scheduler debug info.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_scheduler_debug_info_deinit
+		(struct wlan_objmgr_psoc *psoc,
+		 qdf_atomic_t *scheduler_debug_info_init_count,
+		 struct reo_scheduler_debug_info *scheduler_debug_info)
+{
+	if (!psoc) {
+		mgmt_rx_reo_err("psoc is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!scheduler_debug_info) {
+		mgmt_rx_reo_err("Scheduler debug info is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!qdf_atomic_read(scheduler_debug_info_init_count)) {
+		mgmt_rx_reo_err("Scheduler debug info ref cnt is 0");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* We need to de-initialize only for the last invocation */
+	if (qdf_atomic_dec_and_test(scheduler_debug_info_init_count))
+		goto success;
+
+	if (scheduler_debug_info->frame_list) {
+		qdf_mem_free(scheduler_debug_info->frame_list);
+		scheduler_debug_info->frame_list = NULL;
+	}
+	scheduler_debug_info->frame_list_size = 0;
+
+success:
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
  * mgmt_rx_reo_debug_info_deinit() - De initialize the management rx-reorder
  * debug info
  * @pdev: Pointer to pdev object
@@ -5218,7 +7373,7 @@ mgmt_rx_reo_debug_info_deinit(struct wlan_objmgr_pdev *pdev)
 	if (!wlan_mgmt_rx_reo_is_feature_enabled_at_psoc(psoc))
 		return QDF_STATUS_SUCCESS;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = wlan_mgmt_rx_reo_get_ctx_from_pdev(pdev);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -5240,24 +7395,32 @@ mgmt_rx_reo_debug_info_deinit(struct wlan_objmgr_pdev *pdev)
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	status = mgmt_rx_reo_scheduler_debug_info_deinit
+			(psoc, &reo_context->scheduler_debug_info_init_count,
+			 &reo_context->scheduler_debug_info);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to deinitialize scheduler debug info");
+		return QDF_STATUS_E_FAILURE;
+	}
+
 	return QDF_STATUS_SUCCESS;
 }
 #else
 static QDF_STATUS
-mgmt_rx_reo_debug_info_init(struct wlan_objmgr_psoc *psoc)
+mgmt_rx_reo_debug_info_init(struct wlan_objmgr_pdev *pdev)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
 static QDF_STATUS
-mgmt_rx_reo_debug_info_deinit(struct wlan_objmgr_psoc *psoc)
+mgmt_rx_reo_debug_info_deinit(struct wlan_objmgr_pdev *pdev)
 {
 	return QDF_STATUS_SUCCESS;
 }
 #endif /* WLAN_MGMT_RX_REO_DEBUG_SUPPORT */
 
 /**
- * mgmt_rx_reo_flush_reorder_list() - Flush all entries in the reorder list
+ * mgmt_rx_reo_flush_list() - Flush all entries in the reorder list
  * @reo_list: Pointer to reorder list
  *
  * API to flush all the entries of the reorder list. This API would acquire
@@ -5266,7 +7429,7 @@ mgmt_rx_reo_debug_info_deinit(struct wlan_objmgr_psoc *psoc)
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_flush_reorder_list(struct mgmt_rx_reo_list *reo_list)
+mgmt_rx_reo_flush_list(struct mgmt_rx_reo_list *reo_list)
 {
 	struct mgmt_rx_reo_list_entry *cur_entry;
 	struct mgmt_rx_reo_list_entry *temp;
@@ -5297,48 +7460,174 @@ mgmt_rx_reo_flush_reorder_list(struct mgmt_rx_reo_list *reo_list)
 }
 
 /**
- * mgmt_rx_reo_list_deinit() - De initialize the management rx-reorder list
- * @reo_list: Pointer to reorder list
+ * mgmt_rx_reo_ingress_list_deinit() - De initialize the management rx-reorder
+ * ingress list
+ * @ingress_list: Pointer to ingress reorder list
  *
- * API to de initialize the management rx-reorder list.
+ * API to de initialize the management rx-reorder ingress list.
  *
  * Return: QDF_STATUS
  */
 static QDF_STATUS
-mgmt_rx_reo_list_deinit(struct mgmt_rx_reo_list *reo_list)
+mgmt_rx_reo_ingress_list_deinit(struct mgmt_rx_reo_ingress_list *ingress_list)
 {
 	QDF_STATUS status;
+	struct mgmt_rx_reo_list *reo_ingress_list;
 
-	qdf_timer_free(&reo_list->global_mgmt_rx_inactivity_timer);
-	qdf_timer_free(&reo_list->ageout_timer);
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_ingress_list = &ingress_list->reo_list;
 
-	status = mgmt_rx_reo_flush_reorder_list(reo_list);
+	qdf_timer_sync_cancel(&ingress_list->ageout_timer);
+	status = mgmt_rx_reo_flush_list(reo_ingress_list);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mgmt_rx_reo_err("Failed to flush the reorder list");
+		mgmt_rx_reo_err("Failed to flush the ingress list");
+		return status;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_ingress_list_destroy() - Destroy the management rx-reorder
+ * ingress list
+ * @ingress_list: Pointer to ingress reorder list
+ *
+ * API to destroy the management rx-reorder ingress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_ingress_list_destroy(struct mgmt_rx_reo_ingress_list *ingress_list)
+{
+	struct mgmt_rx_reo_list *reo_ingress_list;
+
+	if (!ingress_list) {
+		mgmt_rx_reo_err("Ingress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_ingress_list = &ingress_list->reo_list;
+
+	qdf_timer_free(&ingress_list->ageout_timer);
+
+	qdf_spinlock_destroy(&reo_ingress_list->list_lock);
+	qdf_list_destroy(&reo_ingress_list->list);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_egress_list_deinit() - De initialize the management rx-reorder
+ * egress list
+ * @egress_list: Pointer to egress reorder list
+ *
+ * API to de initialize the management rx-reorder egress list.
+ *
+ * Return: QDF_STATUS
+ */
+
+static QDF_STATUS
+mgmt_rx_reo_egress_list_deinit(struct mgmt_rx_reo_egress_list *egress_list)
+{
+	QDF_STATUS status;
+	struct mgmt_rx_reo_list *reo_egress_list;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_egress_list = &egress_list->reo_list;
+
+	qdf_timer_sync_cancel(&egress_list->egress_inactivity_timer);
+	status = mgmt_rx_reo_flush_list(reo_egress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to flush the egress list");
 		return QDF_STATUS_E_FAILURE;
 	}
-	qdf_spinlock_destroy(&reo_list->list_lock);
-	qdf_list_destroy(&reo_list->list);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * mgmt_rx_reo_egress_list_destroy() - De initialize the management rx-reorder
+ * egress list
+ * @egress_list: Pointer to egress reorder list
+ *
+ * API to destroy the management rx-reorder egress list.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+mgmt_rx_reo_egress_list_destroy(struct mgmt_rx_reo_egress_list *egress_list)
+{
+	struct mgmt_rx_reo_list *reo_egress_list;
+
+	if (!egress_list) {
+		mgmt_rx_reo_err("Egress list is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	reo_egress_list = &egress_list->reo_list;
+
+	qdf_timer_free(&egress_list->egress_inactivity_timer);
+	qdf_spinlock_destroy(&reo_egress_list->list_lock);
+	qdf_list_destroy(&reo_egress_list->list);
 
 	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS
-mgmt_rx_reo_deinit_context(void)
+mgmt_rx_reo_deinit_context(uint8_t ml_grp_id)
 {
 	QDF_STATUS status;
 	struct mgmt_rx_reo_context *reo_context;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
-	qdf_timer_sync_cancel(
-			&reo_context->reo_list.global_mgmt_rx_inactivity_timer);
-	qdf_timer_sync_cancel(&reo_context->reo_list.ageout_timer);
+	if (wlan_mlo_is_wsi_remap_in_progress(ml_grp_id) &&
+	    (reo_context->dynamic_reo_deinit)) {
+		mgmt_rx_reo_err("reo de-init already done!!");
+		return QDF_STATUS_SUCCESS;
+	}
 
+	status = mgmt_rx_reo_egress_list_deinit(&reo_context->egress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to de-initialize Rx reo egress list");
+		return status;
+	}
+
+	status = mgmt_rx_reo_ingress_list_deinit(&reo_context->ingress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to de-initialize Rx reo ingress list");
+		return status;
+	}
+
+	if (wlan_mlo_is_wsi_remap_in_progress(ml_grp_id))
+		reo_context->dynamic_reo_deinit = true;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+qdf_export_symbol(mgmt_rx_reo_deinit_context);
+
+QDF_STATUS
+mgmt_rx_reo_destroy_context(uint8_t ml_grp_id)
+{
+	QDF_STATUS status;
+	struct mgmt_rx_reo_context *reo_context;
+
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
+	if (!reo_context) {
+		mgmt_rx_reo_err("reo context is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	qdf_spinlock_destroy(&reo_context->frame_release_lock);
 	qdf_spinlock_destroy(&reo_context->reo_algo_entry_lock);
 
 	status = mgmt_rx_reo_sim_deinit(reo_context);
@@ -5348,57 +7637,115 @@ mgmt_rx_reo_deinit_context(void)
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	status = mgmt_rx_reo_list_deinit(&reo_context->reo_list);
+	status = mgmt_rx_reo_egress_list_destroy(&reo_context->egress_list);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mgmt_rx_reo_err("Failed to de-initialize mgmt Rx reo list");
+		mgmt_rx_reo_err("Failed to destroy Rx reo egress list");
 		qdf_mem_free(reo_context);
 		return status;
 	}
 
+	status = mgmt_rx_reo_ingress_list_destroy(&reo_context->ingress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to destroy Rx reo ingress list");
+		qdf_mem_free(reo_context);
+		return status;
+	}
+
+	mgmt_rx_reo_set_context(ml_grp_id, NULL);
 	qdf_mem_free(reo_context);
 
 	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS
-mgmt_rx_reo_init_context(void)
+mgmt_rx_reo_init_context(uint8_t ml_grp_id)
+{
+	QDF_STATUS status;
+	struct mgmt_rx_reo_context *reo_context;
+
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
+	if (!reo_context) {
+		mgmt_rx_reo_err("reo context is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	if (wlan_mlo_is_wsi_remap_in_progress(ml_grp_id) &&
+	    (!reo_context->dynamic_reo_deinit)) {
+		mgmt_rx_reo_err("reo dynamic init already done!!");
+		return QDF_STATUS_SUCCESS;
+	}
+
+	status = mgmt_rx_reo_ingress_list_init(&reo_context->ingress_list);
+	if (QDF_IS_STATUS_ERROR(status))
+		mgmt_rx_reo_err("Failed to initialize Rx reo ingress list");
+
+	status = mgmt_rx_reo_egress_list_init(&reo_context->egress_list);
+	if (QDF_IS_STATUS_ERROR(status))
+		mgmt_rx_reo_err("Failed to initialize Rx reo egress list");
+
+	if (wlan_mlo_is_wsi_remap_in_progress(ml_grp_id)) {
+		reo_context->dynamic_reo_deinit = false;
+		qdf_atomic_init(&reo_context->context_id);
+	}
+	return QDF_STATUS_SUCCESS;
+}
+
+qdf_export_symbol(mgmt_rx_reo_init_context);
+
+QDF_STATUS
+mgmt_rx_reo_create_context(uint8_t ml_grp_id)
 {
 	QDF_STATUS status;
 	QDF_STATUS temp;
 	struct mgmt_rx_reo_context *reo_context;
 
-	reo_context = qdf_mem_malloc(sizeof(*reo_context));
+	reo_context = qdf_mem_malloc(sizeof(struct mgmt_rx_reo_context));
 	if (!reo_context) {
 		mgmt_rx_reo_err("Failed to allocate reo context");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
-	mgmt_rx_reo_set_context(reo_context);
+	reo_context->mlo_grp_id = ml_grp_id;
 
-	status = mgmt_rx_reo_list_init(&reo_context->reo_list);
+	mgmt_rx_reo_set_context(ml_grp_id, reo_context);
+
+	status = mgmt_rx_reo_ingress_list_create(&reo_context->ingress_list);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mgmt_rx_reo_err("Failed to initialize mgmt Rx reo list");
-		return status;
+		mgmt_rx_reo_err("Failed to create Rx reo ingress list");
+		goto free_reo_context;
+	}
+
+	status = mgmt_rx_reo_egress_list_create(&reo_context->egress_list);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mgmt_rx_reo_err("Failed to create Rx reo egress list");
+		goto destroy_reo_ingress_list;
 	}
 
 	status = mgmt_rx_reo_sim_init(reo_context);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mgmt_rx_reo_err("Failed to initialize reo simulation context");
-		goto error_reo_list_deinit;
+		goto destroy_reo_egress_list;
 	}
 
 	qdf_spinlock_create(&reo_context->reo_algo_entry_lock);
-
-	qdf_timer_mod(&reo_context->reo_list.ageout_timer,
-		      MGMT_RX_REO_AGEOUT_TIMER_PERIOD_MS);
+	qdf_spinlock_create(&reo_context->frame_release_lock);
+	qdf_atomic_init(&reo_context->context_id);
 
 	return QDF_STATUS_SUCCESS;
 
-error_reo_list_deinit:
-	temp = mgmt_rx_reo_list_deinit(&reo_context->reo_list);
+destroy_reo_egress_list:
+	temp = mgmt_rx_reo_egress_list_destroy(&reo_context->egress_list);
 	if (QDF_IS_STATUS_ERROR(temp)) {
-		mgmt_rx_reo_err("Failed to de-initialize mgmt Rx reo list");
+		mgmt_rx_reo_err("Failed to destroy Rx reo egress list");
 		return temp;
 	}
+destroy_reo_ingress_list:
+	temp = mgmt_rx_reo_ingress_list_destroy(&reo_context->ingress_list);
+	if (QDF_IS_STATUS_ERROR(temp)) {
+		mgmt_rx_reo_err("Failed to destroy Rx reo ingress list");
+		return temp;
+	}
+free_reo_context:
+	mgmt_rx_reo_set_context(ml_grp_id, NULL);
+	qdf_mem_free(reo_context);
 
 	return status;
 }
@@ -5590,7 +7937,7 @@ mgmt_rx_reo_clear_snapshots(struct wlan_objmgr_pdev *pdev)
 }
 
 QDF_STATUS
-mgmt_rx_reo_attach(struct wlan_objmgr_pdev *pdev)
+mgmt_rx_reo_pdev_attach(struct wlan_objmgr_pdev *pdev)
 {
 	QDF_STATUS status;
 
@@ -5613,7 +7960,13 @@ mgmt_rx_reo_attach(struct wlan_objmgr_pdev *pdev)
 }
 
 QDF_STATUS
-mgmt_rx_reo_detach(struct wlan_objmgr_pdev *pdev)
+mgmt_rx_reo_psoc_attach(struct wlan_objmgr_psoc *psoc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+mgmt_rx_reo_pdev_detach(struct wlan_objmgr_pdev *pdev)
 {
 	QDF_STATUS status;
 
@@ -5636,12 +7989,19 @@ mgmt_rx_reo_detach(struct wlan_objmgr_pdev *pdev)
 }
 
 QDF_STATUS
+mgmt_rx_reo_psoc_detach(struct wlan_objmgr_psoc *psoc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
 mgmt_rx_reo_pdev_obj_create_notification(
 	struct wlan_objmgr_pdev *pdev,
 	struct mgmt_txrx_priv_pdev_context *mgmt_txrx_pdev_ctx)
 {
 	QDF_STATUS status;
 	struct mgmt_rx_reo_pdev_info *mgmt_rx_reo_pdev_ctx = NULL;
+	struct wlan_objmgr_psoc *psoc;
 
 	if (!pdev) {
 		mgmt_rx_reo_err("pdev is null");
@@ -5676,6 +8036,11 @@ mgmt_rx_reo_pdev_obj_create_notification(
 		goto failure;
 	}
 
+	psoc = wlan_pdev_get_psoc(pdev);
+	wlan_minidump_log(mgmt_rx_reo_pdev_ctx, sizeof(*mgmt_rx_reo_pdev_ctx),
+			  psoc, WLAN_MD_CP_MGMT_RX_REO_PDEV,
+			  "mgmt_rx_reo_pdev_info");
+
 	return QDF_STATUS_SUCCESS;
 
 failure:
@@ -5693,6 +8058,7 @@ mgmt_rx_reo_pdev_obj_destroy_notification(
 	struct mgmt_txrx_priv_pdev_context *mgmt_txrx_pdev_ctx)
 {
 	QDF_STATUS status;
+	struct wlan_objmgr_psoc *psoc;
 
 	if (!wlan_mgmt_rx_reo_is_feature_enabled_at_pdev(pdev))
 		return QDF_STATUS_SUCCESS;
@@ -5703,6 +8069,11 @@ mgmt_rx_reo_pdev_obj_destroy_notification(
 		return status;
 	}
 
+	psoc = wlan_pdev_get_psoc(pdev);
+	wlan_minidump_remove(mgmt_txrx_pdev_ctx->mgmt_rx_reo_pdev_ctx,
+			     sizeof(*mgmt_txrx_pdev_ctx->mgmt_rx_reo_pdev_ctx),
+			     psoc, WLAN_MD_CP_MGMT_RX_REO_PDEV,
+			     "mgmt_rx_reo_pdev_info");
 	qdf_mem_free(mgmt_txrx_pdev_ctx->mgmt_rx_reo_pdev_ctx);
 	mgmt_txrx_pdev_ctx->mgmt_rx_reo_pdev_ctx = NULL;
 
@@ -5728,11 +8099,11 @@ mgmt_rx_reo_psoc_obj_destroy_notification(struct wlan_objmgr_psoc *psoc)
 }
 
 bool
-mgmt_rx_reo_is_simulation_in_progress(void)
+mgmt_rx_reo_is_simulation_in_progress(uint8_t ml_grp_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return false;
@@ -5743,12 +8114,12 @@ mgmt_rx_reo_is_simulation_in_progress(void)
 
 #ifdef WLAN_MGMT_RX_REO_DEBUG_SUPPORT
 QDF_STATUS
-mgmt_rx_reo_print_ingress_frame_stats(void)
+mgmt_rx_reo_print_ingress_frame_stats(uint8_t ml_grp_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 	QDF_STATUS status;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -5764,12 +8135,12 @@ mgmt_rx_reo_print_ingress_frame_stats(void)
 }
 
 QDF_STATUS
-mgmt_rx_reo_print_ingress_frame_info(uint16_t num_frames)
+mgmt_rx_reo_print_ingress_frame_info(uint8_t ml_grp_id, uint16_t num_frames)
 {
 	struct mgmt_rx_reo_context *reo_context;
 	QDF_STATUS status;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -5786,12 +8157,12 @@ mgmt_rx_reo_print_ingress_frame_info(uint16_t num_frames)
 }
 
 QDF_STATUS
-mgmt_rx_reo_print_egress_frame_stats(void)
+mgmt_rx_reo_print_egress_frame_stats(uint8_t ml_grp_id)
 {
 	struct mgmt_rx_reo_context *reo_context;
 	QDF_STATUS status;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -5807,12 +8178,12 @@ mgmt_rx_reo_print_egress_frame_stats(void)
 }
 
 QDF_STATUS
-mgmt_rx_reo_print_egress_frame_info(uint16_t num_frames)
+mgmt_rx_reo_print_egress_frame_info(uint8_t ml_grp_id, uint16_t num_frames)
 {
 	struct mgmt_rx_reo_context *reo_context;
 	QDF_STATUS status;
 
-	reo_context = mgmt_rx_reo_get_context();
+	reo_context = mgmt_rx_reo_get_context(ml_grp_id);
 	if (!reo_context) {
 		mgmt_rx_reo_err("reo context is null");
 		return QDF_STATUS_E_NULL_VALUE;
@@ -5829,26 +8200,37 @@ mgmt_rx_reo_print_egress_frame_info(uint16_t num_frames)
 }
 #else
 QDF_STATUS
-mgmt_rx_reo_print_ingress_frame_stats(void)
+mgmt_rx_reo_print_ingress_frame_stats(uint8_t ml_grp_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS
-mgmt_rx_reo_print_ingress_frame_info(uint16_t num_frames)
+mgmt_rx_reo_print_ingress_frame_info(uint8_t ml_grp_id, uint16_t num_frames)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS
-mgmt_rx_reo_print_egress_frame_stats(void)
+mgmt_rx_reo_print_egress_frame_stats(uint8_t ml_grp_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS
-mgmt_rx_reo_print_egress_frame_info(uint16_t num_frames)
+mgmt_rx_reo_print_egress_frame_info(uint8_t ml_grp_id, uint16_t num_frames)
 {
 	return QDF_STATUS_SUCCESS;
 }
 #endif /* WLAN_MGMT_RX_REO_DEBUG_SUPPORT */
+
+bool wlan_mgmt_rx_reo_is_fpmo_war_applicable(
+			struct mgmt_rx_reo_params *mgmt_rx_reo_params) {
+	if (!mgmt_rx_reo_params) {
+		mgmt_rx_reo_err("MGMT rx REO params is NULL");
+		return false;
+	}
+	/*If frame is invalid and timestamp is zero then reo should be bypass*/
+	return !mgmt_rx_reo_params->valid &&
+	       !mgmt_rx_reo_params->global_timestamp;
+}

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -50,7 +50,6 @@
 #include <wlan_hdd_tsf.h>
 #include <net/tcp.h>
 
-#include "dp_txrx.h"
 #include <ol_defines.h>
 #include "cfg_ucfg_api.h"
 #include "target_type.h"
@@ -59,6 +58,9 @@
 #include "wlan_hdd_object_manager.h"
 #include "wlan_dp_ucfg_api.h"
 #include "os_if_dp.h"
+#include "wlan_ipa_ucfg_api.h"
+#include "wlan_hdd_stats.h"
+#include "wlan_psoc_mlme_ucfg_api.h"
 
 #ifdef TX_MULTIQ_PER_AC
 #if defined(QCA_LL_TX_FLOW_CONTROL_V2) || defined(QCA_LL_PDEV_TX_FLOW_CONTROL)
@@ -184,7 +186,7 @@ void hdd_tx_resume_timer_expired_handler(void *adapter_context)
 	cdp_display_stats(soc, CDP_DUMP_TX_FLOW_POOL_INFO,
 			  QDF_STATS_VERBOSITY_LEVEL_LOW);
 	wlan_hdd_display_adapter_netif_queue_history(adapter);
-	hdd_debug("Enabling queues");
+	hdd_debug("vdev %d Enabling queues", adapter->deflink->vdev_id);
 	spin_lock_bh(&adapter->pause_map_lock);
 	p_qpaused = adapter->pause_map & BIT(WLAN_DATA_FLOW_CONTROL_PRIORITY);
 	np_qpaused = adapter->pause_map & BIT(WLAN_DATA_FLOW_CONTROL);
@@ -195,7 +197,7 @@ void hdd_tx_resume_timer_expired_handler(void *adapter_context)
 					     WLAN_NETIF_PRIORITY_QUEUE_ON,
 					     WLAN_DATA_FLOW_CONTROL_PRIORITY);
 		cdp_hl_fc_set_os_queue_status(soc,
-					      adapter->vdev_id,
+					      adapter->deflink->vdev_id,
 					      WLAN_NETIF_PRIORITY_QUEUE_ON);
 	}
 	if (np_qpaused) {
@@ -203,7 +205,7 @@ void hdd_tx_resume_timer_expired_handler(void *adapter_context)
 					     WLAN_WAKE_NON_PRIORITY_QUEUE,
 					     WLAN_DATA_FLOW_CONTROL);
 		cdp_hl_fc_set_os_queue_status(soc,
-					      adapter->vdev_id,
+					      adapter->deflink->vdev_id,
 					      WLAN_WAKE_NON_PRIORITY_QUEUE);
 	}
 }
@@ -229,7 +231,7 @@ void hdd_tx_resume_timer_expired_handler(void *adapter_context)
 		return;
 	}
 
-	hdd_debug("Enabling queues");
+	hdd_debug("vdev %d Enabling queues", adapter->deflink->vdev_id);
 	wlan_hdd_netif_queue_control(adapter, WLAN_WAKE_ALL_NETIF_QUEUE,
 				     WLAN_CONTROL_PATH);
 }
@@ -245,30 +247,33 @@ void hdd_tx_resume_timer_expired_handler(void *adapter_context)
 static void
 hdd_tx_resume_false(struct hdd_adapter *adapter, bool tx_resume)
 {
+	QDF_STATUS status;
+	qdf_mc_timer_t *fc_timer;
+
 	if (true == tx_resume)
 		return;
 
 	/* Pause TX  */
-	hdd_debug("Disabling queues");
+	hdd_debug("vdev %d Disabling queues", adapter->deflink->vdev_id);
 	wlan_hdd_netif_queue_control(adapter, WLAN_STOP_ALL_NETIF_QUEUE,
 				     WLAN_DATA_FLOW_CONTROL);
 
-	if (QDF_TIMER_STATE_STOPPED ==
-			qdf_mc_timer_get_current_state(&adapter->
-						       tx_flow_control_timer)) {
-		QDF_STATUS status;
+	fc_timer = &adapter->tx_flow_control_timer;
+	if (QDF_TIMER_STATE_STOPPED != qdf_mc_timer_get_current_state(fc_timer))
+		goto update_stats;
 
-		status = qdf_mc_timer_start(&adapter->tx_flow_control_timer,
-				WLAN_HDD_TX_FLOW_CONTROL_OS_Q_BLOCK_TIME);
 
-		if (!QDF_IS_STATUS_SUCCESS(status))
-			hdd_err("Failed to start tx_flow_control_timer");
-		else
-			adapter->hdd_stats.tx_rx_stats.txflow_timer_cnt++;
-	}
+	status = qdf_mc_timer_start(fc_timer,
+				    WLAN_HDD_TX_FLOW_CONTROL_OS_Q_BLOCK_TIME);
 
-	adapter->hdd_stats.tx_rx_stats.txflow_pause_cnt++;
-	adapter->hdd_stats.tx_rx_stats.is_txflow_paused = true;
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_err("Failed to start tx_flow_control_timer");
+	else
+		adapter->deflink->hdd_stats.tx_rx_stats.txflow_timer_cnt++;
+
+update_stats:
+	adapter->deflink->hdd_stats.tx_rx_stats.txflow_pause_cnt++;
+	adapter->deflink->hdd_stats.tx_rx_stats.is_txflow_paused = true;
 }
 
 /**
@@ -290,7 +295,7 @@ void hdd_tx_resume_cb(void *adapter_context, bool tx_resume)
 		return;
 	}
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
 
 	/* Resume TX  */
 	if (true == tx_resume) {
@@ -299,12 +304,13 @@ void hdd_tx_resume_cb(void *adapter_context, bool tx_resume)
 						   tx_flow_control_timer)) {
 			qdf_mc_timer_stop(&adapter->tx_flow_control_timer);
 		}
-		hdd_debug("Enabling queues");
+		hdd_debug("vdev %d Enabling queues", adapter->deflink->vdev_id);
 		wlan_hdd_netif_queue_control(adapter,
 					     WLAN_WAKE_ALL_NETIF_QUEUE,
 					     WLAN_DATA_FLOW_CONTROL);
-		adapter->hdd_stats.tx_rx_stats.is_txflow_paused = false;
-		adapter->hdd_stats.tx_rx_stats.txflow_unpause_cnt++;
+		adapter->deflink->hdd_stats.tx_rx_stats.is_txflow_paused =
+									false;
+		adapter->deflink->hdd_stats.tx_rx_stats.txflow_unpause_cnt++;
 	}
 	hdd_tx_resume_false(adapter, tx_resume);
 }
@@ -335,7 +341,7 @@ void hdd_register_tx_flow_control(struct hdd_adapter *adapter,
 		adapter->tx_flow_timer_initialized = true;
 	}
 	cdp_fc_register(cds_get_context(QDF_MODULE_ID_SOC),
-		adapter->vdev_id, flow_control_fp, adapter,
+		adapter->deflink->vdev_id, flow_control_fp, adapter,
 		flow_control_is_pause_fp);
 }
 
@@ -348,7 +354,7 @@ void hdd_register_tx_flow_control(struct hdd_adapter *adapter,
 void hdd_deregister_tx_flow_control(struct hdd_adapter *adapter)
 {
 	cdp_fc_deregister(cds_get_context(QDF_MODULE_ID_SOC),
-			adapter->vdev_id);
+			adapter->deflink->vdev_id);
 	if (adapter->tx_flow_timer_initialized == true) {
 		qdf_mc_timer_stop(&adapter->tx_flow_control_timer);
 		qdf_mc_timer_destroy(&adapter->tx_flow_control_timer);
@@ -362,46 +368,47 @@ void hdd_get_tx_resource(uint8_t vdev_id,
 	struct hdd_adapter *adapter;
 	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	uint16_t timer_value = WLAN_HDD_TX_FLOW_CONTROL_OS_Q_BLOCK_TIME;
+	struct wlan_hdd_link_info *link_info;
+	qdf_mc_timer_t *fc_timer;
 
-	adapter = hdd_get_adapter_by_vdev(hdd_ctx, vdev_id);
-	if (!adapter)
+	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
+	if (!link_info)
 		return;
 
+	adapter = link_info->adapter;
 	if (adapter->device_mode == QDF_P2P_GO_MODE ||
 	    adapter->device_mode == QDF_SAP_MODE)
 		timer_value = WLAN_SAP_HDD_TX_FLOW_CONTROL_OS_Q_BLOCK_TIME;
 
-	if (false ==
-	    cdp_fc_get_tx_resource(cds_get_context(QDF_MODULE_ID_SOC),
-				   OL_TXRX_PDEV_ID,
-				   *mac_addr,
+	if (cdp_fc_get_tx_resource(cds_get_context(QDF_MODULE_ID_SOC),
+				   OL_TXRX_PDEV_ID, *mac_addr,
 				   adapter->tx_flow_low_watermark,
-				   adapter->tx_flow_hi_watermark_offset)) {
-		hdd_debug("Disabling queues lwm %d hwm offset %d",
-			 adapter->tx_flow_low_watermark,
-			 adapter->tx_flow_hi_watermark_offset);
-		wlan_hdd_netif_queue_control(adapter, WLAN_STOP_ALL_NETIF_QUEUE,
-					     WLAN_DATA_FLOW_CONTROL);
-		if ((adapter->tx_flow_timer_initialized == true) &&
-		    (QDF_TIMER_STATE_STOPPED ==
-		    qdf_mc_timer_get_current_state(&adapter->
-						    tx_flow_control_timer))) {
-			qdf_mc_timer_start(&adapter->tx_flow_control_timer,
-					   timer_value);
-			adapter->hdd_stats.tx_rx_stats.txflow_timer_cnt++;
-			adapter->hdd_stats.tx_rx_stats.txflow_pause_cnt++;
-			adapter->hdd_stats.tx_rx_stats.is_txflow_paused = true;
-		}
+				   adapter->tx_flow_hi_watermark_offset))
+		return;
+
+	hdd_debug("vdev %d Disabling queues lwm %d hwm offset %d",
+		  adapter->deflink->vdev_id, adapter->tx_flow_low_watermark,
+		  adapter->tx_flow_hi_watermark_offset);
+	wlan_hdd_netif_queue_control(adapter, WLAN_STOP_ALL_NETIF_QUEUE,
+				     WLAN_DATA_FLOW_CONTROL);
+
+	fc_timer = &adapter->tx_flow_control_timer;
+	if ((adapter->tx_flow_timer_initialized == true) &&
+	    (QDF_TIMER_STATE_STOPPED ==
+	     qdf_mc_timer_get_current_state(fc_timer))) {
+		qdf_mc_timer_start(fc_timer, timer_value);
+		link_info->hdd_stats.tx_rx_stats.txflow_timer_cnt++;
+		link_info->hdd_stats.tx_rx_stats.txflow_pause_cnt++;
+		link_info->hdd_stats.tx_rx_stats.is_txflow_paused = true;
 	}
 }
 
 unsigned int
-hdd_get_tx_flow_low_watermark(hdd_cb_handle cb_ctx, uint8_t intf_id)
+hdd_get_tx_flow_low_watermark(hdd_cb_handle cb_ctx, qdf_netdev_t netdev)
 {
-	struct hdd_context *hdd_ctx = hdd_cb_handle_to_context(cb_ctx);
 	struct hdd_adapter *adapter;
 
-	adapter = hdd_get_adapter_by_vdev(hdd_ctx, intf_id);
+	adapter = WLAN_HDD_GET_PRIV_PTR(netdev);
 	if (!adapter)
 		return 0;
 
@@ -443,12 +450,6 @@ qdf_napi_struct
 	return NULL;
 }
 #endif
-
-uint32_t hdd_txrx_get_tx_ack_count(struct hdd_adapter *adapter)
-{
-	return cdp_get_tx_ack_stats(cds_get_context(QDF_MODULE_ID_SOC),
-				    adapter->vdev_id);
-}
 
 int hdd_set_udp_qos_upgrade_config(struct hdd_adapter *adapter,
 				   uint8_t priority)
@@ -506,8 +507,9 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 				  struct net_device *dev)
 {
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
-	struct hdd_tx_rx_stats *stats = &adapter->hdd_stats.tx_rx_stats;
-	struct hdd_station_ctx *sta_ctx = &adapter->session.station;
+	struct hdd_tx_rx_stats *stats =
+				&adapter->deflink->hdd_stats.tx_rx_stats;
+	struct hdd_station_ctx *sta_ctx = &adapter->deflink->session.station;
 	int cpu = qdf_get_smp_processor_id();
 	bool granted;
 	sme_ac_enum_type ac;
@@ -518,6 +520,7 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 		return;
 
 	osif_dp_mark_pkt_type(skb);
+	hdd_tx_latency_record_ingress_ts(adapter, skb);
 
 	/* Get TL AC corresponding to Qdisc queue index/AC. */
 	ac = hdd_qdisc_ac_to_tl_ac[skb->queue_mapping];
@@ -599,13 +602,13 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 	}
 
 	/*
-	 * adapter->vdev is directly dereferenced because this is per packet
-	 * path, hdd_get_vdev_by_user() usage will be very costly as it
-	 * involves lock access.
+	 * vdev in link_info is directly dereferenced because this is per
+	 * packet path, hdd_get_vdev_by_user() usage will be very costly
+	 * as it involves lock access.
 	 * Expectation here is vdev will be present during TX/RX processing
 	 * and also DP internally maintaining vdev ref count
 	 */
-	status = ucfg_dp_start_xmit((qdf_nbuf_t)skb, adapter->vdev);
+	status = ucfg_dp_start_xmit((qdf_nbuf_t)skb, adapter->deflink->vdev);
 	if (QDF_IS_STATUS_SUCCESS(status)) {
 		netif_trans_update(dev);
 		wlan_hdd_sar_unsolicited_timer_start(adapter->hdd_ctx);
@@ -626,11 +629,7 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
  */
 netdev_tx_t hdd_hard_start_xmit(struct sk_buff *skb, struct net_device *net_dev)
 {
-	hdd_dp_ssr_protect();
-
 	__hdd_hard_start_xmit(skb, net_dev);
-
-	hdd_dp_ssr_unprotect();
 
 	return NETDEV_TX_OK;
 }
@@ -672,7 +671,7 @@ static void __hdd_tx_timeout(struct net_device *dev)
 	 * recovery here
 	 */
 
-	for (i = 0; i < NUM_TX_QUEUES; i++) {
+	for (i = 0; i < dev->num_tx_queues; i++) {
 		txq = netdev_get_tx_queue(dev, i);
 		hdd_debug("Queue: %d status: %d txq->trans_start: %lu",
 			  i, netif_tx_queue_stopped(txq), txq->trans_start);
@@ -682,7 +681,7 @@ static void __hdd_tx_timeout(struct net_device *dev)
 
 	wlan_hdd_display_adapter_netif_queue_history(adapter);
 
-	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_DP_ID);
 	if (vdev) {
 		ucfg_dp_tx_timeout(vdev);
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
@@ -732,13 +731,12 @@ void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf)
 	hdd_rx_timestamp(netbuf, ktime_to_us(netbuf->tstamp));
 }
 
-void hdd_get_tsf_time_cb(uint8_t vdev_id, uint64_t input_time,
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
 			 uint64_t *tsf_time)
 {
 	struct hdd_adapter *adapter;
-	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 
-	adapter = hdd_get_adapter_by_vdev(hdd_ctx, vdev_id);
+	adapter = WLAN_HDD_GET_PRIV_PTR(netdev);
 	if (!adapter)
 		return;
 
@@ -766,6 +764,10 @@ const char *hdd_reason_type_to_string(enum netif_reason_type reason)
 	CASE_RETURN_STRING(WLAN_PEER_UNAUTHORISED);
 	CASE_RETURN_STRING(WLAN_THERMAL_MITIGATION);
 	CASE_RETURN_STRING(WLAN_DATA_FLOW_CONTROL_PRIORITY);
+	CASE_RETURN_STRING(WLAN_DATA_FLOW_CTRL_BE_BK);
+	CASE_RETURN_STRING(WLAN_DATA_FLOW_CTRL_VI);
+	CASE_RETURN_STRING(WLAN_DATA_FLOW_CTRL_VO);
+	CASE_RETURN_STRING(WLAN_DATA_FLOW_CTRL_PRI);
 	default:
 		return "Invalid";
 	}
@@ -863,6 +865,16 @@ static inline bool hdd_netdev_queue_is_locked(struct netdev_queue *txq)
 }
 #endif
 
+static void
+hdd_txq_trans_update(struct net_device *dev, struct netdev_queue *txq)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
+	txq_trans_update(dev, txq);
+#else
+	txq_trans_update(txq);
+#endif
+}
+
 /**
  * wlan_hdd_update_txq_timestamp() - update txq timestamp
  * @dev: net device
@@ -874,7 +886,7 @@ static void wlan_hdd_update_txq_timestamp(struct net_device *dev)
 	struct netdev_queue *txq;
 	int i;
 
-	for (i = 0; i < NUM_TX_QUEUES; i++) {
+	for (i = 0; i < dev->num_tx_queues; i++) {
 		txq = netdev_get_tx_queue(dev, i);
 
 		/*
@@ -886,7 +898,7 @@ static void wlan_hdd_update_txq_timestamp(struct net_device *dev)
 		 */
 		if (!hdd_netdev_queue_is_locked(txq)) {
 			if (__netif_tx_trylock(txq)) {
-				txq_trans_update(txq);
+				hdd_txq_trans_update(dev, txq);
 				__netif_tx_unlock(txq);
 			}
 		}
@@ -910,11 +922,12 @@ static void wlan_hdd_update_unpause_time(struct hdd_adapter *adapter)
 /**
  * wlan_hdd_update_pause_time() - update pause time
  * @adapter: adapter handle
+ * @temp_map: pause map
  *
  * Return: none
  */
 static void wlan_hdd_update_pause_time(struct hdd_adapter *adapter,
-	 uint32_t temp_map)
+				       uint32_t temp_map)
 {
 	qdf_time_t curr_time = qdf_system_ticks();
 	uint8_t i;
@@ -936,12 +949,13 @@ static void wlan_hdd_update_pause_time(struct hdd_adapter *adapter,
 
 uint32_t
 wlan_hdd_dump_queue_history_state(struct hdd_netif_queue_history *queue_history,
-				  char *buf, uint32_t size)
+				  uint8_t num_tx_queues, char *buf,
+				  uint32_t size)
 {
 	unsigned int i;
 	unsigned int index = 0;
 
-	for (i = 0; i < NUM_TX_QUEUES; i++) {
+	for (i = 0; i < num_tx_queues; i++) {
 		index += qdf_scnprintf(buf + index,
 				       size - index,
 				       "%u:0x%lx ",
@@ -953,7 +967,8 @@ wlan_hdd_dump_queue_history_state(struct hdd_netif_queue_history *queue_history,
 
 /**
  * wlan_hdd_update_queue_history_state() - Save a copy of dev TX queues state
- * @adapter: adapter handle
+ * @dev: interface netdev
+ * @q_hist: adapter queue history
  *
  * Save netdev TX queues state into adapter queue history.
  *
@@ -964,12 +979,9 @@ wlan_hdd_update_queue_history_state(struct net_device *dev,
 				    struct hdd_netif_queue_history *q_hist)
 {
 	unsigned int i = 0;
-	uint32_t num_tx_queues = 0;
 	struct netdev_queue *txq = NULL;
 
-	num_tx_queues = qdf_min(dev->num_tx_queues, (uint32_t)NUM_TX_QUEUES);
-
-	for (i = 0; i < num_tx_queues; i++) {
+	for (i = 0; i < dev->num_tx_queues; i++) {
 		txq = netdev_get_tx_queue(dev, i);
 		q_hist->tx_q_state[i] = txq->state;
 	}
@@ -1064,6 +1076,9 @@ void wlan_hdd_netif_queue_control(struct hdd_adapter *adapter,
 
 	if (hdd_adapter_is_link_adapter(adapter))
 		return;
+
+	hdd_debug_rl("netif_control's vdev_id: %d, action: %d, reason: %d",
+		     adapter->deflink->vdev_id, action, reason);
 
 	switch (action) {
 
@@ -1303,37 +1318,38 @@ void hdd_print_netdev_txq_status(struct net_device *dev)
 }
 
 #ifdef FEATURE_MONITOR_MODE_SUPPORT
-/**
- * hdd_set_mon_rx_cb() - Set Monitor mode Rx callback
- * @dev:        Pointer to net_device structure
- *
- * Return: 0 for success; non-zero for failure
- */
-int hdd_set_mon_rx_cb(struct net_device *dev)
+QDF_STATUS wlan_hdd_init_mon_link(struct hdd_context *hdd_ctx,
+				  struct wlan_hdd_link_info *link_info)
 {
-	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
-	struct hdd_context *hdd_ctx =  WLAN_HDD_GET_CTX(adapter);
-	int ret;
 	QDF_STATUS qdf_status;
 	struct ol_txrx_desc_type sta_desc = {0};
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	struct wlan_objmgr_vdev *vdev;
+	bool eht_capab;
 
-	WLAN_ADDR_COPY(sta_desc.peer_addr.bytes, adapter->mac_addr.bytes);
-
-	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_DP_ID);
 	if (!vdev) {
 		hdd_err("failed to get vdev");
-		return -EINVAL;
+		return QDF_STATUS_E_INVAL;
 	}
+
+	/* self peer address extraction */
+	ucfg_psoc_mlme_get_11be_capab(hdd_ctx->psoc, &eht_capab);
+	if (eht_capab)
+		WLAN_ADDR_COPY(sta_desc.peer_addr.bytes,
+			       link_info->link_addr.bytes);
+	else
+		WLAN_ADDR_COPY(sta_desc.peer_addr.bytes,
+			       wlan_vdev_mlme_get_macaddr(vdev));
 
 	qdf_status = ucfg_dp_mon_register_txrx_ops(vdev);
 	if (QDF_STATUS_SUCCESS != qdf_status) {
 		hdd_err("failed to register txrx ops. Status= %d [0x%08X]",
 			qdf_status, qdf_status);
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
-		goto exit;
+		return qdf_status;
 	}
+
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
 
 	/* peer is created wma_vdev_attach->wma_create_peer */
@@ -1341,15 +1357,31 @@ int hdd_set_mon_rx_cb(struct net_device *dev)
 	if (QDF_STATUS_SUCCESS != qdf_status) {
 		hdd_err("cdp_peer_register() failed to register. Status= %d [0x%08X]",
 			qdf_status, qdf_status);
-		goto exit;
+		return qdf_status;
 	}
 
 	qdf_status = sme_create_mon_session(hdd_ctx->mac_handle,
-					    adapter->mac_addr.bytes,
-					    adapter->vdev_id);
+					    sta_desc.peer_addr.bytes,
+					    link_info->vdev_id);
 	if (QDF_STATUS_SUCCESS != qdf_status) {
 		hdd_err("sme_create_mon_session() failed to register. Status= %d [0x%08X]",
 			qdf_status, qdf_status);
+	}
+	return qdf_status;
+}
+
+int hdd_set_mon_rx_cb(struct net_device *dev)
+{
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	struct hdd_context *hdd_ctx =  WLAN_HDD_GET_CTX(adapter);
+	int ret;
+	QDF_STATUS qdf_status = QDF_STATUS_E_FAILURE;
+	struct wlan_hdd_link_info *link_info;
+
+	hdd_adapter_for_each_active_link_info(adapter, link_info) {
+		qdf_status = wlan_hdd_init_mon_link(hdd_ctx, link_info);
+		if (QDF_STATUS_SUCCESS != qdf_status)
+			goto exit;
 	}
 
 exit:
@@ -1363,7 +1395,7 @@ void hdd_tx_queue_cb(hdd_handle_t hdd_handle, uint32_t vdev_id,
 		     enum netif_reason_type reason)
 {
 	struct hdd_context *hdd_ctx = hdd_handle_to_context(hdd_handle);
-	struct hdd_adapter *adapter;
+	struct wlan_hdd_link_info *link_info;
 
 	/*
 	 * Validating the context is not required here.
@@ -1377,14 +1409,14 @@ void hdd_tx_queue_cb(hdd_handle_t hdd_handle, uint32_t vdev_id,
 		return;
 	}
 
-	adapter = hdd_get_adapter_by_vdev(hdd_ctx, vdev_id);
-	if (!adapter) {
+	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
+	if (!link_info) {
 		hdd_err("vdev_id %d does not exist with host", vdev_id);
 		return;
 	}
 	hdd_debug("Tx Queue action %d on vdev %d", action, vdev_id);
 
-	wlan_hdd_netif_queue_control(adapter, action, reason);
+	wlan_hdd_netif_queue_control(link_info->adapter, action, reason);
 }
 
 #ifdef QCA_LL_LEGACY_TX_FLOW_CONTROL
@@ -1457,11 +1489,246 @@ void hdd_dp_cfg_update(struct wlan_objmgr_psoc *psoc,
 
 	config->napi_cpu_affinity_mask =
 		cfg_get(psoc, CFG_DP_NAPI_CE_CPU_MASK);
-	config->enable_fisa_lru_deletion =
-				cfg_get(psoc, CFG_DP_RX_FISA_LRU_DEL_ENABLE);
 	config->cfg_wmi_credit_cnt = cfg_get(psoc, CFG_DP_HTC_WMI_CREDIT_CNT);
 
 	hdd_ini_tx_flow_control(config, psoc);
 	hdd_ini_mscs_params(config, psoc);
 }
 
+#ifdef QCA_LL_LEGACY_TX_FLOW_CONTROL
+/**
+ * hdd_set_tx_flow_info() - To set TX flow info
+ * @adapter: pointer to adapter
+ * @pre_adp_ctx: pointer to pre-adapter
+ * @target_channel: target channel
+ * @pre_adp_channel: pre-adapter channel
+ * @dbgid: Debug IDs
+ *
+ * This routine is called to set TX flow info
+ *
+ * Return: None
+ */
+static void hdd_set_tx_flow_info(struct hdd_adapter *adapter,
+				 struct hdd_adapter **pre_adp_ctx,
+				 uint8_t target_channel,
+				 uint8_t *pre_adp_channel,
+				 wlan_net_dev_ref_dbgid dbgid)
+{
+	struct hdd_context *hdd_ctx;
+	uint8_t channel24;
+	uint8_t channel5;
+	struct hdd_adapter *adapter2_4 = NULL;
+	struct hdd_adapter *adapter5 = NULL;
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	if (!hdd_ctx)
+		return;
+
+	if (!target_channel)
+		return;
+
+	/*
+	 * This is first adapter detected as active
+	 * set as default for none concurrency case
+	 */
+	if (!(*pre_adp_channel)) {
+		/* If IPA UC data path is enabled,
+		 * target should reserve extra tx descriptors
+		 * for IPA data path.
+		 * Then host data path should allow less TX
+		 * packet pumping in case IPA
+		 * data path enabled
+		 */
+		if (ucfg_ipa_uc_is_enabled() &&
+		    adapter->device_mode == QDF_SAP_MODE) {
+			adapter->tx_flow_low_watermark =
+				hdd_ctx->config->tx_flow_low_watermark +
+				WLAN_TFC_IPAUC_TX_DESC_RESERVE;
+		} else {
+			adapter->tx_flow_low_watermark =
+				hdd_ctx->config->tx_flow_low_watermark;
+		}
+		adapter->tx_flow_hi_watermark_offset =
+			hdd_ctx->config->tx_flow_hi_watermark_offset;
+		cdp_fc_ll_set_tx_pause_q_depth(soc,
+				adapter->deflink->vdev_id,
+				hdd_ctx->config->tx_flow_max_queue_depth);
+		hdd_debug("MODE %d,CH %d,LWM %d,HWM %d,TXQDEP %d",
+			  adapter->device_mode,
+			  target_channel,
+			  adapter->tx_flow_low_watermark,
+			  adapter->tx_flow_low_watermark +
+			  adapter->tx_flow_hi_watermark_offset,
+			  hdd_ctx->config->tx_flow_max_queue_depth);
+		*pre_adp_channel = target_channel;
+		*pre_adp_ctx = adapter;
+	} else {
+		/*
+		 * SCC, disable TX flow control for both
+		 * SCC each adapter cannot reserve dedicated
+		 * channel resource, as a result, if any adapter
+		 * blocked OS Q by flow control,
+		 * blocked adapter will lost chance to recover
+		 */
+		if (*pre_adp_channel == target_channel) {
+			/* Current adapter */
+			adapter->tx_flow_low_watermark = 0;
+			adapter->tx_flow_hi_watermark_offset = 0;
+			cdp_fc_ll_set_tx_pause_q_depth(soc,
+				adapter->deflink->vdev_id,
+				hdd_ctx->config->tx_hbw_flow_max_queue_depth);
+			hdd_debug("SCC: MODE %s(%d), CH %d, LWM %d, HWM %d, TXQDEP %d",
+			          qdf_opmode_str(adapter->device_mode),
+			          adapter->device_mode,
+			          target_channel,
+			          adapter->tx_flow_low_watermark,
+			          adapter->tx_flow_low_watermark +
+			          adapter->tx_flow_hi_watermark_offset,
+			          hdd_ctx->config->tx_hbw_flow_max_queue_depth);
+
+			if (!(*pre_adp_ctx)) {
+				hdd_err("SCC: Previous adapter context NULL");
+				hdd_adapter_dev_put_debug(adapter, dbgid);
+				return;
+			}
+
+			/* Previous adapter */
+			(*pre_adp_ctx)->tx_flow_low_watermark = 0;
+			(*pre_adp_ctx)->tx_flow_hi_watermark_offset = 0;
+			cdp_fc_ll_set_tx_pause_q_depth(soc,
+				(*pre_adp_ctx)->deflink->vdev_id,
+				hdd_ctx->config->tx_hbw_flow_max_queue_depth);
+			hdd_debug("SCC: MODE %s(%d), CH %d, LWM %d, HWM %d, TXQDEP %d",
+				  qdf_opmode_str((*pre_adp_ctx)->device_mode),
+				  (*pre_adp_ctx)->device_mode,
+				  target_channel,
+				  (*pre_adp_ctx)->tx_flow_low_watermark,
+				  (*pre_adp_ctx)->tx_flow_low_watermark +
+				  (*pre_adp_ctx)->tx_flow_hi_watermark_offset,
+				 hdd_ctx->config->tx_hbw_flow_max_queue_depth);
+		} else {
+			/*
+			 * MCC, each adapter will have dedicated
+			 * resource
+			 */
+			/* current channel is 2.4 */
+			if (target_channel <=
+			    WLAN_HDD_TX_FLOW_CONTROL_MAX_24BAND_CH) {
+				channel24 = target_channel;
+				channel5 = *pre_adp_channel;
+				adapter2_4 = adapter;
+				adapter5 = *pre_adp_ctx;
+			} else {
+				/* Current channel is 5 */
+				channel24 = *pre_adp_channel;
+				channel5 = target_channel;
+				adapter2_4 = *pre_adp_ctx;
+				adapter5 = adapter;
+			}
+
+			if (!adapter5) {
+				hdd_err("MCC: 5GHz adapter context NULL");
+				hdd_adapter_dev_put_debug(adapter, dbgid);
+				return;
+			}
+			adapter5->tx_flow_low_watermark =
+				hdd_ctx->config->tx_hbw_flow_low_watermark;
+			adapter5->tx_flow_hi_watermark_offset =
+				hdd_ctx->config->tx_hbw_flow_hi_watermark_offset;
+			cdp_fc_ll_set_tx_pause_q_depth(soc,
+				adapter5->deflink->vdev_id,
+				hdd_ctx->config->tx_hbw_flow_max_queue_depth);
+			hdd_debug("MCC: MODE %s(%d), CH %d, LWM %d, HWM %d, TXQDEP %d",
+				  qdf_opmode_str(adapter5->device_mode),
+				  adapter5->device_mode,
+				  channel5,
+				  adapter5->tx_flow_low_watermark,
+				  adapter5->tx_flow_low_watermark +
+				  adapter5->tx_flow_hi_watermark_offset,
+				  hdd_ctx->config->tx_hbw_flow_max_queue_depth);
+
+			if (!adapter2_4) {
+				hdd_err("MCC: 2.4GHz adapter context NULL");
+				hdd_adapter_dev_put_debug(adapter, dbgid);
+				return;
+			}
+			adapter2_4->tx_flow_low_watermark =
+				hdd_ctx->config->tx_lbw_flow_low_watermark;
+			adapter2_4->tx_flow_hi_watermark_offset =
+				hdd_ctx->config->tx_lbw_flow_hi_watermark_offset;
+			cdp_fc_ll_set_tx_pause_q_depth(soc,
+				adapter2_4->deflink->vdev_id,
+				hdd_ctx->config->tx_lbw_flow_max_queue_depth);
+			hdd_debug("MCC: MODE %s(%d), CH %d, LWM %d, HWM %d, TXQDEP %d",
+				  qdf_opmode_str(adapter2_4->device_mode),
+				  adapter2_4->device_mode,
+				  channel24,
+				  adapter2_4->tx_flow_low_watermark,
+				  adapter2_4->tx_flow_low_watermark +
+				  adapter2_4->tx_flow_hi_watermark_offset,
+				  hdd_ctx->config->tx_lbw_flow_max_queue_depth);
+		}
+	}
+}
+
+void wlan_hdd_set_tx_flow_info(void)
+{
+	struct hdd_adapter *adapter, *next_adapter = NULL;
+	struct hdd_station_ctx *sta_ctx;
+	struct hdd_ap_ctx *ap_ctx;
+	struct hdd_hostapd_state *hostapd_state;
+	uint8_t sta_chan = 0, ap_chan = 0;
+	uint32_t chan_freq;
+	struct hdd_context *hdd_ctx;
+	uint8_t target_channel = 0;
+	uint8_t pre_adp_channel = 0;
+	struct hdd_adapter *pre_adp_ctx = NULL;
+	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_IPA_SET_TX_FLOW_INFO;
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	if (!hdd_ctx)
+		return;
+
+	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
+					   dbgid) {
+		switch (adapter->device_mode) {
+		case QDF_STA_MODE:
+		case QDF_P2P_CLIENT_MODE:
+			sta_ctx =
+				WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
+			if (hdd_cm_is_vdev_associated(adapter->deflink)) {
+				chan_freq = sta_ctx->conn_info.chan_freq;
+				sta_chan = wlan_reg_freq_to_chan(hdd_ctx->pdev,
+								 chan_freq);
+				target_channel = sta_chan;
+			}
+			break;
+		case QDF_SAP_MODE:
+		case QDF_P2P_GO_MODE:
+			ap_ctx = WLAN_HDD_GET_AP_CTX_PTR(adapter->deflink);
+			hostapd_state =
+				WLAN_HDD_GET_HOSTAP_STATE_PTR(adapter->deflink);
+			if (hostapd_state->bss_state == BSS_START &&
+			    hostapd_state->qdf_status == QDF_STATUS_SUCCESS) {
+				chan_freq = ap_ctx->operating_chan_freq;
+				ap_chan = wlan_reg_freq_to_chan(hdd_ctx->pdev,
+								chan_freq);
+				target_channel = ap_chan;
+			}
+			break;
+		default:
+			break;
+		}
+
+		hdd_set_tx_flow_info(adapter,
+				     &pre_adp_ctx,
+				     target_channel,
+				     &pre_adp_channel,
+				     dbgid);
+		target_channel = 0;
+
+		hdd_adapter_dev_put_debug(adapter, dbgid);
+	}
+}
+#endif /* QCA_LL_LEGACY_TX_FLOW_CONTROL */

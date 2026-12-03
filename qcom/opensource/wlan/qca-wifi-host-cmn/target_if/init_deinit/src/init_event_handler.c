@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -33,12 +33,21 @@
 #include <service_ready_param.h>
 #include <init_cmd_api.h>
 #include <cdp_txrx_cmn.h>
+#ifdef DP_TX_PACKET_INSPECT_FOR_ILP
+#include <cdp_txrx_misc.h>
+#endif
 #include <wlan_reg_ucfg_api.h>
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
 #include <wlan_mlo_mgr_cmn.h>
+#include <wlan_mlo_mgr_ap.h>
+#endif
+#if defined(WLAN_FEATURE_11BE_MLO)
 #include <wlan_mlo_mgr_setup.h>
 #endif
 #include <target_if_twt.h>
+#include <target_if_scan.h>
+#include "cdp_txrx_ctrl.h"
+#include "wlan_ipa_obj_mgmt_api.h"
 
 static void init_deinit_set_send_init_cmd(struct wlan_objmgr_psoc *psoc,
 					  struct target_psoc_info *tgt_hdl)
@@ -98,6 +107,11 @@ init_deinit_update_wifi_pos_caps(struct wmi_unified *wmi_handle,
 					      WLAN_RTT_11AZ_TB_SUPPORT);
 
 	if (wmi_service_enabled(wmi_handle,
+				wmi_service_rtt_11az_tb_rsta_support))
+		wlan_psoc_nif_fw_ext2_cap_set(psoc,
+					      WLAN_RTT_11AZ_TB_RSTA_SUPPORT);
+
+	if (wmi_service_enabled(wmi_handle,
 				wmi_service_rtt_11az_mac_sec_support))
 		wlan_psoc_nif_fw_ext2_cap_set(psoc,
 					      WLAN_RTT_11AZ_MAC_SEC_SUPPORT);
@@ -129,6 +143,27 @@ static inline void
 init_deinit_update_roam_stats_cap(struct wmi_unified *wmi_handle,
 				  struct wlan_objmgr_psoc *psoc)
 {}
+#endif
+
+#ifdef DP_TX_PACKET_INSPECT_FOR_ILP
+static void
+init_deinit_update_tx_ilp_cap(struct wlan_objmgr_psoc *psoc,
+			      struct tgt_info *info)
+{
+	ol_txrx_soc_handle soc;
+
+	soc = wlan_psoc_get_dp_handle(psoc);
+	info->wlan_res_cfg.tx_ilp_enable =
+		cdp_evaluate_update_tx_ilp_cfg(
+			soc, info->service_ext2_param.num_msdu_idx_qtype_map,
+			info->msdu_idx_qtype_map);
+}
+#else
+static void
+init_deinit_update_tx_ilp_cap(struct wlan_objmgr_psoc *psoc,
+			      struct tgt_info *info)
+{
+}
 #endif
 
 #ifdef MULTI_CLIENT_LL_SUPPORT
@@ -181,11 +216,44 @@ init_deinit_update_vendor_handoff_control_caps(struct wmi_unified *wmi_handle,
 {}
 #endif
 
+#ifdef FEATURE_WLAN_TDLS
+static void init_deinit_update_tdls_caps(struct wmi_unified *wmi,
+					 struct wlan_objmgr_psoc *psoc)
+{
+	if (wmi_service_enabled(wmi, wmi_service_tdls_concurrency_support))
+		wlan_psoc_nif_fw_ext2_cap_set(psoc,
+					      WLAN_TDLS_CONCURRENCIES_SUPPORT);
+}
+#else
+static inline void init_deinit_update_tdls_caps(struct wmi_unified *wmi_handle,
+						struct wlan_objmgr_psoc *psoc)
+{}
+#endif
+static void
+init_deinit_pdev_wsi_stats_info_support(struct wmi_unified *wmi_handle,
+					struct wlan_objmgr_psoc *psoc);
+
+static void init_deinit_mlo_tsf_sync_support(struct wmi_unified *wmi_handle,
+					     struct wlan_objmgr_psoc *psoc);
+
+static void init_deinit_pdev_wsi_remap_support(struct wmi_unified *wmi_handle,
+					       struct wlan_objmgr_psoc *psoc);
+
+static bool init_deinit_mlo_get_group_id(struct wlan_objmgr_psoc *psoc,
+					 uint8_t *grp_id);
+
+static bool init_deinit_mlo_get_chip_id(struct wlan_objmgr_psoc *psoc,
+					uint8_t *grp_id);
+
+static bool init_deinit_mlo_is_shmem_capable(struct wlan_objmgr_psoc *psoc,
+					     uint8_t grp_id, uint8_t chip_id);
+
 static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 							uint8_t *event,
 							uint32_t data_len)
 {
 	int err_code;
+	uint8_t grp_id, chip_id;
 	struct wlan_objmgr_psoc *psoc;
 	struct target_psoc_info *tgt_hdl;
 	wmi_legacy_service_ready_callback legacy_callback;
@@ -237,7 +305,8 @@ static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 		wlan_psoc_nif_op_flag_set(psoc, WLAN_SOC_OP_VHT_INVALID_CAP);
 	}
 
-	if (wmi_service_enabled(wmi_handle, wmi_service_tt))
+	if (wmi_service_enabled(wmi_handle, wmi_service_tt) ||
+	    wmi_service_enabled(wmi_handle, wmi_service_thermal_mgmt))
 		wlan_psoc_nif_fw_ext_cap_set(psoc, WLAN_SOC_CEXT_TT_SUPPORT);
 
 	if (wmi_service_enabled(wmi_handle, wmi_service_widebw_scan))
@@ -307,9 +376,18 @@ static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 	target_if_atf_cfg_enable(psoc, tgt_hdl, event);
 
 	if (wmi_service_enabled(wmi_handle,
-				wmi_service_mgmt_rx_reo_supported))
-		wlan_psoc_nif_feat_cap_set(psoc,
-					   WLAN_SOC_F_MGMT_RX_REO_CAPABLE);
+				wmi_service_mgmt_rx_reo_supported)) {
+		/*
+		 * WLAN_SOC_F_MGMT_RX_REO_CAPABLE depends on SHMEM memory.
+		 * If SHMEM is not capable, WLAN_SOC_F_MGMT_RX_REO_CAPABLE
+		 * will not be supported.
+		 */
+		if (init_deinit_mlo_get_group_id(psoc, &grp_id) &&
+		    init_deinit_mlo_get_chip_id(psoc, &chip_id) &&
+		    init_deinit_mlo_is_shmem_capable(psoc, grp_id, chip_id))
+			wlan_psoc_nif_feat_cap_set(
+					psoc, WLAN_SOC_F_MGMT_RX_REO_CAPABLE);
+	}
 
 	target_if_lteu_cfg_enable(psoc, tgt_hdl, event);
 
@@ -334,6 +412,11 @@ static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 	init_deinit_update_roam_stats_cap(wmi_handle, psoc);
 
 	init_deinit_update_wifi_pos_caps(wmi_handle, psoc);
+	init_deinit_update_tdls_caps(wmi_handle, psoc);
+
+	init_deinit_pdev_wsi_stats_info_support(wmi_handle, psoc);
+
+	init_deinit_mlo_tsf_sync_support(wmi_handle, psoc);
 
 	/* override derived value, if it exceeds max peer count */
 	if ((wlan_psoc_get_max_peer_count(psoc) >
@@ -379,11 +462,6 @@ static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 			  DP_SOC_PARAM_MSDU_EXCEPTION_DESC,
 			  tgt_hdl->info.target_caps.num_msdu_desc);
 
-	/* Send CMEM FSE support to DP layer */
-	if (wmi_service_enabled(wmi_handle, wmi_service_fse_cmem_alloc_support))
-		cdp_soc_set_param(wlan_psoc_get_dp_handle(psoc),
-				  DP_SOC_PARAM_CMEM_FSE_SUPPORT, 1);
-
 	/* Send multi_peer_group support to DP layer */
 	if (wmi_service_enabled(wmi_handle,
 				wmi_service_multi_peer_group_cmd_support))
@@ -406,6 +484,19 @@ static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 
 	init_deinit_update_vendor_handoff_control_caps(wmi_handle, psoc);
 
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_cca_busy_info_for_each_20mhz))
+		wlan_psoc_nif_fw_ext2_cap_set(psoc,
+					WLAN_CCA_BUSY_INFO_FOREACH_20MHZ);
+	if (wmi_service_enabled(wmi_handle,
+			wmi_service_vdev_param_chwidth_with_notify_support))
+		wlan_psoc_nif_fw_ext2_cap_set(psoc,
+				WLAN_VDEV_PARAM_CHWIDTH_WITH_NOTIFY_SUPPORT);
+	if (wmi_service_enabled(wmi_handle,
+			wmi_service_use_sta_vdev_for_p2p_device))
+		wlan_psoc_nif_fw_ext2_cap_set(psoc,
+				WLAN_SOC_USE_STA_VDEV_FOR_P2P_DEVICE);
+
 	if (wmi_service_enabled(wmi_handle, wmi_service_ext_msg)) {
 		target_if_debug("Wait for EXT message");
 	} else {
@@ -414,9 +505,18 @@ static int init_deinit_service_ready_event_handler(ol_scn_t scn_handle,
 		init_deinit_set_send_init_cmd(psoc, tgt_hdl);
 	}
 
+	if (wmi_service_enabled(wmi_handle,
+			wmi_service_multiple_reorder_queue_setup_support))
+		cdp_soc_set_param(wlan_psoc_get_dp_handle(psoc),
+			DP_SOC_PARAM_MULTI_RX_REORDER_SETUP_SUPPORT, 1);
+
+	init_deinit_pdev_wsi_remap_support(wmi_handle, psoc);
+
 exit:
 	return err_code;
 }
+
+#define WLAN_OPTIMIZE_POWER 0x2
 
 static int init_deinit_service_ext2_ready_event_handler(ol_scn_t scn_handle,
 							uint8_t *event,
@@ -428,6 +528,9 @@ static int init_deinit_service_ext2_ready_event_handler(ol_scn_t scn_handle,
 	struct wmi_unified *wmi_handle;
 	struct tgt_info *info;
 	wmi_legacy_service_ready_callback legacy_callback;
+	cdp_config_param_type val;
+	QDF_STATUS status;
+	bool opt_power = false;
 
 	if (!scn_handle) {
 		target_if_err("scn handle NULL in service ready ext2 handler");
@@ -507,6 +610,16 @@ static int init_deinit_service_ext2_ready_event_handler(ol_scn_t scn_handle,
 		goto exit;
 	}
 
+	err_code = init_deinit_populate_msdu_idx_qtype_map_ext2(wmi_handle,
+								event, info);
+
+	if (err_code) {
+		target_if_err("failed to populate msdu index qtype map ext2");
+		goto exit;
+	}
+
+	init_deinit_update_tx_ilp_cap(psoc, info);
+
 	err_code = init_deinit_populate_twt_cap_ext2(psoc, wmi_handle, event,
 						     info);
 
@@ -518,6 +631,35 @@ static int init_deinit_service_ext2_ready_event_handler(ol_scn_t scn_handle,
 	if (err_code)
 		target_if_debug("failed to populate dbs_or_sbs cap ext2");
 
+	err_code = init_deinit_populate_sap_coex_capability(psoc, wmi_handle,
+							    event);
+	if (err_code)
+		target_if_debug("failed to populate sap_coex_capability ext2");
+
+	if (info->service_ext2_param.num_aux_dev_caps) {
+		err_code = init_deinit_populate_aux_dev_cap_ext2(psoc,
+								 wmi_handle,
+								 event, info);
+		if (err_code) {
+			target_if_debug("failed to populate aux_dev cap ext2");
+		} else {
+			/* Intersect FW optimize power caps with the INI val */
+			opt_power = WLAN_OPTIMIZE_POWER &
+				info->aux_dev_caps[0].supported_modes_bitmap;
+			target_if_debug("FW optimize power: %d", opt_power);
+			info->wlan_res_cfg.enable_optimize_power &= opt_power;
+		}
+	}
+
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_aoa_for_rcc_supported)) {
+		err_code = init_deinit_populate_rcc_aoa_cap_ext2(psoc,
+								 wmi_handle,
+								 event, info);
+		if (err_code)
+			target_if_debug("failed to populate aoa cap ext2");
+	}
+
 	legacy_callback = target_if_get_psoc_legacy_service_ready_cb();
 	if (legacy_callback)
 		if (legacy_callback(wmi_service_ready_ext2_event_id,
@@ -525,6 +667,30 @@ static int init_deinit_service_ext2_ready_event_handler(ol_scn_t scn_handle,
 			target_if_err("Legacy callback return error!");
 			goto exit;
 		}
+
+	if (wmi_service_enabled(wmi_handle, wmi_service_radar_flags_support)) {
+		target_if_debug("Full bw nol supported");
+		info->wlan_res_cfg.is_full_bw_nol_supported = true;
+	}
+
+	target_if_wifi_radar_support_enable(psoc, tgt_hdl, event);
+
+	val.cdp_fw_support_ml_mon = info->service_ext2_param.fw_support_ml_mon;
+	status = cdp_txrx_set_psoc_param(wlan_psoc_get_dp_handle(psoc),
+					 CDP_FW_SUPPORT_ML_MON, val);
+	if (QDF_IS_STATUS_ERROR(status))
+		target_if_err("Failed to set fw_support_ml_mon");
+
+	val.cdp_tx_vdev_nss_support =
+		info->service_ext2_param.tx_vdev_nss_support;
+	status = cdp_txrx_set_psoc_param(wlan_psoc_get_dp_handle(psoc),
+					 CDP_VDEV_TX_NSS_SUPPORT, val);
+	if (QDF_IS_STATUS_ERROR(status))
+		target_if_err("Failed to set tx_vdev_nss_support");
+
+	wlan_ipa_set_fw_cap_opt_dp_ctrl(
+			psoc, info->service_ext2_param.fw_support_opt_dp_ctrl);
+
 	target_if_regulatory_set_ext_tpc(psoc);
 
 	target_if_reg_set_lower_6g_edge_ch_info(psoc);
@@ -534,6 +700,10 @@ static int init_deinit_service_ext2_ready_event_handler(ol_scn_t scn_handle,
 	target_if_reg_set_afc_dev_type(psoc, tgt_hdl);
 
 	target_if_set_regulatory_eirp_preferred_support(psoc);
+
+	target_if_set_regulatory_is_both_psd_eirp_support_for_sp(psoc);
+
+	tgt_if_set_reg_afc_configure(tgt_hdl, psoc);
 
 	/* send init command */
 	init_deinit_set_send_init_cmd(psoc, tgt_hdl);
@@ -556,6 +726,7 @@ static int init_deinit_service_ext_ready_event_handler(ol_scn_t scn_handle,
 	struct wmi_unified *wmi_handle;
 	struct tgt_info *info;
 	wmi_legacy_service_ready_callback legacy_callback;
+	QDF_STATUS status;
 
 	if (!scn_handle) {
 		target_if_err("scn handle NULL in service ready handler");
@@ -615,14 +786,16 @@ static int init_deinit_service_ext_ready_event_handler(ol_scn_t scn_handle,
 	if (!wmi_service_enabled(wmi_handle, wmi_service_ext2_msg))
 		target_if_add_11ax_modes(psoc, tgt_hdl);
 
-	if (init_deinit_chainmask_table_alloc(
-				&(info->service_ext_param)) ==
-							QDF_STATUS_SUCCESS) {
+	status = init_deinit_chainmask_table_alloc(&info->service_ext_param);
+	if (QDF_IS_STATUS_SUCCESS(status)) {
 		err_code = init_deinit_populate_chainmask_tables(wmi_handle,
 				event,
 				&(info->service_ext_param.chainmask_table[0]));
 		if (err_code)
 			goto exit;
+	} else if (status != QDF_STATUS_E_NOSUPPORT) {
+		target_if_err("Failed to init chainmask table");
+		goto exit;
 	}
 
 	/* dbr_ring_caps can be absent if enough space is not available */
@@ -722,16 +895,94 @@ static bool init_deinit_mlo_capable(struct wlan_objmgr_psoc *psoc)
 	return false;
 }
 
-static void init_deinit_mlo_update_soc_ready(struct wlan_objmgr_psoc *psoc)
+static bool init_deinit_mlo_get_group_id(struct wlan_objmgr_psoc *psoc,
+					 uint8_t *grp_id)
 {
-	if (init_deinit_mlo_capable(psoc))
-		mlo_setup_update_soc_ready(psoc);
+	struct target_psoc_info *tgt_hdl;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl) {
+		target_if_err("target_psoc_info is null");
+		return false;
+	}
+
+	if ((tgt_hdl->tif_ops) &&
+	    (tgt_hdl->tif_ops->mlo_get_group_id)) {
+		*grp_id = tgt_hdl->tif_ops->mlo_get_group_id(psoc);
+		return true;
+	}
+
+	return false;
 }
+
+static bool init_deinit_mlo_get_chip_id(struct wlan_objmgr_psoc *psoc,
+					uint8_t *chip_id)
+{
+	struct target_psoc_info *tgt_hdl;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl) {
+		target_if_err("target_psoc_info is null");
+		return false;
+	}
+
+	if ((tgt_hdl->tif_ops) &&
+	    (tgt_hdl->tif_ops->mlo_get_chip_id)) {
+		*chip_id = tgt_hdl->tif_ops->mlo_get_chip_id(psoc);
+		return true;
+	}
+
+	return false;
+}
+
+static bool init_deinit_mlo_is_shmem_capable(struct wlan_objmgr_psoc *psoc,
+					     uint8_t grp_id, uint8_t chip_id)
+{
+	struct target_psoc_info *tgt_hdl;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl) {
+		target_if_err("target_psoc_info is null");
+		return false;
+	}
+
+	if ((tgt_hdl->tif_ops) &&
+	    (tgt_hdl->tif_ops->mlo_is_shmem_capable)) {
+		return tgt_hdl->tif_ops->mlo_is_shmem_capable(psoc, grp_id,
+							      chip_id);
+	}
+
+	return false;
+}
+
+void init_deinit_mlo_update_soc_ready(struct wlan_objmgr_psoc *psoc)
+{
+	uint8_t grp_id = 0;
+
+	if (init_deinit_mlo_capable(psoc)) {
+		if (!init_deinit_mlo_get_group_id(psoc, &grp_id)) {
+			target_if_err("Invalid MLD group id");
+			return;
+		}
+		/* Skip the mlo setup here during fw up phase
+		 * of wsi remap as it will be done later during
+		 * wsi_remap_mlo_setup
+		 */
+		if (psoc->wsi_remap_fw_up_in_progress)
+			return;
+		if (psoc->wsi_remap_recovery_in_progress)
+			return;
+		mlo_setup_update_soc_ready(psoc, grp_id);
+	}
+}
+
+qdf_export_symbol(init_deinit_mlo_update_soc_ready);
 
 static void init_deinit_send_ml_link_ready(struct wlan_objmgr_psoc *psoc,
 					   void *object, void *arg)
 {
 	struct wlan_objmgr_pdev *pdev = object;
+	uint8_t grp_id = 0;
 
 	if (!init_deinit_mlo_capable(psoc))
 		return;
@@ -739,18 +990,123 @@ static void init_deinit_send_ml_link_ready(struct wlan_objmgr_psoc *psoc,
 	qdf_assert_always(psoc);
 	qdf_assert_always(pdev);
 
-	mlo_setup_link_ready(pdev);
+	if (!init_deinit_mlo_get_group_id(psoc, &grp_id))
+		qdf_assert_always(grp_id);
+
+	mlo_setup_link_ready(pdev, grp_id);
 }
 
-static void init_deinit_mlo_update_pdev_ready(struct wlan_objmgr_psoc *psoc,
-					      uint8_t num_radios)
+void init_deinit_mlo_update_pdev_ready(struct wlan_objmgr_psoc *psoc,
+				       uint8_t num_radios)
 {
 	if (!init_deinit_mlo_capable(psoc))
+		return;
+
+	/* Skip the update pdev ready during fw up phase
+	 * of wsi remap, it will be done later during
+	 * wsi_remap_mlo_setup
+	 */
+	if (psoc->wsi_remap_fw_up_in_progress)
+		return;
+
+	if (psoc->wsi_remap_recovery_in_progress)
 		return;
 
 	wlan_objmgr_iterate_obj_list(psoc, WLAN_PDEV_OP,
 				     init_deinit_send_ml_link_ready,
 				     NULL, 0, WLAN_INIT_DEINIT_ID);
+}
+
+qdf_export_symbol(init_deinit_mlo_update_pdev_ready);
+
+static void
+init_deinit_pdev_wsi_stats_info_support(struct wmi_unified *wmi_handle,
+					struct wlan_objmgr_psoc *psoc)
+{
+	bool wsi_stats_info_support = false;
+
+	if (!init_deinit_mlo_capable(psoc))
+		return;
+
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_pdev_wsi_stats_info_support))
+		wsi_stats_info_support = true;
+
+	mlo_update_wsi_stats_info_support(psoc, wsi_stats_info_support);
+}
+
+static void init_deinit_mlo_tsf_sync_support(struct wmi_unified *wmi_handle,
+					     struct wlan_objmgr_psoc *psoc)
+{
+	bool mlo_tsf_sync_enab = false;
+
+	if (!init_deinit_mlo_capable(psoc))
+		return;
+
+	if (wmi_service_enabled(wmi_handle, wmi_service_mlo_tsf_sync))
+		mlo_tsf_sync_enab = true;
+
+	mlo_update_tsf_sync_support(psoc, mlo_tsf_sync_enab);
+}
+
+static void
+init_deinit_pdev_wsi_remap_support(struct wmi_unified *wmi_handle,
+				   struct wlan_objmgr_psoc *psoc)
+{
+	bool wsi_remap_support = false;
+
+	if (!init_deinit_mlo_capable(psoc))
+		return;
+
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_dynamic_wsi_remap_support))
+		wsi_remap_support = true;
+
+	mlo_update_wsi_remap_support(psoc, wsi_remap_support);
+}
+#elif defined(WLAN_FEATURE_11BE_MLO) && !defined(WLAN_MLO_MULTI_CHIP)
+static void init_deinit_mlo_update_soc_ready(struct wlan_objmgr_psoc *psoc)
+{}
+static void init_deinit_mlo_update_pdev_ready(struct wlan_objmgr_psoc *psoc,
+					      uint8_t num_radios)
+{}
+static void
+init_deinit_pdev_wsi_stats_info_support(struct wmi_unified *wmi_handle,
+					struct wlan_objmgr_psoc *psoc)
+{}
+static void init_deinit_mlo_tsf_sync_support(struct wmi_unified *wmi_handle,
+					     struct wlan_objmgr_psoc *psoc)
+{
+	bool mlo_tsf_sync_enab = false;
+
+	if (wmi_service_enabled(wmi_handle, wmi_service_mlo_tsf_sync))
+		mlo_tsf_sync_enab = true;
+
+	target_if_debug("mlo_tsf_sync_enab %d", mlo_tsf_sync_enab);
+	mlo_update_tsf_sync_support(psoc, mlo_tsf_sync_enab);
+}
+
+static void
+init_deinit_pdev_wsi_remap_support(struct wmi_unified *wmi_handle,
+				   struct wlan_objmgr_psoc *psoc)
+{}
+
+static bool init_deinit_mlo_get_group_id(struct wlan_objmgr_psoc *psoc,
+					 uint8_t *grp_id)
+{
+	return false;
+}
+
+static bool init_deinit_mlo_get_chip_id(struct wlan_objmgr_psoc *psoc,
+					uint8_t *chip_id)
+{
+	return false;
+}
+
+static bool init_deinit_mlo_is_shmem_capable(struct wlan_objmgr_psoc *psoc,
+					     uint8_t grp_id, uint8_t chip_id)
+{
+	return false;
 }
 #else
 static void init_deinit_mlo_update_soc_ready(struct wlan_objmgr_psoc *psoc)
@@ -758,6 +1114,34 @@ static void init_deinit_mlo_update_soc_ready(struct wlan_objmgr_psoc *psoc)
 static void init_deinit_mlo_update_pdev_ready(struct wlan_objmgr_psoc *psoc,
 					      uint8_t num_radios)
 {}
+static void
+init_deinit_pdev_wsi_stats_info_support(struct wmi_unified *wmi_handle,
+					struct wlan_objmgr_psoc *psoc)
+{}
+static void init_deinit_mlo_tsf_sync_support(struct wmi_unified *wmi_handle,
+					     struct wlan_objmgr_psoc *psoc)
+{}
+static void
+init_deinit_pdev_wsi_remap_support(struct wmi_unified *wmi_handle,
+				   struct wlan_objmgr_psoc *psoc)
+{}
+static bool init_deinit_mlo_get_group_id(struct wlan_objmgr_psoc *psoc,
+					 uint8_t *grp_id)
+{
+	return false;
+}
+
+static bool init_deinit_mlo_get_chip_id(struct wlan_objmgr_psoc *psoc,
+					uint8_t *chip_id)
+{
+	return false;
+}
+
+static bool init_deinit_mlo_is_shmem_capable(struct wlan_objmgr_psoc *psoc,
+					     uint8_t grp_id, uint8_t chip_id)
+{
+	return false;
+}
 #endif /*WLAN_FEATURE_11BE_MLO && WLAN_MLO_MULTI_CHIP*/
 
 /* MAC address fourth byte index */
@@ -1041,6 +1425,7 @@ static int init_deinit_mlo_setup_comp_event_handler(ol_scn_t scn_handle,
 	struct target_psoc_info *tgt_hdl;
 	struct wmi_unified *wmi_handle;
 	struct wmi_mlo_setup_complete_params params;
+	uint8_t grp_id = 0;
 
 	if (!scn_handle) {
 		target_if_err("scn handle NULL");
@@ -1048,16 +1433,24 @@ static int init_deinit_mlo_setup_comp_event_handler(ol_scn_t scn_handle,
 	}
 
 	psoc = target_if_get_psoc_from_scn_hdl(scn_handle);
+
 	if (!psoc) {
 		target_if_err("psoc is null");
 		return -EINVAL;
 	}
 
+	if (!init_deinit_mlo_get_group_id(psoc, &grp_id)) {
+		target_if_err("Invalid MLD group id");
+		return -EINVAL;
+	}
+
 	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+
 	if (!tgt_hdl) {
 		target_if_err("target_psoc_info is null");
 		return -EINVAL;
 	}
+
 	wmi_handle = target_psoc_get_wmi_hdl(tgt_hdl);
 
 	if (wmi_extract_mlo_setup_cmpl_event(wmi_handle, event, &params) !=
@@ -1066,8 +1459,16 @@ static int init_deinit_mlo_setup_comp_event_handler(ol_scn_t scn_handle,
 
 	pdev = wlan_objmgr_get_pdev_by_id(psoc, params.pdev_id,
 					  WLAN_INIT_DEINIT_ID);
+
+	if (mlo_ap_update_max_ml_peer_ids(
+				params.pdev_id, params.max_ml_peer_ids)
+			!= QDF_STATUS_SUCCESS) {
+		target_if_err("max_ml_peer_ids update failed for pdev_id: %d",
+			      params.pdev_id);
+	}
+
 	if (pdev) {
-		mlo_link_setup_complete(pdev);
+		mlo_link_setup_complete(pdev, grp_id);
 		wlan_objmgr_pdev_release_ref(pdev, WLAN_INIT_DEINIT_ID);
 	}
 
@@ -1085,6 +1486,7 @@ static int init_deinit_mlo_teardown_comp_event_handler(ol_scn_t scn_handle,
 	struct target_psoc_info *tgt_hdl;
 	struct wmi_unified *wmi_handle;
 	struct wmi_mlo_teardown_cmpl_params params;
+	uint8_t grp_id = 0;
 
 	if (!scn_handle) {
 		target_if_err("scn handle NULL");
@@ -1094,6 +1496,11 @@ static int init_deinit_mlo_teardown_comp_event_handler(ol_scn_t scn_handle,
 	psoc = target_if_get_psoc_from_scn_hdl(scn_handle);
 	if (!psoc) {
 		target_if_err("psoc is null");
+		return -EINVAL;
+	}
+
+	if (!init_deinit_mlo_get_group_id(psoc, &grp_id)) {
+		target_if_err("Invalid MLD group id");
 		return -EINVAL;
 	}
 
@@ -1111,7 +1518,7 @@ static int init_deinit_mlo_teardown_comp_event_handler(ol_scn_t scn_handle,
 	pdev = wlan_objmgr_get_pdev_by_id(psoc, params.pdev_id,
 					  WLAN_INIT_DEINIT_ID);
 	if (pdev) {
-		mlo_link_teardown_complete(pdev);
+		mlo_link_teardown_complete(pdev, grp_id);
 		wlan_objmgr_pdev_release_ref(pdev, WLAN_INIT_DEINIT_ID);
 	}
 

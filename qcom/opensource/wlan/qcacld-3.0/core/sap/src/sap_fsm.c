@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -62,6 +62,13 @@
 #include "wlan_vdev_mgr_utils_api.h"
 #include "wlan_pre_cac_api.h"
 #include <wlan_cmn_ieee80211.h>
+#include <target_if.h>
+#include "wlan_ll_sap_api.h"
+#include "wlan_nan_api.h"
+#include <wlan_p2p_api.h>
+#include <wlan_cfg80211_scan.h>
+#include "wlan_if_mgr_public_struct.h"
+#include "wlan_if_mgr_ucfg_api.h"
 
 /*----------------------------------------------------------------------------
  * Preprocessor Definitions and Constants
@@ -163,18 +170,112 @@ static uint8_t *sap_hdd_event_to_string(eSapHddEvent event)
 #endif
 	CASE_RETURN_STRING(eSAP_ACS_CHANNEL_SELECTED);
 	CASE_RETURN_STRING(eSAP_ECSA_CHANGE_CHAN_IND);
+	CASE_RETURN_STRING(eSAP_CHANNEL_CHANGE_RESP);
+	CASE_RETURN_STRING(eSAP_DFS_NEXT_CHANNEL_REQ);
+	CASE_RETURN_STRING(eSAP_STOP_BSS_DUE_TO_NO_CHNL);
+	CASE_RETURN_STRING(eSAP_CHANNEL_SWITCH_STARTED_NOTIFY);
 	default:
 		return "eSAP_HDD_EVENT_UNKNOWN";
 	}
 }
 
-/*----------------------------------------------------------------------------
- * Externalized Function Definitions
- * -------------------------------------------------------------------------*/
+#ifdef WLAN_FEATURE_11BE
+static inline
+bool sap_is_same_punc(struct ch_params *new_params,
+		      struct ch_params *old_params)
+{
+	sap_debug("punct, new 0x%x, old 0x%x",
+		  new_params->reg_punc_bitmap,
+		  old_params->reg_punc_bitmap);
 
-/*----------------------------------------------------------------------------
- * Function Declarations and Documentation
- * -------------------------------------------------------------------------*/
+	return (new_params->reg_punc_bitmap == old_params->reg_punc_bitmap);
+}
+#else
+static inline
+bool sap_is_same_punc(struct ch_params *new_params,
+		      struct ch_params *old_params)
+{
+	return true;
+}
+#endif
+
+#ifdef QCA_DFS_BW_PUNCTURE
+bool
+sap_is_chan_change_needed_for_radar(struct sap_context *sap_ctx,
+				    qdf_freq_t *freq)
+{
+	uint8_t ch_wd;
+	uint16_t pri_freq_puncture = 0;
+	struct ch_params *ch_params;
+	QDF_STATUS status;
+	struct mac_context *mac_ctx;
+
+	if (!sap_phymode_is_eht(sap_ctx->phyMode)) {
+		sap_debug("phy mode: 0x%x", sap_ctx->phyMode);
+		return true;
+	}
+
+	mac_ctx = sap_get_mac_context();
+	if (!mac_ctx) {
+		sap_err("Invalid MAC context");
+		return true;
+	}
+
+	if (!wlan_mlme_get_sap_dfs_puncture(mac_ctx->psoc)) {
+		sap_debug("dfs punct disabled");
+		return true;
+	}
+
+	ch_params = &mac_ctx->sap.SapDfsInfo.new_ch_params;
+	if (mac_ctx->sap.SapDfsInfo.orig_chanWidth == 0) {
+		ch_wd = sap_ctx->ch_width_orig;
+		mac_ctx->sap.SapDfsInfo.orig_chanWidth = ch_wd;
+	} else {
+		ch_wd = mac_ctx->sap.SapDfsInfo.orig_chanWidth;
+	}
+
+	ch_params->ch_width = ch_wd;
+
+	if (sap_phymode_is_eht(sap_ctx->phyMode))
+		wlan_reg_set_create_punc_bitmap(ch_params, true);
+	wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
+						sap_ctx->chan_freq,
+						0,
+						ch_params,
+						REG_CURRENT_PWR_MODE);
+	if (ch_params->ch_width == sap_ctx->ch_params.ch_width) {
+		if (sap_is_same_punc(ch_params, &sap_ctx->ch_params)) {
+			sap_debug("No CSA needed, same freq %d, bw %d and puncture",
+				  sap_ctx->chan_freq,
+				  ch_params->ch_width);
+			mac_ctx->sap.SapDfsInfo.new_chanWidth =
+						ch_params->ch_width;
+			*freq = 0;
+			return false;
+		}
+		status = wlan_reg_extract_puncture_by_bw(ch_params->ch_width,
+							 ch_params->reg_punc_bitmap,
+							 sap_ctx->chan_freq,
+							 ch_params->mhz_freq_seg1,
+							 CH_WIDTH_20MHZ,
+							 &pri_freq_puncture);
+		if (QDF_IS_STATUS_SUCCESS(status) && !pri_freq_puncture) {
+			sap_debug("Eht valid puncture : 0x%x, keep freq %d bw %d ccfs0 %d ccfs1 %d",
+				  ch_params->reg_punc_bitmap,
+				  sap_ctx->chan_freq,
+				  ch_params->ch_width,
+				  ch_params->mhz_freq_seg0,
+				  ch_params->mhz_freq_seg1);
+			mac_ctx->sap.SapDfsInfo.new_chanWidth =
+						ch_params->ch_width;
+			*freq = sap_ctx->chan_freq;
+			return false;
+		}
+	}
+
+	return true;
+}
+#endif
 
 #ifdef DFS_COMPONENT_ENABLE
 /**
@@ -263,6 +364,19 @@ static qdf_freq_t sap_random_channel_sel(struct sap_context *sap_ctx)
 				utils_dfs_get_vdev_random_channel_for_freq(
 					pdev, sap_ctx->vdev, flag, ch_params,
 					&hw_mode, &chan_freq, &acs_info))) {
+		/* Allow SAP in 2.4 GHz band if there are no 5 GHz safe channels
+		 * are available to choose.
+		 */
+		chan_freq = wlansap_get_2g_first_safe_chan_freq(sap_ctx);
+
+		if (chan_freq != INVALID_CHANNEL_ID) {
+			wlan_reg_set_channel_params_for_pwrmode(
+						pdev, chan_freq, 0,
+						ch_params,
+						REG_CURRENT_PWR_MODE);
+			goto update_params;
+		}
+
 		/* No available channel found */
 		sap_err("No available channel found!!!");
 		sap_signal_hdd_event(sap_ctx, NULL,
@@ -270,6 +384,8 @@ static qdf_freq_t sap_random_channel_sel(struct sap_context *sap_ctx)
 				     (void *)eSAP_STATUS_SUCCESS);
 		return 0;
 	}
+
+update_params:
 	mac_ctx->sap.SapDfsInfo.new_chanWidth = ch_params->ch_width;
 	sap_ctx->ch_params.ch_width = ch_params->ch_width;
 	sap_ctx->ch_params.sec_ch_offset = ch_params->sec_ch_offset;
@@ -477,6 +593,33 @@ bool sap_operating_on_dfs(struct mac_context *mac_ctx,
 	return false;
 }
 
+bool sap_plus_sap_cac_skip(struct mac_context *mac,
+			   struct sap_context *sap_ctx,
+			   qdf_freq_t chan_freq)
+{
+	uint8_t intf;
+
+	for (intf = 0; intf < SAP_MAX_NUM_SESSION; intf++) {
+		struct sap_context *sap_context =
+			mac->sap.sapCtxList[intf].sap_context;
+
+		if (!sap_context)
+			continue;
+		if (mac->sap.sapCtxList[intf].sapPersona != QDF_SAP_MODE &&
+		    mac->sap.sapCtxList[intf].sapPersona != QDF_P2P_GO_MODE)
+			continue;
+		if (sap_context->isCacEndNotified &&
+		    sap_context->chan_freq == chan_freq &&
+		    sap_operating_on_dfs(mac, sap_context)) {
+			sap_debug("SAP vid %d CAC can skip due to CAC completed on SAP vid %d",
+				  sap_ctx->sessionId, sap_context->sessionId);
+			return true;
+		}
+	}
+
+	return false;
+}
+
 /**
  * is_wlansap_cac_required_for_chan() - Is cac required for given channel
  * @mac_ctx: mac ctx
@@ -497,11 +640,15 @@ is_wlansap_cac_required_for_chan(struct mac_context *mac_ctx,
 	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
 	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
 	uint8_t sta_cnt, i;
+	eSapDfsCACState_t cac_state = eSAP_DFS_DO_NOT_SKIP_CAC;
 
 	if (ch_params->ch_width == CH_WIDTH_160MHZ) {
-		if (wlan_reg_get_bonded_channel_state_for_freq(
-		    mac_ctx->pdev, chan_freq,
-		    ch_params->ch_width, 0) == CHANNEL_STATE_DFS)
+		wlan_reg_set_create_punc_bitmap(ch_params, true);
+		if (wlan_reg_get_5g_bonded_channel_state_for_pwrmode(mac_ctx->pdev,
+								     chan_freq,
+								     ch_params,
+								     REG_CURRENT_PWR_MODE) ==
+		    CHANNEL_STATE_DFS)
 			is_ch_dfs = true;
 	} else if (ch_params->ch_width == CH_WIDTH_80P80MHZ) {
 		if (wlan_reg_get_channel_state_for_pwrmode(
@@ -525,16 +672,17 @@ is_wlansap_cac_required_for_chan(struct mac_context *mac_ctx,
 	}
 	if (WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq))
 		is_ch_dfs = false;
-
+	if (is_ch_dfs && sap_plus_sap_cac_skip(mac_ctx, sap_ctx, chan_freq))
+		cac_state = eSAP_DFS_SKIP_CAC;
 	sap_debug("vdev id %d chan %d is_ch_dfs %d pre_cac_complete %d ignore_cac %d cac_state %d",
 		  sap_ctx->sessionId, chan_freq, is_ch_dfs,
 		  wlan_pre_cac_complete_get(sap_ctx->vdev),
 		  mac_ctx->sap.SapDfsInfo.ignore_cac,
-		  mac_ctx->sap.SapDfsInfo.cac_state);
+		  cac_state);
 
 	if (!is_ch_dfs || wlan_pre_cac_complete_get(sap_ctx->vdev) ||
 	    mac_ctx->sap.SapDfsInfo.ignore_cac ||
-	    mac_ctx->sap.SapDfsInfo.cac_state == eSAP_DFS_SKIP_CAC)
+	    cac_state == eSAP_DFS_SKIP_CAC)
 		cac_required = false;
 	else
 		cac_required = true;
@@ -557,6 +705,25 @@ is_wlansap_cac_required_for_chan(struct mac_context *mac_ctx,
 
 	return cac_required;
 }
+
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+bool
+is_sap_cac_required_for_chan(struct sap_context *sap_ctx)
+{
+	struct mac_context *mac;
+
+	mac = sap_get_mac_context();
+	if (!mac) {
+		sap_err("Invalid MAC context");
+		return false;
+	}
+
+	return is_wlansap_cac_required_for_chan(mac,
+					 sap_ctx,
+					 sap_ctx->chan_freq,
+					 &sap_ctx->ch_params);
+}
+#endif
 
 void sap_get_cac_dur_dfs_region(struct sap_context *sap_ctx,
 				uint32_t *cac_duration_ms,
@@ -762,11 +929,8 @@ sap_dfs_is_channel_in_nol_list(struct sap_context *sap_context,
 			wlan_reg_get_channel_state_from_secondary_list_for_freq(
 								pdev, ch_freq);
 		if (CHANNEL_STATE_ENABLE != ch_state &&
-		    CHANNEL_STATE_DFS != ch_state) {
-			sap_err_rl("Invalid ch freq = %d, ch state=%d", ch_freq,
-				   ch_state);
+		    CHANNEL_STATE_DFS != ch_state)
 			return true;
-		}
 	} /* loop for bonded channels */
 
 	return false;
@@ -820,10 +984,11 @@ sap_chan_bond_dfs_sub_chan(struct sap_context *sap_context,
 }
 
 uint32_t sap_select_default_oper_chan(struct mac_context *mac_ctx,
-				      struct sap_acs_cfg *acs_cfg)
+				      struct sap_context *sap_ctx)
 {
 	uint16_t i;
 	uint32_t freq0 = 0, freq1 = 0, freq2 = 0, default_freq;
+	struct sap_acs_cfg *acs_cfg = sap_ctx->acs_cfg;
 
 	if (!acs_cfg)
 		return 0;
@@ -832,7 +997,8 @@ uint32_t sap_select_default_oper_chan(struct mac_context *mac_ctx,
 		if (mac_ctx->mlme_cfg->acs.force_sap_start) {
 			sap_debug("SAP forced, freq selected %d",
 				  acs_cfg->master_freq_list[0]);
-			return acs_cfg->master_freq_list[0];
+			default_freq = acs_cfg->master_freq_list[0];
+			goto selected_default_freq;
 		} else {
 			sap_debug("No channel left for operation");
 			return 0;
@@ -876,6 +1042,24 @@ uint32_t sap_select_default_oper_chan(struct mac_context *mac_ctx,
 	sap_debug("default freq %d chosen from %d %d %d %d", default_freq,
 		  freq0, freq1, freq2, acs_cfg->freq_list[0]);
 
+selected_default_freq:
+
+	/*
+	 * Check if the selected frequency is valid for ll_lt sap or not,
+	 * If it is not valid for ll_lt_sap, then overwrite this frequency
+	 */
+	default_freq = wlan_ll_lt_sap_override_freq(mac_ctx->psoc,
+						    sap_ctx->vdev_id,
+						    default_freq);
+	if (policy_mgr_mode_specific_connection_count(mac_ctx->psoc,
+						      PM_NAN_DISC_MODE,
+						      NULL) &&
+	    wlan_nan_is_sta_sap_nan_allowed(mac_ctx->psoc)) {
+		default_freq = wlan_nan_sap_override_freq(mac_ctx->psoc,
+							  sap_ctx->vdev_id,
+							  default_freq);
+	}
+
 	return default_freq;
 }
 
@@ -900,9 +1084,9 @@ static bool is_mcc_preferred(struct sap_context *sap_context,
 }
 
 /**
- * sap_process_force_scc_with_go_start - Check GO force SCC or not
- * psoc: psoc object
- * sap_context: sap_context
+ * sap_process_force_scc_with_go_start() - Check GO force SCC or not
+ * @psoc: psoc object
+ * @sap_context: sap_context
  *
  * This function checks the current SAP MCC or not with the GO's home channel.
  * If it is, skip the GO's force SCC. The SAP will do force SCC after
@@ -918,6 +1102,10 @@ sap_process_force_scc_with_go_start(struct wlan_objmgr_psoc *psoc,
 	enum policy_mgr_con_mode existing_vdev_mode = PM_MAX_NUM_OF_MODE;
 	uint32_t con_freq;
 	enum phy_ch_width ch_width;
+
+	if (sap_context->cc_switch_mode ==
+			QDF_MCC_TO_SCC_SWITCH_WITH_FAVORITE_CHANNEL)
+		return false;
 
 	existing_vdev_id =
 		policy_mgr_fetch_existing_con_info(psoc,
@@ -937,9 +1125,9 @@ sap_process_force_scc_with_go_start(struct wlan_objmgr_psoc *psoc,
 
 #ifdef WLAN_FEATURE_P2P_P2P_STA
 /**
- * sap_set_forcescc_required - set force scc flag for provided p2p go vdev
+ * sap_set_forcescc_required() - set force scc flag for provided p2p go vdev
  *
- * vdev_id - vdev_id for which flag needs to be set
+ * @vdev_id: vdev_id for which flag needs to be set
  *
  * Return: None
  */
@@ -967,11 +1155,11 @@ static void sap_set_forcescc_required(uint8_t vdev_id)
 }
 
 /**
- * sap_process_liberal_scc_for_go - based on existing connections this
+ * sap_process_liberal_scc_for_go() - based on existing connections this
  * function decides current go should start on provided channel or not and
  * sets force scc required bit for existing GO.
  *
- * sap_context: sap_context
+ * @sap_context: sap_context
  *
  * Return: bool
  */
@@ -1042,6 +1230,8 @@ sap_validate_chan(struct sap_context *sap_context,
 	struct ch_params ch_params = {0};
 	bool is_go_scc_strict = false;
 	bool start_sap_on_provided_freq = false;
+	enum QDF_OPMODE opmode = QDF_SAP_MODE;
+	bool force_go_chan_change  = false;
 
 	mac_handle = cds_get_context(QDF_MODULE_ID_SME);
 	mac_ctx = MAC_CONTEXT(mac_handle);
@@ -1056,8 +1246,35 @@ sap_validate_chan(struct sap_context *sap_context,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (sap_context->vdev &&
-	    sap_context->vdev->vdev_mlme.vdev_opmode == QDF_P2P_GO_MODE) {
+	if (sap_context->vdev)
+		opmode = wlan_vdev_mlme_get_opmode(sap_context->vdev);
+
+	if (opmode == QDF_SAP_MODE &&
+	    wlan_nan_is_sta_sap_nan_allowed(mac_ctx->psoc) &&
+	    policy_mgr_mode_specific_connection_count(mac_ctx->psoc,
+						      PM_NAN_DISC_MODE,
+						      NULL)) {
+		sap_context->chan_freq = wlan_nan_sap_override_freq(
+						mac_ctx->psoc,
+						sap_context->vdev_id,
+						sap_context->chan_freq);
+		return QDF_STATUS_SUCCESS;
+	}
+
+	/*
+	 * For AUTO GO mode. PCL is not taken into consideration so it can
+	 * send start req in LL LT SAP channel, in such case, do a force
+	 * channel change for GO.
+	 */
+	if (opmode == QDF_P2P_GO_MODE &&
+	    policy_mgr_get_ll_lt_sap_freq(mac_ctx->psoc) ==
+	    sap_context->chan_freq) {
+		sap_debug("GO freq %d causing scc with ll lt sap, get new freq",
+			  sap_context->chan_freq);
+		force_go_chan_change = true;
+	}
+
+	if (opmode == QDF_P2P_GO_MODE && !force_go_chan_change) {
 	       /*
 		* check whether go_force_scc is enabled or not.
 		* If it not enabled then don't any force scc on existing go and
@@ -1176,7 +1393,17 @@ validation_done:
 	sap_debug("for configured channel, Ch_freq = %d",
 		  sap_context->chan_freq);
 
-	if (!policy_mgr_is_sap_freq_allowed(mac_ctx->psoc,
+	/*
+	 * Don't check if the frequency is allowed or not if SAP is started
+	 * in fixed channel, or WLAN CH AVOID EXT feature explicit restrict
+	 * SAP start on unsafe channel.
+	 */
+
+	if ((sap_context->acs_cfg->acs_mode ||
+	     !target_psoc_get_sap_coex_fixed_chan_cap(
+		 wlan_psoc_get_tgt_if_handle(mac_ctx->psoc)) ||
+	     policy_mgr_restrict_sap_on_unsafe_chan(mac_ctx->psoc)) &&
+	    !policy_mgr_is_sap_freq_allowed(mac_ctx->psoc, opmode,
 					    sap_context->chan_freq)) {
 		sap_warn("Abort SAP start due to unsafe channel");
 		return QDF_STATUS_E_ABORTED;
@@ -1226,15 +1453,22 @@ static void sap_sort_freq_list(struct chan_list *list,
 	}
 }
 
+
+/*
+ * Consider 4 char for freq, 25 char for time and 1 for EOS
+ * which makes total of 30 chars.
+ */
+#define SAP_SKIP_SCAN_FREQ_LOG_LEN 30
+
 /**
- * sap_acs_scan_freq_list_optimize - optimize the ACS scan freq list based
+ * sap_acs_scan_freq_list_optimize() - optimize the ACS scan freq list based
  * on when last scan was performed on particular frequency. If last scan
  * performed on particular frequency is less than configured last_scan_ageout
  * time, then skip that frequency from ACS scan freq list.
  *
- * sap_ctx: sap context
- * list: ACS scan frequency list
- * ch_count: number of frequency in list
+ * @sap_ctx: sap context
+ * @list: ACS scan frequency list
+ * @ch_count: number of frequency in list
  *
  * Return: None
  */
@@ -1244,19 +1478,35 @@ static void sap_acs_scan_freq_list_optimize(struct sap_context *sap_ctx,
 {
 	int loop_count = 0, j = 0;
 	uint32_t ts_last_scan;
+	uint32_t age_time;
+	uint32_t len = 0;
+	uint8_t *info;
 
 	sap_ctx->partial_acs_scan = false;
+
+	info = qdf_mem_malloc(SAP_MAX_CHANNEL_INFO_LOG);
+	if (!info)
+		return;
+	age_time = sap_ctx->acs_cfg->last_scan_ageout_time;
 
 	while (loop_count < *ch_count) {
 		ts_last_scan = scm_get_last_scan_time_per_channel(
 				sap_ctx->vdev, list->chan[loop_count].freq);
 
 		if (qdf_system_time_before(
-		    qdf_get_time_of_the_day_ms(),
-		    ts_last_scan + sap_ctx->acs_cfg->last_scan_ageout_time)) {
-			sap_info("ACS chan %d skipped from scan as last scan ts %lu\n",
-				 list->chan[loop_count].freq,
-				 qdf_get_time_of_the_day_ms() - ts_last_scan);
+		    qdf_get_time_of_the_day_ms(), ts_last_scan + age_time)) {
+			len += qdf_scnprintf(info + len,
+					     SAP_MAX_CHANNEL_INFO_LOG - len,
+					     "%d[%lu] ",
+					     list->chan[loop_count].freq,
+					     qdf_get_time_of_the_day_ms() -
+					     ts_last_scan);
+			if (len >= SAP_MAX_CHANNEL_INFO_LOG -
+			    SAP_SKIP_SCAN_FREQ_LOG_LEN) {
+				sap_nofl_debug("ACS Skip scan freq with age less than %d: %s",
+					       age_time, info);
+				len = 0;
+			}
 
 			for (j = loop_count; j < *ch_count - 1; j++)
 				list->chan[j].freq = list->chan[j + 1].freq;
@@ -1267,8 +1517,14 @@ static void sap_acs_scan_freq_list_optimize(struct sap_context *sap_ctx,
 		}
 		loop_count++;
 	}
+
+	if (len)
+		sap_nofl_debug("ACS Skip scan freq with age time %d: %s",
+			       age_time, info);
+	qdf_mem_free(info);
+
 	if (*ch_count == 0)
-		sap_info("All ACS freq channels are scanned recently, skip ACS scan\n");
+		sap_info("All ACS freq channels are scanned recently, skip ACS scan");
 	else
 		sap_sort_freq_list(list, *ch_count);
 }
@@ -1279,6 +1535,40 @@ static void sap_acs_scan_freq_list_optimize(struct sap_context *sap_ctx,
 {
 }
 #endif
+
+#ifdef WLAN_FEATURE_SAP_ACS_OPTIMIZE
+/**
+ * sap_reset_clean_freq_array() - clear freq array that contains info
+ * channel is free or not
+ * @sap_context: sap context
+ *
+ * Return: void
+ */
+static
+void sap_reset_clean_freq_array(struct sap_context *sap_context)
+{
+	memset(sap_context->clean_channel_array, 0, NUM_CHANNELS);
+}
+#else
+static inline
+void sap_reset_clean_freq_array(struct sap_context *sap_context)
+{}
+#endif
+
+/**
+ * wlansap_set_aux_scan_ctrl_ext_flag() - update aux scan policy
+ * @req: pointer to scan request
+ *
+ * Set aux scan bits in scan_ctrl_ext_flag value depending on scan type
+ *
+ * Return: None
+ */
+static void wlansap_set_aux_scan_ctrl_ext_flag(struct scan_start_request *req)
+{
+	sap_debug("Set Reliable Scan Flag");
+	req->scan_req.scan_ctrl_flags_ext |=
+			SCAN_FLAG_EXT_AUX_RELIABLE_SCAN;
+}
 
 QDF_STATUS sap_channel_sel(struct sap_context *sap_context)
 {
@@ -1333,25 +1623,25 @@ QDF_STATUS sap_channel_sel(struct sap_context *sap_context)
 		sap_context->dfs_ch_disable = true;
 #endif
 	}
+
+	if (sap_context->freq_list) {
+		qdf_mem_free(sap_context->freq_list);
+		sap_context->freq_list = NULL;
+		sap_context->num_of_channel = 0;
+	}
+
+	sap_get_freq_list(sap_context, &freq_list, &num_of_channels);
+	if (!num_of_channels || !freq_list) {
+		sap_err("No freq sutiable for SAP in current list, SAP failed");
+		return QDF_STATUS_E_FAILURE;
+	}
+
 #ifdef FEATURE_WLAN_AP_AP_ACS_OPTIMIZE
 	sap_debug("skip_acs_status = %d",
 		  sap_context->acs_cfg->skip_scan_status);
 	if (sap_context->acs_cfg->skip_scan_status !=
 					eSAP_SKIP_ACS_SCAN) {
 #endif
-
-		if (sap_context->freq_list) {
-			qdf_mem_free(sap_context->freq_list);
-			sap_context->freq_list = NULL;
-			sap_context->num_of_channel = 0;
-		}
-
-		sap_get_freq_list(sap_context, &freq_list, &num_of_channels);
-		if (!num_of_channels || !freq_list) {
-			sap_err("No freq sutiable for SAP in current list, SAP failed");
-			return QDF_STATUS_E_FAILURE;
-		}
-
 		req = qdf_mem_malloc(sizeof(*req));
 		if (!req) {
 			qdf_mem_free(freq_list);
@@ -1388,6 +1678,7 @@ QDF_STATUS sap_channel_sel(struct sap_context *sap_context)
 		sap_context->freq_list = freq_list;
 		sap_context->num_of_channel = num_of_channels;
 		sap_context->optimize_acs_chan_selected = false;
+		sap_reset_clean_freq_array(sap_context);
 		/* Set requestType to Full scan */
 
 		/*
@@ -1410,19 +1701,24 @@ QDF_STATUS sap_channel_sel(struct sap_context *sap_context)
 			qdf_ret_status = QDF_STATUS_SUCCESS;
 			goto release_vdev_ref;
 		}
+		/* reset skip acs scan */
+		sap_context->acs_cfg->skip_acs_scan = false;
 
 		sap_context->acs_req_timestamp = qdf_get_time_of_the_day_ms();
+
+		if (wlan_scan_get_aux_support(mac_ctx->psoc))
+			wlansap_set_aux_scan_ctrl_ext_flag(req);
 		qdf_ret_status = wlan_scan_start(req);
 		if (qdf_ret_status != QDF_STATUS_SUCCESS) {
-			sap_err("scan request  fail %d!!!", qdf_ret_status);
-			sap_info("SAP Configuring default ch, Ch_freq=%d",
-				  sap_context->chan_freq);
+			sap_info("scan request fail %d SAP Configuring default ch, Ch_freq=%d",
+				 qdf_ret_status, sap_context->chan_freq);
 			default_op_freq = sap_select_default_oper_chan(
-						mac_ctx, sap_context->acs_cfg);
-			wlansap_set_acs_ch_freq(sap_context, default_op_freq);
+						mac_ctx, sap_context);
+			wlansap_set_acs_ch_freq(mac_ctx, sap_context,
+						default_op_freq);
 
 			if (sap_context->freq_list) {
-				wlansap_set_acs_ch_freq(
+				wlansap_set_acs_ch_freq(mac_ctx,
 					sap_context, sap_context->freq_list[0]);
 				qdf_mem_free(sap_context->freq_list);
 				sap_context->freq_list = NULL;
@@ -1436,13 +1732,13 @@ QDF_STATUS sap_channel_sel(struct sap_context *sap_context)
 			qdf_ret_status = QDF_STATUS_E_FAILURE;
 			goto release_vdev_ref;
 		} else {
-			wlansap_dump_acs_ch_freq(sap_context);
 			host_log_acs_scan_start(scan_id, vdev_id);
 		}
 
 #ifdef FEATURE_WLAN_AP_AP_ACS_OPTIMIZE
-	} else {
-		sap_context->acs_cfg->skip_scan_status = eSAP_SKIP_ACS_SCAN;
+	} else { /* skip_scan_status == eSAP_SKIP_ACS_SCAN */
+		sap_context->freq_list = freq_list;
+		sap_context->num_of_channel = num_of_channels;
 	}
 
 	if (sap_context->acs_cfg->skip_scan_status == eSAP_SKIP_ACS_SCAN) {
@@ -1452,9 +1748,6 @@ QDF_STATUS sap_channel_sel(struct sap_context *sap_context)
 				eCSR_SCAN_SUCCESS);
 	}
 #endif
-
-	wlansap_dump_acs_ch_freq(sap_context);
-
 	qdf_ret_status = QDF_STATUS_SUCCESS;
 
 release_vdev_ref:
@@ -1496,7 +1789,6 @@ sap_find_valid_concurrent_session(mac_handle_t mac_handle)
 QDF_STATUS sap_clear_global_dfs_param(mac_handle_t mac_handle,
 				      struct sap_context *sap_ctx)
 {
-	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	struct sap_context *con_sap_ctx;
 
 	con_sap_ctx = sap_find_valid_concurrent_session(mac_handle);
@@ -1511,7 +1803,6 @@ QDF_STATUS sap_clear_global_dfs_param(mac_handle_t mac_handle,
 	 * as per design CAC timer should be destroyed after stop
 	 */
 	wlansap_cleanup_cac_timer(sap_ctx);
-	mac_ctx->sap.SapDfsInfo.cac_state = eSAP_DFS_DO_NOT_SKIP_CAC;
 	sap_cac_reset_notify(mac_handle);
 
 	return QDF_STATUS_SUCCESS;
@@ -1550,8 +1841,8 @@ void sap_release_vdev_ref(struct sap_context *sap_ctx)
 
 	vdev = sap_ctx->vdev;
 	if (vdev) {
-		sap_ctx->vdev = NULL;
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SAP_ID);
+		sap_ctx->vdev = NULL;
 	}
 }
 
@@ -1575,7 +1866,7 @@ QDF_STATUS sap_set_session_param(mac_handle_t mac_handle,
 
 	mac_ctx->sap.sapCtxList[sapctx->sessionId].sap_context = sapctx;
 	mac_ctx->sap.sapCtxList[sapctx->sessionId].sapPersona =
-			wlan_get_opmode_vdev_id(mac_ctx->pdev, session_id);
+			wlan_get_opmode_from_vdev_id(mac_ctx->pdev, session_id);
 	sap_debug("Initializing sap_ctx = %pK with session = %d",
 		   sapctx, session_id);
 
@@ -2029,6 +2320,7 @@ bool find_ch_freq_in_radar_hist(struct dfs_radar_history *radar_result,
 
 /**
  * sap_append_cac_history() - Add CAC history to list
+ * @mac_ctx: pointer to mac context
  * @radar_result: radar history buffer
  * @idx: current radar history element number
  * @max_elems: max elements number of radar history buffer.
@@ -2070,9 +2362,10 @@ void sap_append_cac_history(struct mac_context *mac_ctx,
 		enum channel_state state;
 		const struct bonded_channel_freq *bonded_chan_ptr = NULL;
 
-		state = wlan_reg_get_5g_bonded_channel_and_state_for_freq
+		state = wlan_reg_get_5g_bonded_channel_and_state_for_pwrmode
 			(mac_ctx->pdev, ch_param.mhz_freq_seg0,
-			 ch_param.ch_width, &bonded_chan_ptr);
+			 ch_param.ch_width, &bonded_chan_ptr,
+			 REG_CURRENT_PWR_MODE, NO_SCHANS_PUNC);
 		if (!bonded_chan_ptr || state == CHANNEL_STATE_INVALID) {
 			sap_debug("invalid freq %d", ch_param.mhz_freq_seg0);
 			return;
@@ -2276,6 +2569,7 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 	tSap_StationDisassocCompleteEvent *disassoc_comp;
 	tSap_StationSetKeyCompleteEvent *key_complete;
 	tSap_StationMICFailureEvent *mic_failure;
+	struct ch_switch_started_notify *ch_switch_started_notify;
 
 	/* Format the Start BSS Complete event to return... */
 	if (!sap_ctx->sap_event_cb)
@@ -2291,8 +2585,8 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 	if (!sap_ap_event)
 		return QDF_STATUS_E_NOMEM;
 
-	sap_debug("SAP event callback event = %s",
-		  sap_hdd_event_to_string(sap_hddevent));
+	sap_debug("Vdev %d: %s(%d)", sap_ctx->vdev_id,
+		  sap_hdd_event_to_string(sap_hddevent), sap_hddevent);
 
 	switch (sap_hddevent) {
 	case eSAP_STA_ASSOC_IND:
@@ -2318,6 +2612,9 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 					 csr_roaminfo->owe_pending_assoc_ind,
 					 csr_roaminfo->fReassocReq)) {
 				sap_err("Failed to fill OWE IE");
+				if (csr_roaminfo->owe_pending_assoc_ind->assocReqPtr)
+					qdf_mem_free(
+						csr_roaminfo->owe_pending_assoc_ind->assocReqPtr);
 				qdf_mem_free(csr_roaminfo->
 					     owe_pending_assoc_ind);
 				csr_roaminfo->owe_pending_assoc_ind = NULL;
@@ -2327,6 +2624,9 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 			if (!sap_save_owe_pending_assoc_ind(sap_ctx,
 					 csr_roaminfo->owe_pending_assoc_ind)) {
 				sap_err("Failed to save assoc ind");
+				if (csr_roaminfo->owe_pending_assoc_ind->assocReqPtr)
+					qdf_mem_free(
+						csr_roaminfo->owe_pending_assoc_ind->assocReqPtr);
 				qdf_mem_free(csr_roaminfo->
 					     owe_pending_assoc_ind);
 				csr_roaminfo->owe_pending_assoc_ind = NULL;
@@ -2340,6 +2640,9 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 			if (!sap_save_ft_pending_assoc_ind(sap_ctx,
 			    csr_roaminfo->ft_pending_assoc_ind)) {
 				sap_err("Failed to save ft assoc ind");
+				if (csr_roaminfo->ft_pending_assoc_ind->assocReqPtr)
+					qdf_mem_free(
+						csr_roaminfo->ft_pending_assoc_ind->assocReqPtr);
 				qdf_mem_free(csr_roaminfo->ft_pending_assoc_ind);
 				csr_roaminfo->ft_pending_assoc_ind = NULL;
 				qdf_mem_free(sap_ap_event);
@@ -2361,9 +2664,6 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 
 		bss_complete->status = (eSapStatus) context;
 		bss_complete->staId = sap_ctx->sap_sta_id;
-
-		sap_debug("(eSAP_START_BSS_EVENT): staId = %d",
-			  bss_complete->staId);
 
 		bss_complete->operating_chan_freq = sap_ctx->chan_freq;
 		bss_complete->ch_width = sap_ctx->ch_params.ch_width;
@@ -2488,9 +2788,12 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 			reassoc_complete->vht_caps = csr_roaminfo->vht_caps;
 		reassoc_complete->he_caps_present =
 						csr_roaminfo->he_caps_present;
+		reassoc_complete->eht_caps_present =
+						csr_roaminfo->eht_caps_present;
 		reassoc_complete->capability_info =
 						csr_roaminfo->capability_info;
-
+		reassoc_complete->is_fils_connection =
+					csr_roaminfo->is_fils_connection;
 		break;
 
 	case eSAP_STA_DISASSOC_EVENT:
@@ -2641,28 +2944,27 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 			qdf_mem_free(sap_ap_event);
 			return QDF_STATUS_E_INVAL;
 		}
-		sap_debug("SAP event callback event = %s",
-			  "eSAP_ECSA_CHANGE_CHAN_IND");
 		sap_ap_event->sapHddEventCode = eSAP_ECSA_CHANGE_CHAN_IND;
 		sap_ap_event->sapevt.sap_chan_cng_ind.new_chan_freq =
 					   csr_roaminfo->target_chan_freq;
 		break;
 	case eSAP_DFS_NEXT_CHANNEL_REQ:
-		sap_debug("SAP event callback event = %s",
-			  "eSAP_DFS_NEXT_CHANNEL_REQ");
 		sap_ap_event->sapHddEventCode = eSAP_DFS_NEXT_CHANNEL_REQ;
 		break;
 	case eSAP_STOP_BSS_DUE_TO_NO_CHNL:
 		sap_ap_event->sapHddEventCode = eSAP_STOP_BSS_DUE_TO_NO_CHNL;
-		sap_debug("stopping session_id:%d, bssid:"QDF_MAC_ADDR_FMT", chan_freq:%d",
-			   sap_ctx->sessionId,
-			   QDF_MAC_ADDR_REF(sap_ctx->self_mac_addr),
-			   sap_ctx->chan_freq);
+		sap_debug("stopping vdev %d, bssid " QDF_MAC_ADDR_FMT " freq %d",
+			  sap_ctx->vdev_id,
+			  QDF_MAC_ADDR_REF(sap_ctx->self_mac_addr),
+			  sap_ctx->chan_freq);
 		break;
 
 	case eSAP_CHANNEL_CHANGE_RESP:
 		sap_ap_event->sapHddEventCode = eSAP_CHANNEL_CHANGE_RESP;
-		acs_selected = &sap_ap_event->sapevt.sap_ch_selected;
+		sap_ap_event->sapevt.sap_chan_cng_rsp.ch_change_rsp_status =
+					(eSapStatus)context;
+		acs_selected =
+			&sap_ap_event->sapevt.sap_chan_cng_rsp.sap_ch_selected;
 		acs_selected->pri_ch_freq = sap_ctx->chan_freq;
 		acs_selected->ht_sec_ch_freq = sap_ctx->sec_ch_freq;
 		acs_selected->ch_width =
@@ -2673,16 +2975,29 @@ QDF_STATUS sap_signal_hdd_event(struct sap_context *sap_ctx,
 				sap_ctx->ch_params.mhz_freq_seg1;
 		sap_update_cac_history(mac_ctx, sap_ctx,
 				       sap_hddevent);
-		sap_debug("SAP event callback event = %s",
-			  "eSAP_CHANNEL_CHANGE_RESP");
 		break;
 
+	case eSAP_CHANNEL_SWITCH_STARTED_NOTIFY:
+		if (!csr_roaminfo) {
+			sap_debug("Invalid CSR Roam Info");
+			qdf_mem_free(sap_ap_event);
+			return QDF_STATUS_E_INVAL;
+		}
+		sap_ap_event->sapHddEventCode =
+				eSAP_CHANNEL_SWITCH_STARTED_NOTIFY;
+		ch_switch_started_notify =
+				&sap_ap_event->sapevt.ch_sw_started_notify;
+		ch_switch_started_notify->freq =
+				csr_roaminfo->pSirSmeSwitchChInd->freq;
+		ch_switch_started_notify->ch_params =
+				csr_roaminfo->pSirSmeSwitchChInd->chan_params;
+		break;
 	default:
 		sap_err("SAP Unknown callback event = %d", sap_hddevent);
 		break;
 	}
 	qdf_status = (*sap_ctx->sap_event_cb)
-			(sap_ap_event, sap_ctx->user_context);
+			(sap_ctx, sap_ap_event);
 
 	qdf_mem_free(sap_ap_event);
 
@@ -2776,6 +3091,12 @@ void sap_cac_reset_notify(mac_handle_t mac_handle)
 	}
 }
 
+void sap_cac_reset_current_notify(struct sap_context *sap_ctx)
+{
+	sap_ctx->isCacStartNotified = false;
+	sap_ctx->isCacEndNotified = false;
+}
+
 /**
  * sap_cac_start_notify() - Notify CAC start to HDD
  * @mac_handle: Opaque handle to the global MAC context
@@ -2789,7 +3110,7 @@ static QDF_STATUS sap_cac_start_notify(mac_handle_t mac_handle)
 {
 	uint8_t intf = 0;
 	struct mac_context *mac = MAC_CONTEXT(mac_handle);
-	QDF_STATUS qdf_status = QDF_STATUS_E_FAILURE;
+	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
 
 	for (intf = 0; intf < SAP_MAX_NUM_SESSION; intf++) {
 		struct sap_context *sap_context =
@@ -2841,10 +3162,11 @@ static void wlansap_pre_cac_end_notify(struct sap_context *sap_context,
 	sap_context->isCacEndNotified = true;
 	sap_context->sap_radar_found_status = false;
 	sap_context->fsm_state = SAP_STARTED;
-
-	sap_warn("pre cac end notify on %d: move to state SAP_STARTED", intf);
+	sap_warn("sap_fsm: vdev %d => SAP_STARTED, pre cac end notify on %d",
+		 sap_context->vdev_id, intf);
 	wlan_pre_cac_handle_cac_end(sap_context->vdev);
 }
+#endif
 
 QDF_STATUS sap_cac_end_notify(mac_handle_t mac_handle,
 			      struct csr_roam_info *roamInfo)
@@ -2852,6 +3174,7 @@ QDF_STATUS sap_cac_end_notify(mac_handle_t mac_handle,
 	uint8_t intf;
 	struct mac_context *mac = MAC_CONTEXT(mac_handle);
 	QDF_STATUS qdf_status = QDF_STATUS_E_FAILURE;
+	bool is_acs;
 
 	/*
 	 * eSAP_DFS_CHANNEL_CAC_END:
@@ -2910,11 +3233,9 @@ QDF_STATUS sap_cac_end_notify(mac_handle_t mac_handle,
 			/* Transition from SAP_STARTING to SAP_STARTED
 			 * (both without substates)
 			 */
-			sap_debug("sapdfs: chan_freq[%d] from state %s => %s",
-				  sap_context->chan_freq, "SAP_STARTING",
-				  "SAP_STARTED");
-
 			sap_context->fsm_state = SAP_STARTED;
+			sap_debug("sap_fsm: vdev %d: SAP_STARTING => SAP_STARTED, freq %d",
+				  sap_context->vdev_id, sap_context->chan_freq);
 
 			/*Action code for transition */
 			qdf_status = sap_signal_hdd_event(sap_context, roamInfo,
@@ -2926,25 +3247,25 @@ QDF_STATUS sap_cac_end_notify(mac_handle_t mac_handle,
 					 intf);
 				return qdf_status;
 			}
+
+			/*
+			 * CAC wait prevent SAP restart, check if need
+			 * restart SAP after CAC end
+			 */
+			is_acs = sap_context->acs_cfg &&
+				 sap_context->acs_cfg->acs_mode;
+			policy_mgr_check_concurrent_intf_and_restart_sap(mac->psoc,
+									 is_acs);
 		}
 	}
-	/*
-	 * All APs are done with CAC timer, all APs should start beaconing.
-	 * Lets assume AP1 and AP2 started beaconing on DFS channel, Now lets
-	 * say AP1 goes down and comes back on same DFS channel. In this case
-	 * AP1 shouldn't start CAC timer and start beacon immediately because
-	 * AP2 is already beaconing on this channel. This case will be handled
-	 * by checking against eSAP_DFS_SKIP_CAC while starting the timer.
-	 */
-	mac->sap.SapDfsInfo.cac_state = eSAP_DFS_SKIP_CAC;
+
 	return qdf_status;
 }
-#endif
 
 /**
  * sap_validate_dfs_nol() - Validate SAP channel with NOL list
  * @sap_ctx: SAP context
- * @sap_ctx: MAC context
+ * @mac_ctx: pointer to mac context
  *
  * Function will be called to validate SAP channel and bonded sub channels
  * included in DFS NOL or not.
@@ -3047,20 +3368,23 @@ static void sap_validate_chanmode_and_chwidth(struct mac_context *mac_ctx,
 	     sap_ctx->phyMode == eCSR_DOT11_MODE_11g ||
 	     sap_ctx->phyMode == eCSR_DOT11_MODE_11b)) {
 		sap_ctx->ch_params.ch_width = CH_WIDTH_20MHZ;
-		wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
-					       sap_ctx->chan_freq,
-					       sap_ctx->ch_params.sec_ch_offset,
-					       &sap_ctx->ch_params,
-					       REG_CURRENT_PWR_MODE);
 	} else if (sap_ctx->ch_params.ch_width > CH_WIDTH_40MHZ &&
 		   sap_ctx->phyMode == eCSR_DOT11_MODE_11n) {
 		sap_ctx->ch_params.ch_width = CH_WIDTH_40MHZ;
-		wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
-					       sap_ctx->chan_freq,
-					       sap_ctx->ch_params.sec_ch_offset,
-					       &sap_ctx->ch_params,
-					       REG_CURRENT_PWR_MODE);
+	} else if (sap_ctx->ch_params.ch_width > CH_WIDTH_80P80MHZ &&
+		   (sap_ctx->phyMode == eCSR_DOT11_MODE_11ac ||
+		    sap_ctx->phyMode == eCSR_DOT11_MODE_11ac_ONLY ||
+		    sap_ctx->phyMode == eCSR_DOT11_MODE_11ax ||
+		    sap_ctx->phyMode == eCSR_DOT11_MODE_11ax_ONLY)) {
+		sap_ctx->ch_params.ch_width = CH_WIDTH_160MHZ;
 	}
+
+	if (orig_ch_width != sap_ctx->ch_params.ch_width)
+		wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
+						       sap_ctx->chan_freq,
+						       sap_ctx->ch_params.sec_ch_offset,
+						       &sap_ctx->ch_params,
+						       REG_CURRENT_PWR_MODE);
 
 	if (orig_ch_width != sap_ctx->ch_params.ch_width ||
 	    orig_phymode != sap_ctx->phyMode)
@@ -3077,7 +3401,6 @@ wlansap_is_power_change_required(struct mac_context *mac_ctx,
 	struct wlan_objmgr_vdev *sta_vdev;
 	uint8_t sta_vdev_id;
 	enum hw_mode_bandwidth ch_wd;
-	uint8_t country[CDS_COUNTRY_CODE_LEN + 1];
 	enum channel_state state;
 	uint32_t ap_pwr_type_6g = 0;
 	bool indoor_ch_support = false;
@@ -3109,12 +3432,6 @@ wlansap_is_power_change_required(struct mac_context *mac_ctx,
 		return false;
 	}
 
-	wlan_reg_read_current_country(mac_ctx->psoc, country);
-	if (!wlan_reg_ctry_support_vlp(country)) {
-		sap_debug("Device country doesn't support VLP");
-		return false;
-	}
-
 	state = wlan_reg_get_channel_state_for_pwrmode(mac_ctx->pdev,
 						       sap_freq, REG_AP_VLP);
 
@@ -3143,6 +3460,8 @@ static QDF_STATUS sap_goto_starting(struct sap_context *sap_ctx,
 	tSirMacRateSet *opr_rates = &sap_ctx->sap_bss_cfg.operationalRateSet;
 	tSirMacRateSet *ext_rates = &sap_ctx->sap_bss_cfg.extendedRateSet;
 	uint8_t h2e;
+	uint32_t con_ch_freq, con_vdev_id;
+	struct if_mgr_event_data evt_data = {0};
 
 	/*
 	 * check if channel is in DFS_NOL or if the channel
@@ -3166,39 +3485,31 @@ static QDF_STATUS sap_goto_starting(struct sap_context *sap_ctx,
 	 * ACS check if AP1 ACS resulting channel is DFS and if yes
 	 * override AP2 ACS scan result with AP1 DFS channel
 	 */
-	if (policy_mgr_concurrent_beaconing_sessions_running(mac_ctx->psoc)) {
-		uint32_t con_ch_freq;
-		uint16_t con_ch;
-
-		con_ch_freq = sme_get_beaconing_concurrent_operation_channel(
-				mac_handle, sap_ctx->sessionId);
-		con_ch = wlan_reg_freq_to_chan(mac_ctx->pdev, con_ch_freq);
-		/* Overwrite second AP's channel with first only when:
-		 * 1. If operating mode is single mac
-		 * 2. or if 2nd AP is coming up on 5G band channel
-		 */
-		if ((!policy_mgr_is_hw_dbs_capable(mac_ctx->psoc) ||
-		     WLAN_REG_IS_5GHZ_CH_FREQ(sap_ctx->chan_freq)) &&
-		     con_ch &&
-		     wlan_reg_is_dfs_for_freq(mac_ctx->pdev,
-					      con_ch_freq)) {
-			sap_ctx->chan_freq = con_ch_freq;
-			if (sap_phymode_is_eht(sap_ctx->phyMode))
-				wlan_reg_set_create_punc_bitmap(
-					&sap_ctx->ch_params, true);
-			wlan_reg_set_channel_params_for_pwrmode(
-						    mac_ctx->pdev,
-						    con_ch_freq, 0,
-						    &sap_ctx->ch_params,
-						    REG_CURRENT_PWR_MODE);
-		}
+	if (policy_mgr_is_sap_override_dfs_required(mac_ctx->pdev,
+						    sap_ctx->chan_freq,
+						    sap_ctx->ch_width_orig,
+						    0, 0,
+						    sap_phymode_is_eht(
+						    sap_ctx->phyMode),
+						    &con_vdev_id,
+						    &con_ch_freq)) {
+		sap_ctx->chan_freq = con_ch_freq;
+		if (sap_phymode_is_eht(sap_ctx->phyMode))
+			wlan_reg_set_create_punc_bitmap(&sap_ctx->ch_params,
+							true);
+		wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
+							con_ch_freq, 0,
+							&sap_ctx->ch_params,
+							REG_CURRENT_PWR_MODE);
+		sap_debug("override to DFS channel %d vdev id %d",
+			  con_ch_freq, con_vdev_id);
 	}
 
 	sap_validate_chanmode_and_chwidth(mac_ctx, sap_ctx);
 	/* Channel selected. Now can sap_goto_starting */
 	sap_ctx->fsm_state = SAP_STARTING;
-	sap_debug("from state %s => %s phyMode %d, bw %d",
-		  "SAP_INIT", "SAP_STARTING", sap_ctx->phyMode,
+	sap_debug("sap_fsm: vdev %d: SAP_INIT => SAP_STARTING, phyMode %d bw %d",
+		  sap_ctx->vdev_id, sap_ctx->phyMode,
 		  sap_ctx->ch_params.ch_width);
 	/* Specify the channel */
 	sap_get_cac_dur_dfs_region(sap_ctx,
@@ -3268,11 +3579,6 @@ static QDF_STATUS sap_goto_starting(struct sap_context *sap_ctx,
 			sap_err("rates full, can not add H2E bss membership");
 		}
 	}
-	sap_debug("notify hostapd about chan freq selection: %d",
-		  sap_ctx->chan_freq);
-	sap_signal_hdd_event(sap_ctx, NULL,
-			     eSAP_CHANNEL_CHANGE_EVENT,
-			     (void *)eSAP_STATUS_SUCCESS);
 	sap_dfs_set_current_channel(sap_ctx);
 	/* Reset radar found flag before start sap, the flag will
 	 * be set when radar found in CAC wait.
@@ -3280,6 +3586,13 @@ static QDF_STATUS sap_goto_starting(struct sap_context *sap_ctx,
 	sap_ctx->sap_radar_found_status = false;
 
 	sap_debug("session: %d", sap_ctx->sessionId);
+	evt_data.ap_info.ap_freq = sap_ctx->chan_freq;
+	qdf_status =
+		ucfg_if_mgr_deliver_event(sap_ctx->vdev,
+					  WLAN_IF_MGR_EV_AP_CHANNEL_SELECTED,
+					  &evt_data);
+	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
+		sap_err("Failed to inform IF_MGR for channel selection");
 
 	qdf_status = sme_start_bss(mac_handle, sap_ctx->sessionId,
 				   &sap_ctx->sap_bss_cfg);
@@ -3301,9 +3614,6 @@ static QDF_STATUS sap_fsm_cac_start(struct sap_context *sap_ctx,
 				    struct mac_context *mac_ctx,
 				    mac_handle_t mac_handle)
 {
-	sap_ctx->fsm_state = SAP_STARTING;
-
-	sap_debug("Move sap state to SAP_STARTING");
 	if (!mac_ctx->sap.SapDfsInfo.is_dfs_cac_timer_running) {
 		sap_debug("sapdfs: starting dfs cac timer on sapctx[%pK]",
 			  sap_ctx);
@@ -3342,25 +3652,19 @@ static QDF_STATUS sap_fsm_state_init(struct sap_context *sap_ctx,
 		 */
 		qdf_status = sap_validate_chan(sap_ctx, false, true);
 		if (QDF_IS_STATUS_ERROR(qdf_status)) {
-			sap_err("channel is not valid!");
+			sap_err("vdev %d: channel is not valid!",
+				sap_ctx->vdev_id);
 			goto exit;
 		}
 
 		qdf_status = sap_goto_starting(sap_ctx, sap_event,
 					       mac_ctx, mac_handle);
 		if (QDF_IS_STATUS_ERROR(qdf_status))
-			sap_err("sap_goto_starting failed");
-	} else if (msg == eSAP_DFS_CHANNEL_CAC_START) {
-		if (sap_ctx->is_chan_change_inprogress) {
-			sap_signal_hdd_event(sap_ctx,
-					     NULL,
-					     eSAP_CHANNEL_CHANGE_EVENT,
-					     (void *)eSAP_STATUS_SUCCESS);
-			sap_ctx->is_chan_change_inprogress = false;
-		}
-		qdf_status = sap_fsm_cac_start(sap_ctx, mac_ctx, mac_handle);
+			sap_err("vdev %d: sap_goto_starting failed",
+				sap_ctx->vdev_id);
 	} else {
-		sap_err("in state %s, event msg %d", "SAP_INIT", msg);
+		sap_err("sap_fsm: vdev %d: SAP_INIT, invalid event %d",
+			sap_ctx->vdev_id, msg);
 	}
 
 exit:
@@ -3435,10 +3739,6 @@ static QDF_STATUS sap_fsm_handle_start_failure(struct sap_context *sap_ctx,
 	QDF_STATUS qdf_status = QDF_STATUS_E_FAILURE;
 
 	if (msg == eSAP_HDD_STOP_INFRA_BSS) {
-		/* Transition from SAP_STARTING to SAP_STOPPING */
-		sap_debug("SAP start is in progress, state from state %s => %s",
-			  "SAP_STARTING", "SAP_STOPPING");
-
 		/*
 		 * Stop the CAC timer only in following conditions
 		 * single AP: if there is a single AP then stop timer
@@ -3449,18 +3749,19 @@ static QDF_STATUS sap_fsm_handle_start_failure(struct sap_context *sap_ctx,
 			sap_debug("sapdfs: no sessions are valid, stopping timer");
 			sap_stop_dfs_cac_timer(sap_ctx);
 		}
-
+		/* Transition from SAP_STARTING to SAP_STOPPING */
 		sap_ctx->fsm_state = SAP_STOPPING;
+		sap_debug("sap_fsm: vdev %d: SAP_STARTING => SAP_STOPPING, start is in progress",
+			  sap_ctx->vdev_id);
 		qdf_status = sap_goto_stopping(sap_ctx);
 	} else {
 		/*
 		 * Transition from SAP_STARTING to SAP_INIT
 		 * (both without substates)
 		 */
-		sap_debug("from state %s => %s", "SAP_STARTING", "SAP_INIT");
-
-		/* Advance outer statevar */
 		sap_ctx->fsm_state = SAP_INIT;
+		sap_debug("sap_fsm: vdev %d: SAP_STARTING => SAP_INIT",
+			  sap_ctx->vdev_id);
 		qdf_status = sap_signal_hdd_event(sap_ctx, NULL,
 						  eSAP_START_BSS_EVENT,
 						  (void *)
@@ -3514,6 +3815,17 @@ static void sap_check_and_update_vdev_ch_params(struct sap_context *sap_ctx)
 		sap_debug("Couldn't get vdev active channel");
 		return;
 	}
+
+	/*
+	 * for LL LT SAP freq can change after serialization in case of race
+	 * between two interface to avoid SCC
+	 */
+	if (sap_ctx->chan_freq != chan->ch_freq) {
+		sap_debug("Vdev %d updated freq %d -> %d", sap_ctx->vdev_id,
+			  sap_ctx->chan_freq,
+			  chan->ch_freq);
+		sap_ctx->chan_freq = chan->ch_freq;
+	}
 	if (sap_ctx->ch_params.ch_width == chan->ch_width)
 		return;
 
@@ -3532,166 +3844,8 @@ static void sap_check_and_update_vdev_ch_params(struct sap_context *sap_ctx)
 		else
 			sap_ctx->ch_params.sec_ch_offset = HIGH_PRIMARY_CH;
 	}
-	sap_debug("updated BW %d -> %d", orig_ch_width,
-		  sap_ctx->ch_params.ch_width);
-}
-
-/**
- * sap_fsm_state_starting() - utility function called from sap fsm
- * @sap_ctx: SAP context
- * @sap_event: SAP event buffer
- * @mac_ctx: global MAC context
- * @mac_handle: Opaque handle to the global MAC context
- *
- * This function is called for state transition from "SAP_STARTING"
- *
- * Return: QDF_STATUS
- */
-static QDF_STATUS sap_fsm_state_starting(struct sap_context *sap_ctx,
-					 struct sap_sm_event *sap_event,
-					 struct mac_context *mac_ctx,
-					 mac_handle_t mac_handle)
-{
-	uint32_t msg = sap_event->event;
-	struct csr_roam_info *roam_info =
-		(struct csr_roam_info *) (sap_event->params);
-	tSapDfsInfo *sap_dfs_info;
-	QDF_STATUS qdf_status = QDF_STATUS_E_FAILURE;
-	uint8_t is_dfs = false;
-	uint32_t sap_chan_freq;
-	uint32_t ch_cfreq1 = 0;
-	enum reg_wifi_band band;
-
-	if (msg == eSAP_MAC_START_BSS_SUCCESS) {
-		/*
-		 * Update sap_ctx->ch_params from vdev to make up with any BW
-		 * change in lower layer
-		 */
-		sap_check_and_update_vdev_ch_params(sap_ctx);
-
-		/*
-		 * Transition from SAP_STARTING to SAP_STARTED
-		 * (both without substates)
-		 */
-		sap_debug("Chan %d %s => %s ch_width %d",
-			  sap_ctx->chan_freq, "SAP_STARTING", "SAP_STARTED",
-			  sap_ctx->ch_params.ch_width);
-		sap_ctx->fsm_state = SAP_STARTED;
-
-		if (sap_ctx->is_chan_change_inprogress) {
-			/* SAP channel change request processing is completed */
-			qdf_status = sap_signal_hdd_event(sap_ctx, roam_info,
-						eSAP_CHANNEL_CHANGE_EVENT,
-						(void *)eSAP_STATUS_SUCCESS);
-			sap_ctx->is_chan_change_inprogress = false;
-		} else {
-			/* Action code for transition */
-			qdf_status = sap_signal_hdd_event(sap_ctx, roam_info,
-					eSAP_START_BSS_EVENT,
-					(void *) eSAP_STATUS_SUCCESS);
-		}
-		sap_chan_freq = sap_ctx->chan_freq;
-		band = wlan_reg_freq_to_band(sap_ctx->chan_freq);
-		if (sap_ctx->ch_params.center_freq_seg1)
-			ch_cfreq1 = wlan_reg_chan_band_to_freq(
-					mac_ctx->pdev,
-					sap_ctx->ch_params.center_freq_seg1,
-					BIT(band));
-
-		/*
-		 * The upper layers have been informed that AP is up and
-		 * running, however, the AP is still not beaconing, until
-		 * CAC is done if the operating channel is DFS
-		 */
-		if (sap_ctx->ch_params.ch_width == CH_WIDTH_160MHZ) {
-			is_dfs = wlan_reg_get_5g_bonded_channel_state_for_freq(
-					mac_ctx->pdev, sap_chan_freq,
-					CH_WIDTH_160MHZ) == CHANNEL_STATE_DFS;
-		} else if (sap_ctx->ch_params.ch_width == CH_WIDTH_80P80MHZ) {
-			if (wlan_reg_get_channel_state_for_pwrmode(
-							mac_ctx->pdev,
-							sap_chan_freq,
-							REG_CURRENT_PWR_MODE) ==
-			    CHANNEL_STATE_DFS ||
-			    wlan_reg_get_channel_state_for_pwrmode(
-							mac_ctx->pdev,
-							ch_cfreq1,
-							REG_CURRENT_PWR_MODE) ==
-					CHANNEL_STATE_DFS)
-				is_dfs = true;
-		} else {
-			/* Indoor channels are also marked DFS, therefore
-			 * check if the channel has REGULATORY_CHAN_RADAR
-			 * channel flag to identify if the channel is DFS
-			 */
-			if (wlan_reg_is_dfs_for_freq(mac_ctx->pdev,
-						     sap_chan_freq))
-				is_dfs = true;
-		}
-		if (WLAN_REG_IS_6GHZ_CHAN_FREQ(sap_ctx->chan_freq))
-			is_dfs = false;
-
-		sap_debug("is_dfs %d", is_dfs);
-		if (is_dfs) {
-			sap_dfs_info = &mac_ctx->sap.SapDfsInfo;
-			if ((false == sap_dfs_info->ignore_cac) &&
-			    (eSAP_DFS_DO_NOT_SKIP_CAC ==
-			    sap_dfs_info->cac_state) &&
-			    !wlan_pre_cac_complete_get(sap_ctx->vdev) &&
-			    policy_mgr_get_dfs_master_dynamic_enabled(
-					mac_ctx->psoc,
-					sap_ctx->sessionId)) {
-				sap_debug("start cac timer");
-				qdf_status = sap_fsm_cac_start(sap_ctx, mac_ctx,
-							       mac_handle);
-			} else {
-				sap_debug("skip cac timer");
-				sap_ctx->sap_radar_found_status = false;
-				/*
-				 * If hostapd starts AP on dfs channel,
-				 * hostapd will wait for CAC START/CAC END
-				 * event and finish AP start process.
-				 * If we skip CAC timer, we will need to
-				 * indicate the CAC event even though driver
-				 * doesn't perform CAC.
-				 */
-				sap_propagate_cac_events(sap_ctx);
-
-				wlansap_start_beacon_req(sap_ctx);
-			}
-		}
-	} else if (msg == eSAP_MAC_START_FAILS ||
-		 msg == eSAP_HDD_STOP_INFRA_BSS) {
-			qdf_status = sap_fsm_handle_start_failure(sap_ctx, msg,
-								  mac_handle);
-	} else if (msg == eSAP_OPERATING_CHANNEL_CHANGED) {
-		/* The operating channel has changed, update hostapd */
-		sap_ctx->chan_freq = mac_ctx->sap.SapDfsInfo.target_chan_freq;
-
-		sap_ctx->fsm_state = SAP_STARTED;
-
-		sap_debug("from state %s => %s", "SAP_STARTING", "SAP_STARTED");
-
-		/* Indicate change in the state to upper layers */
-		qdf_status = sap_signal_hdd_event(sap_ctx, roam_info,
-				  eSAP_START_BSS_EVENT,
-				  (void *)eSAP_STATUS_SUCCESS);
-	} else if (msg == eSAP_DFS_CHANNEL_CAC_RADAR_FOUND) {
-		qdf_status = sap_fsm_handle_radar_during_cac(sap_ctx, mac_ctx);
-	} else if (msg == eSAP_DFS_CHANNEL_CAC_END) {
-		if (sap_ctx->vdev &&
-		    wlan_util_vdev_mgr_get_cac_timeout_for_vdev(sap_ctx->vdev)) {
-			qdf_status = sap_cac_end_notify(mac_handle, roam_info);
-		} else {
-			sap_debug("cac duration is zero");
-			qdf_status = QDF_STATUS_SUCCESS;
-		}
-	} else {
-		sap_err("in state %s, invalid event msg %d", "SAP_STARTING",
-			 msg);
-	}
-
-	return qdf_status;
+	sap_debug("vdev %d updated BW %d -> %d", sap_ctx->vdev_id,
+		  orig_ch_width, sap_ctx->ch_params.ch_width);
 }
 
 /**
@@ -3736,6 +3890,228 @@ sap_fsm_send_csa_restart_req(struct mac_context *mac_ctx,
 	return sme_csa_restart(mac_ctx, sap_ctx->sessionId);
 }
 
+bool wlansap_validate_channel_post_csa(mac_handle_t mac_handle,
+				       struct sap_context *sap_ctx)
+{
+	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
+
+	if (((!sap_ctx->acs_cfg || !sap_ctx->acs_cfg->acs_mode) &&
+	     (!policy_mgr_restrict_sap_on_unsafe_chan(mac_ctx->psoc) ||
+	      target_psoc_get_sap_coex_fixed_chan_cap(
+		      wlan_psoc_get_tgt_if_handle(mac_ctx->psoc)))) ||
+	    (policy_mgr_is_sap_freq_allowed(mac_ctx->psoc,
+				wlan_vdev_mlme_get_opmode(sap_ctx->vdev),
+				sap_ctx->chan_freq) &&
+	     !wlan_reg_is_disable_for_pwrmode(mac_ctx->pdev, sap_ctx->chan_freq,
+					      REG_CURRENT_PWR_MODE)))
+		return true;
+	sap_debug("sap vdev %d on unsafe ch freq %d",
+		  sap_ctx->sessionId, sap_ctx->chan_freq);
+
+	return false;
+}
+
+/**
+ * sap_fsm_state_starting() - utility function called from sap fsm
+ * @sap_ctx: SAP context
+ * @sap_event: SAP event buffer
+ * @mac_ctx: global MAC context
+ * @mac_handle: Opaque handle to the global MAC context
+ *
+ * This function is called for state transition from "SAP_STARTING"
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS sap_fsm_state_starting(struct sap_context *sap_ctx,
+					 struct sap_sm_event *sap_event,
+					 struct mac_context *mac_ctx,
+					 mac_handle_t mac_handle)
+{
+	uint32_t msg = sap_event->event;
+	struct csr_roam_info *roam_info =
+		(struct csr_roam_info *) (sap_event->params);
+	tSapDfsInfo *sap_dfs_info;
+	QDF_STATUS qdf_status = QDF_STATUS_E_FAILURE;
+	uint8_t is_dfs = false;
+	uint32_t sap_chan_freq;
+	uint32_t ch_cfreq1 = 0;
+	enum reg_wifi_band band;
+	eSapDfsCACState_t cac_state = eSAP_DFS_DO_NOT_SKIP_CAC;
+	bool is_valid_ap_assist = false, is_dfs_owner = false;
+
+	if (msg == eSAP_MAC_START_BSS_SUCCESS) {
+		/*
+		 * Update sap_ctx->ch_params from vdev to make up with any BW
+		 * change in lower layer
+		 */
+		sap_check_and_update_vdev_ch_params(sap_ctx);
+
+		/*
+		 * Transition from SAP_STARTING to SAP_STARTED
+		 * (both without substates)
+		 */
+		sap_ctx->fsm_state = SAP_STARTED;
+		sap_debug("sap_fsm: vdev %d: SAP_STARTING => SAP_STARTED, freq %d ch_width %d",
+			  sap_ctx->vdev_id, sap_ctx->chan_freq,
+			  sap_ctx->ch_params.ch_width);
+
+		if (sap_ctx->is_chan_change_inprogress) {
+			/* SAP channel change request processing is completed */
+			qdf_status = sap_signal_hdd_event(sap_ctx, roam_info,
+						eSAP_CHANNEL_CHANGE_EVENT,
+						(void *)eSAP_STATUS_SUCCESS);
+			sap_ctx->is_chan_change_inprogress = false;
+		} else {
+			sap_debug("vdev %d notify hostapd about chan freq selection: %d",
+				  sap_ctx->vdev_id, sap_ctx->chan_freq);
+			qdf_status =
+				sap_signal_hdd_event(sap_ctx, roam_info,
+						     eSAP_CHANNEL_CHANGE_EVENT,
+						     (void *)eSAP_STATUS_SUCCESS);
+			/* Action code for transition */
+			qdf_status = sap_signal_hdd_event(sap_ctx, roam_info,
+					eSAP_START_BSS_EVENT,
+					(void *) eSAP_STATUS_SUCCESS);
+		}
+		sap_chan_freq = sap_ctx->chan_freq;
+		band = wlan_reg_freq_to_band(sap_ctx->chan_freq);
+		if (sap_ctx->ch_params.center_freq_seg1)
+			ch_cfreq1 = wlan_reg_chan_band_to_freq(
+					mac_ctx->pdev,
+					sap_ctx->ch_params.center_freq_seg1,
+					BIT(band));
+
+		/*
+		 * The upper layers have been informed that AP is up and
+		 * running, however, the AP is still not beaconing, until
+		 * CAC is done if the operating channel is DFS
+		 */
+		if (sap_ctx->ch_params.ch_width == CH_WIDTH_160MHZ) {
+			struct ch_params ch_params = {0};
+
+			wlan_reg_set_create_punc_bitmap(&ch_params, true);
+			ch_params.ch_width = CH_WIDTH_160MHZ;
+			is_dfs =
+			wlan_reg_get_5g_bonded_channel_state_for_pwrmode(mac_ctx->pdev,
+									 sap_chan_freq,
+									 &ch_params,
+									 REG_CURRENT_PWR_MODE) ==
+			CHANNEL_STATE_DFS;
+		} else if (sap_ctx->ch_params.ch_width == CH_WIDTH_80P80MHZ) {
+			if (wlan_reg_get_channel_state_for_pwrmode(
+							mac_ctx->pdev,
+							sap_chan_freq,
+							REG_CURRENT_PWR_MODE) ==
+			    CHANNEL_STATE_DFS ||
+			    wlan_reg_get_channel_state_for_pwrmode(
+							mac_ctx->pdev,
+							ch_cfreq1,
+							REG_CURRENT_PWR_MODE) ==
+					CHANNEL_STATE_DFS)
+				is_dfs = true;
+		} else {
+			/* Indoor channels are also marked DFS, therefore
+			 * check if the channel has REGULATORY_CHAN_RADAR
+			 * channel flag to identify if the channel is DFS
+			 */
+			if (wlan_reg_is_dfs_for_freq(mac_ctx->pdev,
+						     sap_chan_freq))
+				is_dfs = true;
+		}
+		if (WLAN_REG_IS_6GHZ_CHAN_FREQ(sap_ctx->chan_freq))
+			is_dfs = false;
+
+		if (is_dfs && wlan_p2p_is_vdev_wfd_r2_mode(sap_ctx->vdev)) {
+			wlan_p2p_get_ap_assist_dfs_params(sap_ctx->vdev,
+							  &is_dfs_owner,
+							  &is_valid_ap_assist,
+							  NULL, NULL,
+							  NULL, NULL);
+			if (!is_dfs_owner && is_valid_ap_assist)
+				is_dfs = false;
+		}
+
+		sap_debug("vdev %d freq %d, is_dfs %d is_dfs_owner %d is_valid_ap_assist %d",
+			  sap_ctx->vdev_id, sap_ctx->chan_freq, is_dfs,
+			  is_dfs_owner, is_valid_ap_assist);
+
+		if (is_dfs) {
+			sap_dfs_info = &mac_ctx->sap.SapDfsInfo;
+			if (sap_plus_sap_cac_skip(mac_ctx, sap_ctx,
+						  sap_chan_freq))
+				cac_state = eSAP_DFS_SKIP_CAC;
+			if ((false == sap_dfs_info->ignore_cac) &&
+			    (cac_state == eSAP_DFS_DO_NOT_SKIP_CAC) &&
+			    !wlan_pre_cac_complete_get(sap_ctx->vdev) &&
+			    policy_mgr_get_dfs_master_dynamic_enabled(
+					mac_ctx->psoc,
+					sap_ctx->sessionId)) {
+				sap_ctx->fsm_state = SAP_STARTING;
+				sap_debug("sap_fsm: vdev %d: SAP_STARTED => SAP_STARTING to start cac timer",
+					  sap_ctx->vdev_id);
+				qdf_status = sap_fsm_cac_start(sap_ctx, mac_ctx,
+							       mac_handle);
+			} else {
+				sap_debug("vdev %d skip cac timer",
+					  sap_ctx->vdev_id);
+				sap_ctx->sap_radar_found_status = false;
+				/*
+				 * If hostapd starts AP on dfs channel,
+				 * hostapd will wait for CAC START/CAC END
+				 * event and finish AP start process.
+				 * If we skip CAC timer, we will need to
+				 * indicate the CAC event even though driver
+				 * doesn't perform CAC.
+				 */
+				sap_propagate_cac_events(sap_ctx);
+
+				wlansap_start_beacon_req(sap_ctx);
+			}
+		}
+	} else if (msg == eSAP_MAC_START_FAILS ||
+		 msg == eSAP_HDD_STOP_INFRA_BSS) {
+			qdf_status = sap_fsm_handle_start_failure(sap_ctx, msg,
+								  mac_handle);
+	} else if (msg == eSAP_OPERATING_CHANNEL_CHANGED) {
+		/* The operating channel has changed, update hostapd */
+		sap_ctx->chan_freq = mac_ctx->sap.SapDfsInfo.target_chan_freq;
+
+		sap_ctx->fsm_state = SAP_STARTED;
+		sap_debug("sap_fsm: vdev %d: SAP_STARTING => SAP_STARTED",
+			  sap_ctx->vdev_id);
+
+		/* Indicate change in the state to upper layers */
+		qdf_status = sap_signal_hdd_event(sap_ctx, roam_info,
+				  eSAP_START_BSS_EVENT,
+				  (void *)eSAP_STATUS_SUCCESS);
+	} else if (msg == eSAP_DFS_CHANNEL_CAC_RADAR_FOUND) {
+		qdf_status = sap_fsm_handle_radar_during_cac(sap_ctx, mac_ctx);
+	} else if (msg == eSAP_DFS_CHANNEL_CAC_END) {
+		if (sap_ctx->vdev &&
+		    wlan_util_vdev_mgr_get_cac_timeout_for_vdev(sap_ctx->vdev)) {
+			qdf_status = sap_cac_end_notify(mac_handle, roam_info);
+		} else {
+			sap_debug("vdev %d cac duration is zero",
+				  sap_ctx->vdev_id);
+			qdf_status = QDF_STATUS_SUCCESS;
+		}
+	} else if (msg == eSAP_DFS_CHANNEL_CAC_START) {
+		if (sap_ctx->is_chan_change_inprogress) {
+			sap_signal_hdd_event(sap_ctx,
+					     NULL,
+					     eSAP_CHANNEL_CHANGE_EVENT,
+					     (void *)eSAP_STATUS_SUCCESS);
+			sap_ctx->is_chan_change_inprogress = false;
+		}
+		qdf_status = sap_fsm_cac_start(sap_ctx, mac_ctx, mac_handle);
+	} else {
+		sap_err("sap_fsm: vdev %d: SAP_STARTING, invalid event %d",
+			sap_ctx->vdev_id, msg);
+	}
+
+	return qdf_status;
+}
+
 /**
  * sap_fsm_state_started() - utility function called from sap fsm
  * @sap_ctx: SAP context
@@ -3758,8 +4134,9 @@ static QDF_STATUS sap_fsm_state_started(struct sap_context *sap_ctx,
 		 * Transition from SAP_STARTED to SAP_STOPPING
 		 * (both without substates)
 		 */
-		sap_debug("from state %s => %s", "SAP_STARTED", "SAP_STOPPING");
 		sap_ctx->fsm_state = SAP_STOPPING;
+		sap_debug("sap_fsm: vdev %d: SAP_STARTED => SAP_STOPPING",
+			  sap_ctx->vdev_id);
 		qdf_status = sap_goto_stopping(sap_ctx);
 	} else if (eSAP_DFS_CHNL_SWITCH_ANNOUNCEMENT_START == msg) {
 		uint8_t intf;
@@ -3809,8 +4186,8 @@ static QDF_STATUS sap_fsm_state_started(struct sap_context *sap_ctx,
 			}
 		}
 	} else {
-		sap_err("in state %s, invalid event msg %d", "SAP_STARTED",
-			 msg);
+		sap_err("sap_fsm: vdev %d: SAP_STARTED, invalid event %d",
+			sap_ctx->vdev_id, msg);
 	}
 
 	return qdf_status;
@@ -3821,6 +4198,7 @@ static QDF_STATUS sap_fsm_state_started(struct sap_context *sap_ctx,
  * @sap_ctx: SAP context
  * @sap_event: SAP event buffer
  * @mac_ctx: global MAC context
+ * @mac_handle: Opaque handle to the global MAC context
  *
  * This function is called for state transition from "SAP_STOPPING"
  *
@@ -3840,8 +4218,9 @@ sap_fsm_state_stopping(struct sap_context *sap_ctx,
 		 * Transition from SAP_STOPPING to SAP_INIT
 		 * (both without substates)
 		 */
-		sap_debug("from state %s => %s", "SAP_STOPPING", "SAP_INIT");
 		sap_ctx->fsm_state = SAP_INIT;
+		sap_debug("sap_fsm: vdev %d: SAP_STOPPING => SAP_INIT",
+			  sap_ctx->vdev_id);
 
 		/* Close the SME session */
 		qdf_status = sap_signal_hdd_event(sap_ctx, NULL,
@@ -3852,11 +4231,12 @@ sap_fsm_state_stopping(struct sap_context *sap_ctx,
 		 * In case the SAP is already in stopping case and
 		 * we get a STOP request, return success.
 		 */
-		sap_debug("SAP already in Stopping state");
+		sap_debug("vdev %d SAP already in Stopping state",
+			  sap_ctx->vdev_id);
 		qdf_status = QDF_STATUS_SUCCESS;
 	} else {
-		sap_err("in state %s, invalid event msg %d", "SAP_STOPPING",
-			 msg);
+		sap_err("sap_fsm: vdev %d: SAP_STOPPING, invalid event %d",
+			sap_ctx->vdev_id, msg);
 	}
 
 	return qdf_status;
@@ -3891,7 +4271,8 @@ QDF_STATUS sap_fsm(struct sap_context *sap_ctx, struct sap_sm_event *sap_event)
 	}
 	mac_handle = MAC_HANDLE(mac_ctx);
 
-	sap_debug("state=%d handle event=%d", state_var, msg);
+	sap_debug("vdev %d: state %d event %d", sap_ctx->vdev_id, state_var,
+		  msg);
 
 	switch (state_var) {
 	case SAP_INIT:
@@ -4137,6 +4518,13 @@ void sap_dump_acs_channel(struct sap_acs_cfg *acs_cfg)
 }
 
 #ifdef SOFTAP_CHANNEL_RANGE
+
+/*
+ * 4 char for Freq, 3 char for normalize factor, 2 for bracket, 1 for space and
+ * 1 for EOS.
+ */
+#define SAP_FREQ_NORMALIZE_FACTOR_LEN 11
+
 /**
  * sap_get_freq_list() - get the list of channel frequency
  * @sap_ctx: sap context
@@ -4165,9 +4553,11 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 	struct acs_weight *weight_list;
 	struct acs_weight_range *range_list;
 	bool freq_present_in_list = false;
-	uint8_t i;
+	uint8_t i, range_num_chan = 0, weight_num_chan = 0;
 	bool srd_chan_enabled;
 	enum QDF_OPMODE vdev_opmode;
+	uint8_t *info, *buffer;
+	uint32_t len = 0, buff_len = 0;
 
 	mac_ctx = sap_get_mac_context();
 	if (!mac_ctx) {
@@ -4188,15 +4578,14 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 	end_ch_freq = sap_ctx->acs_cfg->end_ch_freq;
 	ch_width = sap_ctx->acs_cfg->ch_width;
 
-	sap_debug("startChannel %d, EndChannel %d, ch_width %d, HW:%d",
-		  start_ch_freq, end_ch_freq, ch_width,
-		  sap_ctx->acs_cfg->hw_mode);
-
 	wlansap_extend_to_acs_range(MAC_HANDLE(mac_ctx),
 				    &start_ch_freq, &end_ch_freq,
 				    &band_start_ch, &band_end_ch);
 
-	sap_debug("expanded startChannel %d,EndChannel %d band_start_ch %d, band_end_ch %d",
+	sap_debug("Chan %d -> %d, width %d HW %d, expanded chan %d -> %d, band chan %d -> %d",
+		  sap_ctx->acs_cfg->start_ch_freq,
+		  sap_ctx->acs_cfg->end_ch_freq, ch_width,
+		  sap_ctx->acs_cfg->hw_mode,
 		  start_ch_freq, end_ch_freq, band_start_ch, band_end_ch);
 
 	en_lte_coex = mac_ctx->mlme_cfg->sap_cfg.enable_lte_coex;
@@ -4213,6 +4602,23 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 	if (!list) {
 		*num_ch = 0;
 		*freq_list = NULL;
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	info = qdf_mem_malloc(SAP_MAX_CHANNEL_INFO_LOG);
+	if (!info) {
+		*num_ch = 0;
+		*freq_list = NULL;
+		qdf_mem_free(list);
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	buffer = qdf_mem_malloc(SAP_MAX_CHANNEL_INFO_LOG);
+	if (!buffer) {
+		*num_ch = 0;
+		*freq_list = NULL;
+		qdf_mem_free(list);
+		qdf_mem_free(info);
 		return QDF_STATUS_E_NOMEM;
 	}
 
@@ -4248,10 +4654,8 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 			if (sap_dfs_is_channel_in_nol_list(
 					sap_ctx,
 					chan_freq,
-					PHY_SINGLE_CHANNEL_CENTERED)) {
-				sap_debug("Ch freq %d in NOL list", chan_freq);
+					PHY_SINGLE_CHANNEL_CENTERED))
 				continue;
-			}
 		}
 		/* Skip DSRC channels */
 		if (wlan_reg_is_dsrc_freq(WLAN_REG_CH_TO_FREQ(loop_count)))
@@ -4275,11 +4679,7 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 					WLAN_REG_CH_TO_FREQ(loop_count))) {
 			if (!dfs_master_enable)
 				continue;
-			if (wlansap_dcs_is_wlan_interference_mitigation_enabled(
-								sap_ctx))
-				sap_debug("dfs chan_freq %d added when dcs enabled",
-					  WLAN_REG_CH_TO_FREQ(loop_count));
-			else if (policy_mgr_disallow_mcc(
+			if (policy_mgr_disallow_mcc(
 					mac_ctx->psoc,
 					WLAN_REG_CH_TO_FREQ(loop_count)))
 				continue;
@@ -4295,12 +4695,10 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 						       &srd_chan_enabled);
 
 		if (!srd_chan_enabled &&
-		    wlan_reg_is_etsi13_srd_chan_for_freq(mac_ctx->pdev,
-					WLAN_REG_CH_TO_FREQ(loop_count))) {
-			sap_debug("vdev opmode %d not allowed on SRD freq %d",
-				  vdev_opmode, WLAN_REG_CH_TO_FREQ(loop_count));
+		    wlan_reg_is_etsi_srd_chan_for_freq(
+					mac_ctx->pdev,
+					WLAN_REG_CH_TO_FREQ(loop_count)))
 			continue;
-		}
 
 		/* Check if the freq is present in range list */
 		for (i = 0; i < mac_ctx->mlme_cfg->acs.num_weight_range; i++) {
@@ -4308,8 +4706,17 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 			    chan_freq <= range_list[i].end_freq) {
 				normalize_factor =
 					range_list[i].normalize_weight;
-				sap_debug("Range list, freq %d normalize weight factor %d",
-					  chan_freq, normalize_factor);
+
+				len += qdf_scnprintf(info + len, SAP_MAX_CHANNEL_INFO_LOG - len,
+						     "%d[%d] ", chan_freq,
+						     normalize_factor);
+				range_num_chan++;
+				if (len >= SAP_MAX_CHANNEL_INFO_LOG - SAP_FREQ_NORMALIZE_FACTOR_LEN) {
+					sap_nofl_debug("ACS Range Freq Normalize factor(%d): %s",
+						       range_num_chan, info);
+					len = 0;
+					range_num_chan = 0;
+				}
 				freq_present_in_list = true;
 			}
 		}
@@ -4320,16 +4727,25 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 			if (chan_freq == weight_list[i].chan_freq) {
 				normalize_factor =
 					weight_list[i].normalize_weight;
-				sap_debug("freq %d normalize weight factor %d",
-					  chan_freq, normalize_factor);
 				freq_present_in_list = true;
+
+				len += qdf_scnprintf(
+						buffer + buff_len,
+						SAP_MAX_CHANNEL_INFO_LOG - buff_len,
+						"%d[%d] ", chan_freq,
+						normalize_factor);
+				weight_num_chan++;
+				if (len >= SAP_MAX_CHANNEL_INFO_LOG - SAP_FREQ_NORMALIZE_FACTOR_LEN) {
+					sap_nofl_debug("ACS Freq Normalize factor(%d): %s",
+						       weight_num_chan, buffer);
+					buff_len = 0;
+					weight_num_chan = 0;
+				}
 			}
 		}
 
 		/* This would mean that the user does not want this freq */
 		if (freq_present_in_list && !normalize_factor) {
-			sap_debug("chan_freq %d ecluded normalize weight 0",
-				  chan_freq);
 			freq_present_in_list = false;
 			continue;
 		}
@@ -4350,22 +4766,28 @@ static QDF_STATUS sap_get_freq_list(struct sap_context *sap_ctx,
 				list[ch_count] =
 					WLAN_REG_CH_TO_FREQ(loop_count);
 				ch_count++;
-				sap_debug("%d %d added to ACS ch range",
-					  ch_count, ch_freq);
-			} else {
-				sap_debug("%d %d skipped from ACS ch range",
-					  ch_count, ch_freq);
 			}
 		} else {
 			list[ch_count] = WLAN_REG_CH_TO_FREQ(loop_count);
 			ch_count++;
-			sap_debug("%d added to ACS ch range", ch_count);
 		}
 #else
 		list[ch_count] = WLAN_REG_CH_TO_FREQ(loop_count);
 		ch_count++;
 #endif
 	}
+
+	if (len)
+		sap_nofl_debug("ACS Range Freq Normalize factor(%d): %s",
+			       range_num_chan, info);
+
+	if (buff_len)
+		sap_nofl_debug("ACS Freq Normalize factor(%d): %s",
+			       weight_num_chan, buffer);
+
+	qdf_mem_free(buffer);
+	qdf_mem_free(info);
+
 	if (!ch_count) {
 		sap_info("No active channels present for the current region");
 		/*
@@ -4421,8 +4843,13 @@ qdf_freq_t sap_indicate_radar(struct sap_context *sap_ctx)
 	if (sap_ctx->fsm_state == SAP_STARTED)
 		mac->sap.SapDfsInfo.csaIERequired = true;
 
-	if (mac->mlme_cfg->dfs_cfg.dfs_disable_channel_switch)
+	if (mac->mlme_cfg->dfs_cfg.dfs_disable_channel_switch) {
+		mac->sap.SapDfsInfo.new_chanWidth =
+					sap_ctx->ch_params.ch_width;
+		sap_debug("DFS channel switch disabled, CSA to same ch %d wd %d",
+			  sap_ctx->chan_freq, sap_ctx->ch_params.ch_width);
 		return sap_ctx->chan_freq;
+	}
 
 	/* set the Radar Found flag in SapDfsInfo */
 	sap_ctx->sap_radar_found_status = true;
@@ -4700,7 +5127,7 @@ bool is_concurrent_sap_ready_for_channel_change(mac_handle_t mac_handle,
 /**
  * sap_is_conc_sap_doing_scc_dfs() - check if conc SAPs are doing SCC DFS
  * @mac_handle: Opaque handle to the global MAC context
- * @sap_context: current SAP persona's channel
+ * @given_sapctx: current SAP persona's channel
  *
  * If provided SAP's channel is DFS then Loop through each SAP or GO persona and
  * check if other beaconing entity's channel is same DFS channel. If they are
@@ -4749,6 +5176,25 @@ bool sap_is_conc_sap_doing_scc_dfs(mac_handle_t mac_handle,
 
 	return false;
 }
+
+#ifdef WLAN_FEATURE_11BE_MLO
+static void
+sap_build_rnrie_config(struct start_bss_config *sap_bss_cfg,
+		       struct sap_config *config)
+{
+	/* RNRIE */
+	sap_bss_cfg->rnrie.length = config->rnrielen;
+	if (config->rnrielen)
+		qdf_mem_copy(sap_bss_cfg->rnrie.rnriedata,
+			     config->rnrie, config->rnrielen);
+}
+#else
+static void
+sap_build_rnrie_config(struct start_bss_config *sap_bss_cfg,
+		       struct sap_config *config)
+{
+}
+#endif
 
 /**
  * sap_build_start_bss_config() - Fill the start bss request for SAP
@@ -4837,6 +5283,7 @@ sap_build_start_bss_config(struct start_bss_config *sap_bss_cfg,
 		sap_bss_cfg->extendedRateSet.numRates =
 				config->extended_rates.numRates;
 	}
+	sap_build_rnrie_config(sap_bss_cfg, config);
 
 	return;
 }

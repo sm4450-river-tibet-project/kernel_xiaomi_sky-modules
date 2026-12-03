@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2019 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,7 +18,7 @@
  */
 
 /**
- * DOC : wlan_hdd_he.c
+ * DOC: wlan_hdd_he.c
  *
  * WLAN Host Device Driver file for 802.11ax (High Efficiency) support.
  *
@@ -33,6 +33,8 @@
 #include "spatial_reuse_ucfg_api.h"
 #include "cdp_txrx_host_stats.h"
 #include "wlan_policy_mgr_i.h"
+#include "wlan_objmgr_vdev_obj.h"
+#include "wlan_hdd_object_manager.h"
 
 const struct nla_policy
 wlan_hdd_sr_policy[QCA_WLAN_VENDOR_ATTR_SR_MAX + 1] = {
@@ -74,6 +76,7 @@ void hdd_update_tgt_he_cap(struct hdd_context *hdd_ctx,
 		hdd_err("unable to get tx_bfee_ant_supp");
 
 	he_cap_ini.bfee_sts_lt_80 = value;
+	he_cap_ini.bfee_sts_gt_80 = value;
 	sme_update_tgt_he_cap(hdd_ctx->mac_handle, cfg, &he_cap_ini);
 
 	ucfg_mlme_update_tgt_he_cap(hdd_ctx->psoc, cfg);
@@ -186,8 +189,7 @@ __wlan_hdd_cfg80211_get_he_cap(struct wiphy *wiphy,
 
 	hdd_info("11AX: he_supported: %d", he_supported);
 
-	reply_skb = cfg80211_vendor_cmd_alloc_reply_skb(wiphy, nl_buf_len);
-
+	reply_skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(wiphy, nl_buf_len);
 	if (!reply_skb) {
 		hdd_err("Allocate reply_skb failed");
 		return -EINVAL;
@@ -218,13 +220,13 @@ __wlan_hdd_cfg80211_get_he_cap(struct wiphy *wiphy,
 		    he_cap.ppet.ppet16_ppet8_ru3_ru0))
 		goto nla_put_failure;
 end:
-	ret = cfg80211_vendor_cmd_reply(reply_skb);
+	ret = wlan_cfg80211_vendor_cmd_reply(reply_skb);
 	hdd_exit();
 	return ret;
 
 nla_put_failure:
 	hdd_err("nla put fail");
-	kfree_skb(reply_skb);
+	wlan_cfg80211_vendor_free_skb(reply_skb);
 	return -EINVAL;
 }
 
@@ -291,17 +293,22 @@ hdd_sr_event_convert_operation(enum sr_osif_operation sr_osif_oper,
 	return status;
 }
 
-static QDF_STATUS hdd_sr_pack_conc_event(struct sk_buff *skb,
+static QDF_STATUS hdd_sr_pack_suspend_resume_event(
+					 struct sk_buff *skb,
 					 enum qca_wlan_sr_operation sr_nl_oper,
-					 enum qca_wlan_sr_reason_code sr_nl_rc)
+					 enum qca_wlan_sr_reason_code sr_nl_rc,
+					 uint8_t srg_max_pd_offset,
+					 uint8_t srg_min_pd_offset,
+					 uint8_t non_srg_max_pd_offset)
 {
 	struct nlattr *attr;
 	QDF_STATUS status = QDF_STATUS_E_FAULT;
 
-	if (sr_nl_rc != QCA_WLAN_SR_REASON_CODE_CONCURRENCY ||
-	    (sr_nl_oper != QCA_WLAN_SR_OPERATION_SR_SUSPEND &&
-	     sr_nl_oper != QCA_WLAN_SR_OPERATION_SR_RESUME)) {
-		hdd_err("SR concurrency operation is invalid");
+	if (((sr_nl_rc != QCA_WLAN_SR_REASON_CODE_CONCURRENCY) &&
+	     (sr_nl_rc != QCA_WLAN_SR_REASON_CODE_ROAMING)) ||
+	    ((sr_nl_oper != QCA_WLAN_SR_OPERATION_SR_SUSPEND) &&
+	     (sr_nl_oper != QCA_WLAN_SR_OPERATION_SR_RESUME))) {
+		hdd_err("SR operation is invalid");
 		status = QDF_STATUS_E_INVAL;
 		goto sr_events_end;
 	}
@@ -322,6 +329,30 @@ static QDF_STATUS hdd_sr_pack_conc_event(struct sk_buff *skb,
 		hdd_err("failed to put attr SR Reascon Code");
 		goto sr_events_end;
 	}
+	if (sr_nl_rc == QCA_WLAN_SR_REASON_CODE_ROAMING &&
+	    sr_nl_oper == QCA_WLAN_SR_OPERATION_SR_RESUME) {
+		if (nla_put_u32(
+			skb,
+			QCA_WLAN_VENDOR_ATTR_SR_PARAMS_SRG_OBSS_PD_MIN_OFFSET,
+			srg_min_pd_offset)) {
+			hdd_err("srg_pd_min_offset put fail");
+			goto sr_events_end;
+		}
+		if (nla_put_u32(
+			skb,
+			QCA_WLAN_VENDOR_ATTR_SR_PARAMS_SRG_OBSS_PD_MAX_OFFSET,
+			srg_max_pd_offset)) {
+			hdd_err("srg_pd_min_offset put fail");
+			goto sr_events_end;
+		}
+		if (nla_put_u32(
+		      skb,
+		      QCA_WLAN_VENDOR_ATTR_SR_PARAMS_NON_SRG_OBSS_PD_MAX_OFFSET,
+		      non_srg_max_pd_offset)) {
+			hdd_err("non_srg_pd_offset put fail");
+			goto sr_events_end;
+		}
+	}
 	status = QDF_STATUS_SUCCESS;
 	nla_nest_end(skb, attr);
 
@@ -339,21 +370,29 @@ static void hdd_sr_osif_events(struct wlan_objmgr_vdev *vdev,
 	struct sk_buff *skb;
 	uint32_t idx = QCA_NL80211_VENDOR_SUBCMD_SR_INDEX;
 	uint32_t len = NLMSG_HDRLEN;
+	uint8_t non_srg_max_pd_offset = 0;
+	uint8_t srg_max_pd_offset = 0;
+	uint8_t srg_min_pd_offset = 0;
 	QDF_STATUS status;
 	enum qca_wlan_sr_operation sr_nl_oper;
 	enum qca_wlan_sr_reason_code sr_nl_rc;
+	struct wlan_hdd_link_info *link_info;
 
 	if (!vdev) {
 		hdd_err("Null VDEV");
 		return;
 	}
 
-	adapter = wlan_hdd_get_adapter_from_objmgr(vdev);
-	if (!adapter) {
+	link_info = wlan_hdd_get_link_info_from_objmgr(vdev);
+	if (!link_info) {
 		hdd_err("Null adapter");
 		return;
 	}
 
+	adapter = link_info->adapter;
+	wlan_vdev_mlme_get_srg_pd_offset(vdev, &srg_max_pd_offset,
+					 &srg_min_pd_offset);
+	non_srg_max_pd_offset = wlan_vdev_mlme_get_non_srg_pd_offset(vdev);
 	status = hdd_sr_event_convert_operation(sr_osif_oper, &sr_nl_oper);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Invalid SR Operation: %d", sr_osif_oper);
@@ -370,22 +409,42 @@ static void hdd_sr_osif_events(struct wlan_objmgr_vdev *vdev,
 	switch (sr_nl_oper) {
 	case QCA_WLAN_SR_OPERATION_SR_SUSPEND:
 	case QCA_WLAN_SR_OPERATION_SR_RESUME:
-		if (sr_nl_rc == QCA_WLAN_SR_REASON_CODE_CONCURRENCY) {
+		if (sr_nl_rc == QCA_WLAN_SR_REASON_CODE_CONCURRENCY ||
+		    sr_nl_rc == QCA_WLAN_SR_REASON_CODE_ROAMING) {
 			wiphy = adapter->hdd_ctx->wiphy;
 			wdev = &adapter->wdev;
-			len += nla_total_size(sizeof(uint8_t)) +
-			       nla_total_size(sizeof(uint32_t));
+			/* QCA_WLAN_VENDOR_ATTR_SR_OPERATION */
+			len += nla_total_size(sizeof(uint8_t));
+			/* QCA_WLAN_VENDOR_ATTR_SR_PARAMS_REASON_CODE */
+			len += nla_total_size(sizeof(uint32_t));
+			/* QCA_WLAN_VENDOR_ATTR_SR_PARAMS */
+			len += nla_total_size(0);
+			/*
+			 * In case of resume due to roaming additional config
+			 * params are required to be sent.
+			 */
+			if (sr_nl_rc == QCA_WLAN_SR_REASON_CODE_ROAMING &&
+			    sr_nl_oper == QCA_WLAN_SR_OPERATION_SR_RESUME) {
+				/* SR_PARAMS_SRG_OBSS_PD_MIN_OFFSET */
+				len += nla_total_size(sizeof(int32_t));
+				/* SR_PARAMS_SRG_OBSS_PD_MAX_OFFSET */
+				len += nla_total_size(sizeof(int32_t));
+				/* SR_PARAMS_NON_SRG_OBSS_PD_MAX_OFFSET */
+				len += nla_total_size(sizeof(int32_t));
+			}
 			skb = wlan_cfg80211_vendor_event_alloc(wiphy, wdev,
 							       len, idx,
 							       GFP_KERNEL);
 			if (!skb) {
-				hdd_err("cfg80211_vendor_event_alloc failed");
+				hdd_err("wlan_cfg80211_vendor_event_alloc failed");
 				return;
 			}
-			status = hdd_sr_pack_conc_event(skb, sr_nl_oper,
-							sr_nl_rc);
+			status = hdd_sr_pack_suspend_resume_event(
+					skb, sr_nl_oper, sr_nl_rc,
+					srg_max_pd_offset, srg_min_pd_offset,
+					non_srg_max_pd_offset);
 			if (QDF_IS_STATUS_ERROR(status)) {
-				kfree_skb(skb);
+				wlan_cfg80211_vendor_free_skb(skb);
 				return;
 			}
 
@@ -548,11 +607,12 @@ fail:
 	return -EINVAL;
 }
 
-static int hdd_get_sr_stats(struct hdd_context *hdd_ctx,
+static int hdd_get_sr_stats(struct hdd_context *hdd_ctx, uint8_t mac_id,
 			    struct cdp_pdev_obss_pd_stats_tlv *stats)
 {
 	ol_txrx_soc_handle soc;
 	uint8_t pdev_id;
+	struct cdp_txrx_stats_req req = {0};
 
 	soc = cds_get_context(QDF_MODULE_ID_SOC);
 	if (!soc) {
@@ -560,13 +620,57 @@ static int hdd_get_sr_stats(struct hdd_context *hdd_ctx,
 		return -EINVAL;
 	}
 
+	req.mac_id = mac_id;
 	pdev_id = wlan_objmgr_pdev_get_pdev_id(hdd_ctx->pdev);
-	cdp_get_pdev_obss_pd_stats(soc, pdev_id, stats);
+	cdp_get_pdev_obss_pd_stats(soc, pdev_id, stats, &req);
 	if (!stats) {
 		hdd_err("invalid stats");
 		return -EINVAL;
 	}
 	return 0;
+}
+
+static int hdd_clear_sr_stats(struct hdd_context *hdd_ctx, uint8_t mac_id)
+{
+	QDF_STATUS status;
+	ol_txrx_soc_handle soc;
+	uint8_t pdev_id;
+	struct cdp_txrx_stats_req req = {0};
+
+	soc = cds_get_context(QDF_MODULE_ID_SOC);
+	if (!soc) {
+		hdd_err("invalid soc");
+		return -EINVAL;
+	}
+
+	req.mac_id = mac_id;
+	pdev_id = wlan_objmgr_pdev_get_pdev_id(hdd_ctx->pdev);
+	status = cdp_clear_pdev_obss_pd_stats(soc, pdev_id, &req);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Unable to clear stats");
+		return -EAGAIN;
+	}
+	return 0;
+}
+
+/**
+ * hdd_check_mode_support_for_sr: Check if SR allowed or not
+ * @adapter: hdd adapter
+ * @sr_ctrl: sr ctrl ie
+ *
+ * Return: true if provided mode supports SR else flase
+ */
+static bool hdd_check_mode_support_for_sr(struct hdd_adapter *adapter,
+					  uint8_t sr_ctrl)
+{
+	if ((adapter->device_mode == QDF_STA_MODE) &&
+	    (!hdd_cm_is_vdev_connected(adapter->deflink) ||
+	    ((sr_ctrl & NON_SRG_PD_SR_DISALLOWED) &&
+	    !(sr_ctrl & SRG_INFO_PRESENT)))) {
+		hdd_err("mode %d doesn't supports SR", adapter->device_mode);
+		return false;
+	}
+	return true;
 }
 
 /**
@@ -586,40 +690,44 @@ static int __wlan_hdd_cfg80211_sr_operations(struct wiphy *wiphy,
 	QDF_STATUS status;
 	uint32_t id;
 	bool is_sr_enable = false;
-	int32_t pd_threshold = 0;
+	bool non_srg_sr_disallowed = false, srg_info_present = false;
+	int32_t srg_pd_threshold = 0;
+	int32_t non_srg_pd_threshold = 0;
 	uint8_t sr_he_siga_val15_allowed = true;
-	uint8_t pdev_id, sr_ctrl, non_srg_max_pd_offset;
+	uint8_t mac_id, sr_ctrl, non_srg_max_pd_offset;
 	uint8_t srg_min_pd_offset = 0, srg_max_pd_offset = 0;
 	uint32_t nl_buf_len;
 	int ret;
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	struct wlan_objmgr_vdev *vdev;
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_SR_MAX + 1];
-	struct nlattr *tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_MAX + 1];
+	struct nlattr *tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_MAX + 1] = {0};
 	enum qca_wlan_sr_operation sr_oper;
 	struct nlattr *sr_oper_attr;
 	struct nlattr *sr_param_attr;
 	struct sk_buff *skb;
 	struct cdp_pdev_obss_pd_stats_tlv stats;
-	ol_txrx_soc_handle soc;
 	uint8_t sr_device_modes;
 
 	hdd_enter_dev(wdev->netdev);
+
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret)
+		return ret;
+
 	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam() ||
 	    QDF_GLOBAL_MONITOR_MODE == hdd_get_conparam()) {
 		hdd_err("Command not allowed in FTM or Monitor mode");
 		return -EPERM;
 	}
 
-	sr_ctrl = wlan_vdev_mlme_get_sr_ctrl(adapter->vdev);
-	if ((adapter->device_mode == QDF_STA_MODE) &&
-	    (!ucfg_cm_is_vdev_connected(adapter->vdev) ||
-	     !(sr_ctrl && ((sr_ctrl & NON_SRG_PD_SR_DISALLOWED) ||
-	     !(sr_ctrl & SRG_INFO_PRESENT))))) {
-		hdd_err("station is not connected to AP that supports SR");
-		return -EPERM;
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink,
+					   WLAN_HDD_ID_OBJ_MGR);
+	if (!vdev) {
+		hdd_err("Null VDEV");
+		return -EINVAL;
 	}
-
 	/**
 	 * Reject command if SR concurrency is not allowed and
 	 * only STA mode is set in ini to enable SR.
@@ -628,58 +736,89 @@ static int __wlan_hdd_cfg80211_sr_operations(struct wiphy *wiphy,
 	if (!(sr_device_modes & (1 << adapter->device_mode))) {
 		hdd_debug("SR operation not allowed for mode %d",
 			  adapter->device_mode);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto exit;
 	}
 
-	ret = wlan_hdd_validate_context(hdd_ctx);
-	if (0 != ret)
-		return ret;
 	if (hdd_ctx->driver_status == DRIVER_MODULES_CLOSED) {
 		hdd_err("Driver Modules are closed");
-		return -EINVAL;
+		ret = -EINVAL;
+		goto exit;
 	}
 	if (!sme_is_feature_supported_by_fw(DOT11AX)) {
 		hdd_err("11AX is not supported");
-		return -EINVAL;
+		ret = -EINVAL;
+		goto exit;
+	}
+	status = ucfg_spatial_reuse_operation_allowed(hdd_ctx->psoc, vdev);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("SR operations not allowed status: %u", status);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_HDD_ID_OBJ_MGR);
+		return qdf_status_to_os_return(status);
 	}
 	if (wlan_cfg80211_nla_parse(tb, QCA_WLAN_VENDOR_ATTR_SR_MAX, data,
 				    data_len, wlan_hdd_sr_policy)) {
 		hdd_err("invalid attr");
-		return -EINVAL;
+		ret = -EINVAL;
+		goto exit;
 	}
+
 	id = QCA_WLAN_VENDOR_ATTR_SR_OPERATION;
 	sr_oper_attr = tb[id];
-
 	if (!sr_oper_attr) {
 		hdd_err("SR operation not specified");
-		return -EINVAL;
+		ret = -EINVAL;
+		goto exit;
 	}
 
 	sr_oper = nla_get_u8(sr_oper_attr);
 	hdd_debug("SR Operation 0x%x", sr_oper);
 
-	ucfg_spatial_reuse_get_sr_config(adapter->vdev, &sr_ctrl,
-					 &non_srg_max_pd_offset, &is_sr_enable);
+	ucfg_spatial_reuse_get_sr_config(vdev, &sr_ctrl, &non_srg_max_pd_offset,
+					 &is_sr_enable);
+
+	if (!hdd_check_mode_support_for_sr(adapter, sr_ctrl) &&
+	    (sr_oper != QCA_WLAN_SR_OPERATION_GET_PARAMS)) {
+		hdd_err("SR operation not allowed, sr_ctrl = %x, mode = %d",
+			sr_ctrl, adapter->device_mode);
+		ret = -EINVAL;
+		goto exit;
+	}
 
 	if (sr_oper != QCA_WLAN_SR_OPERATION_SR_ENABLE && !is_sr_enable) {
 		hdd_err("SR operation not allowed");
-		return -EINVAL;
+		ret = -EINVAL;
+		goto exit;
 	}
 
 	id = QCA_WLAN_VENDOR_ATTR_SR_PARAMS;
 	sr_param_attr = tb[id];
-	if (sr_param_attr)
+	if (sr_param_attr) {
 		ret = wlan_cfg80211_nla_parse_nested(
 				tb2, QCA_WLAN_VENDOR_ATTR_SR_PARAMS_MAX,
 				sr_param_attr,
 				qca_wlan_vendor_srp_param_policy);
+		if (ret) {
+			hdd_err("sr_param_attr parse failed");
+			goto exit;
+		}
+	}
 	switch (sr_oper) {
 	case QCA_WLAN_SR_OPERATION_SR_ENABLE:
 	case QCA_WLAN_SR_OPERATION_SR_DISABLE:
-		if (sr_oper == QCA_WLAN_SR_OPERATION_SR_ENABLE)
-			is_sr_enable = 1;
-		else
-			is_sr_enable = 0;
+		non_srg_sr_disallowed = sr_ctrl & NON_SRG_PD_SR_DISALLOWED;
+		srg_info_present = sr_ctrl & SRG_INFO_PRESENT;
+
+		if (sr_oper == QCA_WLAN_SR_OPERATION_SR_ENABLE) {
+			is_sr_enable = true;
+		} else {
+			is_sr_enable = false;
+			if (!wlan_vdev_mlme_get_he_spr_enabled(vdev)) {
+				hdd_debug("SR not enabled, reject disable command");
+				ret = -EINVAL;
+				goto exit;
+			}
+		}
 		/**
 		 * As per currenct implementation from userspace same
 		 * PD threshold value is configured for both SRG and
@@ -688,46 +827,102 @@ static int __wlan_hdd_cfg80211_sr_operations(struct wiphy *wiphy,
 		 */
 		if (is_sr_enable &&
 		    tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_SRG_PD_THRESHOLD]) {
-			pd_threshold =
-			nla_get_s32(
-			tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_SRG_PD_THRESHOLD]);
+			if (srg_info_present) {
+				srg_pd_threshold =
+				nla_get_s32(
+				tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_SRG_PD_THRESHOLD]);
+				wlan_vdev_mlme_set_pd_threshold_present(vdev,
+									true);
+			} else {
+				hdd_err("SRG OBSS PD threshold set is disallowed\n");
+				ret = -EINVAL;
+				goto exit;
+			}
 		}
-		hdd_debug("setting sr enable %d with pd threshold %d",
-			  is_sr_enable, pd_threshold);
+
+		if (is_sr_enable &&
+		    tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_NON_SRG_PD_THRESHOLD]) {
+			if (!non_srg_sr_disallowed) {
+				non_srg_pd_threshold =
+				nla_get_s32(
+				tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_NON_SRG_PD_THRESHOLD]);
+				wlan_vdev_mlme_set_pd_threshold_present(vdev,
+									true);
+			} else {
+				hdd_err("non-SRG OBSS PD threshold set is disallowed\n");
+				ret = -EINVAL;
+				goto exit;
+			}
+		}
+
+		if (non_srg_sr_disallowed && !srg_info_present) {
+			hdd_err("Failed to enable SR\n");
+			ret = -EINVAL;
+			goto exit;
+		}
+
+		hdd_debug("setting sr enable %d with pd threshold srg: %d non srg: %d",
+			  is_sr_enable, srg_pd_threshold, non_srg_pd_threshold);
 		/* Set the variables */
-		ucfg_spatial_reuse_set_sr_enable(adapter->vdev, is_sr_enable);
-		status = ucfg_spatial_reuse_setup_req(adapter->vdev,
-						      hdd_ctx->pdev,
+		ucfg_spatial_reuse_set_sr_enable(vdev, is_sr_enable);
+		status = ucfg_spatial_reuse_setup_req(vdev, hdd_ctx->pdev,
 						      is_sr_enable,
-						      pd_threshold);
+						      srg_pd_threshold,
+						      non_srg_pd_threshold);
 		if (status != QDF_STATUS_SUCCESS) {
 			hdd_err("failed to enable Spatial Reuse feature");
-			return -EINVAL;
+			ret = -EINVAL;
+			goto exit;
 		}
 
 		break;
 	case QCA_WLAN_SR_OPERATION_GET_STATS:
-		if (hdd_get_sr_stats(hdd_ctx, &stats))
-			return -EINVAL;
-		nl_buf_len = hdd_get_srp_stats_len();
-		skb = cfg80211_vendor_cmd_alloc_reply_skb(hdd_ctx->wiphy,
-							  nl_buf_len);
-		if (!skb) {
-			hdd_err("cfg80211_vendor_cmd_alloc_reply_skb failed");
-			return -ENOMEM;
+		status = policy_mgr_get_mac_id_by_session_id(
+						hdd_ctx->psoc,
+						adapter->deflink->vdev_id,
+						&mac_id);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err("Failed to get mac_id for vdev_id: %u",
+				adapter->deflink->vdev_id); {
+				ret = -EAGAIN;
+				goto exit;
+			}
 		}
-		if (hdd_add_stats_info(skb, &stats))
-			return -EINVAL;
-		ret = cfg80211_vendor_cmd_reply(skb);
+		if (hdd_get_sr_stats(hdd_ctx, mac_id, &stats)) {
+			ret = -EINVAL;
+			goto exit;
+		}
+		nl_buf_len = hdd_get_srp_stats_len();
+		skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(hdd_ctx->wiphy,
+							       nl_buf_len);
+		if (!skb) {
+			hdd_err("wlan_cfg80211_vendor_cmd_alloc_reply_skb failed");
+			ret = -ENOMEM;
+			goto exit;
+		}
+		if (hdd_add_stats_info(skb, &stats)) {
+			wlan_cfg80211_vendor_free_skb(skb);
+			ret = -EINVAL;
+			goto exit;
+		}
+
+		ret = wlan_cfg80211_vendor_cmd_reply(skb);
 		break;
 	case QCA_WLAN_SR_OPERATION_CLEAR_STATS:
-		soc = cds_get_context(QDF_MODULE_ID_SOC);
-		if (!soc) {
-			hdd_err("invalid soc");
-			return -EINVAL;
+		status = policy_mgr_get_mac_id_by_session_id(
+						hdd_ctx->psoc,
+						adapter->deflink->vdev_id,
+						&mac_id);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err("Failed to get mac_id for vdev_id: %u",
+				adapter->deflink->vdev_id);
+			ret = -EAGAIN;
+			goto exit;
 		}
-		pdev_id = wlan_objmgr_pdev_get_pdev_id(hdd_ctx->pdev);
-		cdp_clear_pdev_obss_pd_stats(soc, pdev_id);
+		if (hdd_clear_sr_stats(hdd_ctx, mac_id)) {
+			ret = -EAGAIN;
+			goto exit;
+		}
 		break;
 	case QCA_WLAN_SR_OPERATION_PSR_AND_NON_SRG_OBSS_PD_PROHIBIT:
 		if (tb2[QCA_WLAN_VENDOR_ATTR_SR_PARAMS_HESIGA_VAL15_ENABLE])
@@ -736,34 +931,48 @@ static int __wlan_hdd_cfg80211_sr_operations(struct wiphy *wiphy,
 			);
 		if (!sr_he_siga_val15_allowed) {
 			hdd_err("invalid sr_he_siga_val15_enable param");
-			return -EINVAL;
+			ret = -EINVAL;
+			goto exit;
 		}
-		ucfg_spatial_reuse_send_sr_prohibit(adapter->vdev,
-						    sr_he_siga_val15_allowed);
+		if (!QDF_IS_STATUS_SUCCESS(ucfg_spatial_reuse_send_sr_prohibit(
+					   vdev, sr_he_siga_val15_allowed))) {
+			hdd_debug("Prohibit command can not be sent");
+			ret = -EINVAL;
+			goto exit;
+		}
 		break;
 	case QCA_WLAN_SR_OPERATION_PSR_AND_NON_SRG_OBSS_PD_ALLOW:
-		ucfg_spatial_reuse_send_sr_prohibit(adapter->vdev, false);
+		if (!QDF_IS_STATUS_SUCCESS(ucfg_spatial_reuse_send_sr_prohibit(
+					   vdev, false))) {
+			hdd_debug("Prohibit command can not be sent");
+			ret = -EINVAL;
+			goto exit;
+		}
 		break;
 	case QCA_WLAN_SR_OPERATION_GET_PARAMS:
-		wlan_vdev_mlme_get_srg_pd_offset(adapter->vdev,
-						 &srg_max_pd_offset,
+		wlan_vdev_mlme_get_srg_pd_offset(vdev, &srg_max_pd_offset,
 						 &srg_min_pd_offset);
 		non_srg_max_pd_offset =
-			wlan_vdev_mlme_get_pd_offset(adapter->vdev);
-		sr_ctrl = wlan_vdev_mlme_get_sr_ctrl(adapter->vdev);
+			wlan_vdev_mlme_get_non_srg_pd_offset(vdev);
+		sr_ctrl = wlan_vdev_mlme_get_sr_ctrl(vdev);
 		nl_buf_len = hdd_get_srp_param_len();
-		skb = cfg80211_vendor_cmd_alloc_reply_skb(hdd_ctx->wiphy,
-							  nl_buf_len);
+		skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(hdd_ctx->wiphy,
+							       nl_buf_len);
 		if (!skb) {
-			hdd_err("cfg80211_vendor_cmd_alloc_reply_skb failed");
-			return -ENOMEM;
+			hdd_err("wlan_cfg80211_vendor_cmd_alloc_reply_skb failed");
+			ret = -ENOMEM;
+			goto exit;
 		}
 		if (hdd_add_param_info(skb, srg_max_pd_offset,
 				       srg_min_pd_offset, non_srg_max_pd_offset,
 				       sr_ctrl,
-				       QCA_WLAN_VENDOR_ATTR_SR_PARAMS))
-			return -EINVAL;
-		ret = cfg80211_vendor_cmd_reply(skb);
+				       QCA_WLAN_VENDOR_ATTR_SR_PARAMS)) {
+			wlan_cfg80211_vendor_free_skb(skb);
+			ret = -EINVAL;
+			goto exit;
+		}
+
+		ret = wlan_cfg80211_vendor_cmd_reply(skb);
 		break;
 	default:
 		hdd_err("Invalid SR Operation");
@@ -772,7 +981,8 @@ static int __wlan_hdd_cfg80211_sr_operations(struct wiphy *wiphy,
 	}
 
 	hdd_exit();
-
+exit:
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_HDD_ID_OBJ_MGR);
 	return ret;
 }
 

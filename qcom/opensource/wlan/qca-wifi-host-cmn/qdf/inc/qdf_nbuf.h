@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -98,17 +98,22 @@
 #define QDF_NBUF_TRAC_DOUBLE_VLAN_IP_OFFSET	22
 /* One dword for IPv4 header size unit */
 #define QDF_NBUF_IPV4_HDR_SIZE_UNIT	4
+#define QDF_NBUF_TRAC_IPV4_TOTAL_LEN_OFFSET 16
+#define QDF_NBUF_TRAC_IPV6_PAYLOAD_LEN_OFFSET 18
 
 /* EAPOL Related MASK */
 #define EAPOL_PACKET_TYPE_OFFSET		15
 #define EAPOL_KEY_INFO_OFFSET			19
 #define EAPOL_PKT_LEN_OFFSET			16
 #define EAPOL_KEY_LEN_OFFSET			21
+#define EAPOL_KEY_DATA_LENGTH_OFFSET		111
+#define EAPOL_WPA_KEY_NONCE_OFFSET		31
 
 #define EAPOL_PACKET_TYPE_EAP                   0
 #define EAPOL_PACKET_TYPE_START                 1
 #define EAPOL_PACKET_TYPE_LOGOFF                2
 #define EAPOL_PACKET_TYPE_KEY                   3
+#define EAPOL_PACKET_TYPE_ASF			4
 
 #define EAPOL_KEY_TYPE_MASK			0x0800
 #define EAPOL_KEY_ENCRYPTED_MASK		0x0010
@@ -124,6 +129,33 @@
 #define QDF_EAP_FAILURE				4
 #define QDF_EAP_INITIATE			5
 #define QDF_EAP_FINISH				6
+
+#define EAP_PACKET_TYPE_ID 0x01
+#define EAP_PACKET_TYPE_EXP 0xFE
+
+#define EAP_EXP_TYPE_WSC_START 0x01
+#define EAP_EXP_TYPE_M1 0x04
+#define EAP_EXP_TYPE_M2 0x05
+#define EAP_EXP_TYPE_M3 0x07
+#define EAP_EXP_TYPE_M4 0x08
+#define EAP_EXP_TYPE_M5 0x09
+#define EAP_EXP_TYPE_M6 0x0A
+#define EAP_EXP_TYPE_M7 0x0B
+#define EAP_EXP_TYPE_M8 0x0C
+#define EAP_EXP_TYPE_WSC_DONE 0x0F
+
+#define EAP_EXP_MSG_OPCODE_OFFSET 0x1E
+#define EAP_EXP_MSG_TYPE_OFFSET 0x29
+
+enum wsc_op_code {
+	WSC_UPNP = 0, /* No OP Code in UPnP transport */
+	WSC_START = 0x01,
+	WSC_ACK = 0x02,
+	WSC_NACK = 0x03,
+	WSC_MSG = 0x04,
+	WSC_DONE = 0x05,
+	WSC_FRAG_ACK = 0x06
+};
 
 /* ARP Related MASK */
 #define QDF_NBUF_PKT_ARP_OPCODE_OFFSET	20
@@ -147,6 +179,14 @@
 #define QDF_NBUF_PKT_TCPOP_ACK			0x10
 #define QDF_NBUF_PKT_TCP_SRC_PORT_OFFSET	34
 #define QDF_NBUF_PKT_TCP_DST_PORT_OFFSET	36
+#define QDF_NBUF_PKT_IPV4_TCP_HDR_LEN_OFFSET 46
+#define QDF_NBUF_PKT_IPV4_TCP_OPCODE_OFFSET 47
+#define QDF_NBUF_PKT_IPV6_TCP_HDR_LEN_OFFSET 66
+#define QDF_NBUF_PKT_IPV6_TCP_OPCODE_OFFSET 67
+#define QDF_NBUF_PKT_TCP_HDR_LEN_MASK 0xF0
+#define QDF_NBUF_PKT_TCP_HDR_LEN_LSB 4
+#define QDF_NBUF_PKT_TCP_HDR_LEN_UNIT 4
+#define QDF_NBUF_PKT_TCP_ACK_MAX_LEN 100
 
 /* DNS Related MASK */
 #define QDF_NBUF_PKT_DNS_OVER_UDP_OPCODE_OFFSET	44
@@ -193,21 +233,37 @@
 #define TSO_DEBUG(fmt, args ...)
 #endif
 
+#define QDF_NBUF_SW_TSO_DEV_SCRATCH_VAL	0xCADB
+
 #define IEEE80211_AMPDU_FLAG    0x01
 
-#ifdef GET_MSDU_AGGREGATION
 #define IEEE80211_AMSDU_FLAG    0x02
-#endif
 
 #define MAX_CHAIN 8
 #define QDF_MON_STATUS_MPDU_FCS_BMAP_NWORDS 8
 
+#define EHT_USER_INFO_LEN 4
+
+#define QDF_NBUF_DOT3_HEADER_SIZE		14
+#define QDF_NBUF_DOT11_LLC_SIZE			8
+#define QDF_NBUF_TRAC_DOT11_TYPE_OFFSET		6
+
+/* The 802.3 header is 14 bytes (Excluding preamble), while the 802.11 LLC
+ * is only 8 bytes.Therefore the offsets has to be adjusted by taking
+ * account for the difference in header and LLC sizes between 802.3
+ * and 802.11 formats.
+ */
+
+#define QDF_ADJUST_OFFSET_DOT3_TO_DOT11(offset) \
+	((offset) - QDF_NBUF_DOT3_HEADER_SIZE + \
+	  QDF_NBUF_DOT11_LLC_SIZE)
+
 /**
- * @qdf_nbuf_queue_t - Platform independent packet queue abstraction
+ * typedef qdf_nbuf_queue_t - Platform independent packet queue abstraction
  */
 typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
 
-/**
+/*
  * This is the length for radiotap, combined length
  * (Mandatory part struct ieee80211_radiotap_header + RADIOTAP_HEADER_LEN)
  * cannot be more than available headroom_sz.
@@ -217,10 +273,10 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
 #define RADIOTAP_TX_FLAGS_LEN (2 + 1)
 #define RADIOTAP_VHT_FLAGS_LEN (12 + 1)
 #define RADIOTAP_HE_FLAGS_LEN (12 + 1)
-#define RADIOTAP_HE_MU_FLAGS_LEN (8 + 1)
+#define RADIOTAP_HE_MU_FLAGS_LEN (12 + 1)
 #define RADIOTAP_HE_MU_OTHER_FLAGS_LEN (18 + 1)
-#define RADIOTAP_U_SIG_FLAGS_LEN (12 + 3)
-#define RADIOTAP_EHT_FLAGS_LEN (32 + 3)
+#define RADIOTAP_U_SIG_FLAGS_LEN (16 + 3)
+#define RADIOTAP_EHT_FLAGS_LEN (60 + 3)
 #define RADIOTAP_FIXED_HEADER_LEN 17
 #define RADIOTAP_HT_FLAGS_LEN 3
 #define RADIOTAP_AMPDU_STATUS_LEN (8 + 3)
@@ -291,6 +347,9 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
  * @reception_type: PPDU reception type
  * @ltf_size: ltf size
  * @tx_status: packet tx status
+ * @mu_dl_ul: MU down or up link, 0 downlink, 1 uplink
+ * @ul_mu_type: MU type
+ * @user_info_skip: user information skip
  * @rx_antenna: rx antenna
  * @vht_flag_values6: VHT flag value6
  * @he_mu_other_flags: HE MU other flag
@@ -299,6 +358,7 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
  * @l_sig_a_info: L_SIG_A value coming in Rx descriptor
  * @l_sig_b_info: L_SIG_B value coming in Rx descriptor
  * @num_eht_user_info_valid: Number of valid EHT user info
+ * @num_eht_all_user_info_valid: Number of all valid EHT user info
  * @rate: Rate in terms 500Kbps
  * @rtap_flags: Bit map of available fields in the radiotap
  * @ant_signal_db: Rx packet RSSI
@@ -311,9 +371,9 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
  * @vht_flag_values3: VHT flag value 3
  * @vht_flag_values4: VHT flag value 4
  * @vht_flag_values5: VHT flag value 5
- * @he_sig_b_common_RU[4]: HE (11ax) common RU assignment index
+ * @he_sig_b_common_RU: HE (11ax) common RU assignment index
  * @rssi_comb: Combined RSSI
- * @rssi[MAX_CHAIN]: 8 bits RSSI per 20Mhz per chain
+ * @rssi: 8 bits RSSI per 20 MHz per chain
  * @duration: 802.11 Duration
  * @frame_control: frame control field
  * @ast_index: AST table hash index
@@ -324,12 +384,14 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
  * @he_per_user_known: HE per user known info
  * @he_flags1: HE flags
  * @he_flags2: HE flags
- * @he_RU[4]: HE RU assignment index
+ * @he_RU: HE RU assignment index
  * @he_data1: HE property of received frame
  * @he_data2: HE property of received frame
  * @he_data3: HE property of received frame
  * @he_data4: HE property of received frame
  * @he_data5: HE property of received frame
+ * @he_data6: HE property of received frame
+ * @ppdu_len: PPDU length
  * @prev_ppdu_id: ppdu_id in previously received message
  * @ppdu_id: Id of the PLCP protocol data unit
  *
@@ -350,6 +412,7 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
  * @usig_mask: U-SIG property of received frame
  * @eht_known: EHT property of received frame
  * @eht_data: EHT property of received frame
+ * @eht_all_user_num: EHT all user number
  * @eht_user_info: EHT USER property of received frame
  * @phyrx_abort: phy aborted undecoded frame indication
  * @phyrx_abort_reason: abort reason in phyrx_abort_request_info
@@ -370,6 +433,7 @@ typedef __qdf_nbuf_queue_t qdf_nbuf_queue_t;
  * @rssi_offset: This offset value will use for RSSI db to dbm conversion
  * @rssi_dbm_conv_support: Rssi dbm conversion support param
  * radiotap header will use userinfo from this structure.
+ * @mon_fcs_cap: monitor fcs capture
  */
 struct mon_rx_status {
 	uint64_t tsft;
@@ -407,7 +471,10 @@ struct mon_rx_status {
 		 add_rtap_ext2 : 1,
 		 reception_type : 4,
 		 ltf_size : 2,
-		 tx_status : 4;
+		 tx_status : 4,
+		 mu_dl_ul : 1,
+		 ul_mu_type : 4,
+		 user_info_skip : 1;
 	uint32_t rx_antenna : 24;
 	uint16_t vht_flag_values6;
 	uint16_t he_mu_other_flags;
@@ -416,6 +483,7 @@ struct mon_rx_status {
 	uint32_t l_sig_a_info;
 	uint32_t l_sig_b_info;
 	uint8_t  num_eht_user_info_valid;
+	uint8_t  num_eht_all_user_info_valid;
 	uint8_t  rate;
 	uint8_t  rtap_flags;
 	uint8_t  ant_signal_db;
@@ -467,8 +535,9 @@ struct mon_rx_status {
 	uint32_t usig_value;
 	uint32_t usig_mask;
 	uint32_t eht_known;
-	uint32_t eht_data[6];
-	uint32_t eht_user_info[4];
+	uint32_t eht_data[9];
+	uint32_t eht_all_user_num;
+	uint32_t eht_user_info[EHT_USER_INFO_LEN];
 #ifdef QCA_UNDECODED_METADATA_SUPPORT
 	uint32_t phyrx_abort:1,
 		 phyrx_abort_reason:8,
@@ -489,6 +558,7 @@ struct mon_rx_status {
 	struct mon_rx_user_status *rx_user_status;
 	int32_t rssi_offset;
 	bool rssi_dbm_conv_support;
+	bool mon_fcs_cap;
 };
 
 /**
@@ -501,6 +571,12 @@ struct mon_rx_status {
  * @ofdma_ru_width: OFDMA total RU width
  * @ofdma_ru_size: OFDMA RU size index
  * @is_ampdu: AMPDU flag
+ * @is_sw_filter_done: sw filter done flag
+ * @sta_id: STA id
+ * @ldpc: LDPC
+ * @dcm: DCM
+ * @is_stbc: STBC
+ * @beamformed: Beamformed
  * @mu_ul_user_v0_word0: MU UL user info word 0
  * @mu_ul_user_v0_word1: MU UL user info word 1
  * @ast_index: AST table hash index
@@ -513,16 +589,21 @@ struct mon_rx_status {
  * @frame_control_info_valid: field indicates if fc value is valid
  * @frame_control: frame control field
  * @data_sequence_control_info_valid: field to indicate validity of seq control
+ * @ba_bitmap_sz: blockack bitmap size
  * @filter_category: mpdu filter category
  * @tcp_msdu_count: tcp protocol msdu count
  * @udp_msdu_count: udp protocol msdu count
  * @other_msdu_count: other protocol msdu count
  * @first_data_seq_ctrl: Sequence ctrl field of first data frame
  * @duration: 802.11 Duration
- * @vht_flag_values1-5: Contains corresponding data for flags field
+ * @vht_flag_values2: Contains corresponding data for flags field
+ * @vht_flag_values3: Contains corresponding data for flags field
+ * @vht_flag_values4: Contains corresponding data for flags field
+ * @vht_flag_values5: Contains corresponding data for flags field
+ * @vht_flag_values6: Contains corresponding data for flags field
  * @he_flags1: HE flags
  * @he_flags2: HE flags
- * @he_RU[4]: HE RU assignment index
+ * @he_RU: HE RU assignment index
  * @he_data1: HE property of received frame
  * @he_data2: HE property of received frame
  * @he_data3: HE property of received frame
@@ -533,10 +614,14 @@ struct mon_rx_status {
  * @he_per_user_2: HE per user info2
  * @he_per_user_position: HE per user position info
  * @he_per_user_known: HE per user known info
+ * @eht_known: EHT known
+ * @eht_data: EHT data
+ * @eht_user_info: EHT user info
  * @rtap_flags: Bit map of available fields in the radiotap
  * @rs_flags: Flags to indicate AMPDU or AMSDU aggregation
  * @mpdu_cnt_fcs_ok: mpdu count received with fcs ok
  * @mpdu_cnt_fcs_err: mpdu count received with fcs ok bitmap
+ * @is_mpdu_incomplete: Flag to indicate mpdu incomplete
  * @mpdu_fcs_ok_bitmap: mpdu with fcs ok bitmap
  * @mpdu_ok_byte_count: mpdu byte count with fcs ok
  * @mpdu_err_byte_count: mpdu byte count with fcs err
@@ -545,7 +630,11 @@ struct mon_rx_status {
  * @ba_control: Block ack control
  * @ba_bitmap: 256 bit block ack bitmap
  * @aid: Association ID
+ * @enc_type: ecnryption type
+ * @retried_msdu_count: retried msdu count
  * @mpdu_q: user mpdu_queue used for monitor
+ * @ht_control: HT control information
+ * @qos_queue_size: QoS control queue size
  */
 struct mon_rx_user_status {
 	uint32_t mcs:4,
@@ -554,7 +643,13 @@ struct mon_rx_user_status {
 		 ofdma_ru_start_index:7,
 		 ofdma_ru_width:7,
 		 ofdma_ru_size:8,
-		 is_ampdu:1;
+		 is_ampdu:1,
+		 is_sw_filter_done:1;
+	uint32_t sta_id : 12,
+		 ldpc : 1,
+		 dcm : 1,
+		 is_stbc : 1,
+		 beamformed : 1;
 	uint32_t mu_ul_user_v0_word0;
 	uint32_t mu_ul_user_v0_word1;
 	uint32_t ast_index : 16,
@@ -567,8 +662,8 @@ struct mon_rx_user_status {
 		 frame_control_info_valid : 1,
 		 frame_control : 16,
 		 data_sequence_control_info_valid : 1,
-		 ba_bitmap_sz : 2,
 		 filter_category : 2;
+	uint16_t ba_bitmap_sz;
 	uint16_t tcp_msdu_count;
 	uint16_t udp_msdu_count;
 	uint16_t other_msdu_count;
@@ -592,19 +687,27 @@ struct mon_rx_user_status {
 	uint8_t he_per_user_2;
 	uint8_t he_per_user_position;
 	uint8_t he_per_user_known;
+	uint32_t eht_known;
+	uint32_t eht_data[9];
+	uint32_t eht_user_info;
 	uint8_t rtap_flags;
 	uint8_t rs_flags;
 	uint16_t mpdu_cnt_fcs_ok;
 	uint8_t mpdu_cnt_fcs_err;
+	uint8_t is_mpdu_incomplete;
 	uint32_t mpdu_fcs_ok_bitmap[QDF_MON_STATUS_MPDU_FCS_BMAP_NWORDS];
 	uint32_t mpdu_ok_byte_count;
 	uint32_t mpdu_err_byte_count;
 	uint16_t retry_mpdu;
 	uint16_t start_seq;
 	uint16_t ba_control;
-	uint32_t ba_bitmap[8];
+	uint32_t ba_bitmap[32];
 	uint16_t aid;
+	uint8_t enc_type;
+	uint16_t retried_msdu_count;
 	qdf_nbuf_queue_t mpdu_q;
+	uint32_t ht_control;
+	uint8_t qos_queue_size;
 };
 
 /**
@@ -624,6 +727,7 @@ struct qdf_radiotap_vendor_ns {
  * struct qdf_radiotap_vendor_ns_ath - Combined QTI Vendor NS
  * including the Radiotap specified Vendor Namespace header and
  * QTI specific Vendor Namespace data
+ * @hdr: radiotap vendor namespace header
  * @lsig: L_SIG_A (or L_SIG)
  * @device_id: Device Identification
  * @lsig_b: L_SIG_B
@@ -640,11 +744,12 @@ struct qdf_radiotap_vendor_ns_ath {
 
 /**
  * struct qdf_radiotap_ext2 - radiotap ext2 fields
- * ppdu_id: ppdu_id of current msdu
- * prev_ppdu_id: ppdu_id of previous msdu
- * tid: tid number of previous msdu
- * start_seq: start sequence of previous msdu
- * ba_bitmap: block ack bitmap of previous msdu
+ * @ppdu_id: ppdu_id of current msdu
+ * @prev_ppdu_id: ppdu_id of previous msdu
+ * @tid: tid number of previous msdu
+ * @reserved: reserved bits
+ * @start_seq: start sequence of previous msdu
+ * @ba_bitmap: block ack bitmap of previous msdu
  */
 struct qdf_radiotap_ext2 {
 	uint32_t ppdu_id;
@@ -936,20 +1041,80 @@ struct qdf_radiotap_ext2 {
 /* EHT data1 Mask/SHIFT */
 #define QDF_MON_STATUS_EHT_RU_MRU_SIZE_SHIFT			0
 #define QDF_MON_STATUS_EHT_RU_MRU_INDEX_SHIFT			5
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION1_1_SHIFT		13
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION1_2_SHIFT		22
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_1_SHIFT		13
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_1_SHIFT		22
+
+/* Keeping this as part of Tx Old Code
+ * needs refactor and cleanup later
+ */
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION1_1_SHIFT               13
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION1_2_SHIFT               22
 
 /* EHT data2 Mask/SHIFT */
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_1_SHIFT		0
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_2_SHIFT		9
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_3_SHIFT		18
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_1_SHIFT		0
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_1_SHIFT		9
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_2_SHIFT		10
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_2_SHIFT		19
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_2_SHIFT		20
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_2_SHIFT		29
+
+/* Keeping this as part of Tx Old Code
+ * needs refactor and cleanup later
+ */
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_1_SHIFT               0
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_2_SHIFT               9
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_3_SHIFT               18
 
 /* EHT data3 Mask/SHIFT */
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_4_SHIFT		0
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_5_SHIFT		9
-#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_6_SHIFT		18
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_3_SHIFT		0
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_3_SHIFT		9
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_3_SHIFT		10
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_3_SHIFT		19
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_4_SHIFT		20
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_4_SHIFT		29
+
+/* Keeping this as part of Tx Old Code
+ * needs refactor and cleanup later
+ */
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_4_SHIFT               0
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_5_SHIFT               9
+#define QDF_MON_STATUS_EHT_RU_ALLOCATION2_6_SHIFT               18
 
 /* EHT data4 Mask/SHIFT */
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_4_SHIFT		0
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_4_SHIFT		9
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_5_SHIFT		10
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_5_SHIFT		19
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_5_SHIFT		20
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_5_SHIFT		29
+
+/* EHT data5 Mask/SHIFT */
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_6_SHIFT		0
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_6_SHIFT		9
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_6_SHIFT		10
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_6_SHIFT		19
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_7_SHIFT		20
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_7_SHIFT		29
+
+/* EHT data6 Mask/SHIFT */
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_7_SHIFT		0
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_7_SHIFT		9
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_8_SHIFT		10
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_8_SHIFT		19
+
+#define QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_8_SHIFT		20
+#define QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_8_SHIFT		29
+
+/* EHT data7 Mask/SHIFT */
 #define QDF_MON_STATUS_EHT_CRC2_SHIFT				0
 #define QDF_MON_STATUS_EHT_TAIL2_SHIFT				4
 #define QDF_MON_STATUS_EHT_NDP_NSS_SHIFT			12
@@ -958,7 +1123,7 @@ struct qdf_radiotap_ext2 {
 #define QDF_MON_STATUS_EHT_USER_ENC_BLOCK_CRC_SHIFT		20
 #define QDF_MON_STATUS_EHT_USER_ENC_BLOCK_TAIL_SHIFT		24
 
-/* EHT data5 Mask/SHIFT */
+/* EHT data8 Mask/SHIFT */
 #define QDF_MON_STATUS_EHT_TB_RU_PS160_SHIFT			0
 #define QDF_MON_STATUS_EHT_TB_RU_PS80_SHIFT			1
 #define QDF_MON_STATUS_EHT_TB_RU_B7_B1_SHIFT			2
@@ -983,14 +1148,15 @@ struct qdf_radiotap_ext2 {
 
 /**
  * enum qdf_proto_type - protocol type
- * @QDF_PROTO_TYPE_DHCP - DHCP
- * @QDF_PROTO_TYPE_EAPOL - EAPOL
- * @QDF_PROTO_TYPE_ARP - ARP
- * @QDF_PROTO_TYPE_MGMT - MGMT
- * @QDF_PROTO_TYPE_ICMP - ICMP
- * @QDF_PROTO_TYPE_ICMPv6 - ICMPv6
- * @QDF_PROTO_TYPE_EVENT - EVENT
- * @QDF_PROTO_TYPE_DNS - DNS
+ * @QDF_PROTO_TYPE_DHCP: DHCP
+ * @QDF_PROTO_TYPE_EAPOL: EAPOL
+ * @QDF_PROTO_TYPE_ARP: ARP
+ * @QDF_PROTO_TYPE_MGMT: MGMT
+ * @QDF_PROTO_TYPE_ICMP: ICMP
+ * @QDF_PROTO_TYPE_ICMPv6: ICMPv6
+ * @QDF_PROTO_TYPE_EVENT: EVENT
+ * @QDF_PROTO_TYPE_DNS: DNS
+ * @QDF_PROTO_TYPE_MAX: Max enumeration
  */
 enum qdf_proto_type {
 	QDF_PROTO_TYPE_DHCP,
@@ -1005,11 +1171,11 @@ enum qdf_proto_type {
 };
 
 /**
- * qdf_reception_type - reception type used by lithium phy TLV
- * @QDF_RECEPTION_TYPE_ULOFMDA - UL OFDMA
- * @QDF_RECEPTION_TYPE_ULMIMO - UL MIMO
- * @QQDF_RECEPTION_TYPE_FRAMELESS - Frame less
- * @QDF_RECEPTION_TYPE_OTHER - All the other types
+ * enum qdf_reception_type - reception type used by lithium phy TLV
+ * @QDF_RECEPTION_TYPE_ULOFMDA: UL OFDMA
+ * @QDF_RECEPTION_TYPE_ULMIMO: UL MIMO
+ * @QDF_RECEPTION_TYPE_FRAMELESS: Frame less
+ * @QDF_RECEPTION_TYPE_OTHER: All the other types
  */
 enum qdf_reception_type {
 	QDF_RECEPTION_TYPE_ULOFMDA,
@@ -1019,18 +1185,20 @@ enum qdf_reception_type {
 };
 
 /**
- * cb_ftype - Frame type information in skb cb
- * @CB_FTYPE_INVALID - Invalid
- * @CB_FTYPE_MCAST2UCAST - Multicast to Unicast converted packet
- * @CB_FTYPE_TSO - TCP Segmentation Offload
- * @CB_FTYPE_TSO_SG - TSO Scatter Gather
- * @CB_FTYPE_SG - Scatter Gather
- * @CB_FTYPE_INTRABSS_FWD - Intra BSS forwarding
- * @CB_FTYPE_RX_INFO - Rx information
- * @CB_FTYPE_MESH_RX_INFO - Mesh Rx information
- * @CB_FTYPE_MESH_TX_INFO - Mesh Tx information
- * @CB_FTYPE_DMS - Directed Multicast Service
- * @CB_FTYPE_SAWF - SAWF information
+ * enum cb_ftype - Frame type information in skb cb
+ * @CB_FTYPE_INVALID: Invalid
+ * @CB_FTYPE_MCAST2UCAST: Multicast to Unicast converted packet
+ * @CB_FTYPE_TSO: TCP Segmentation Offload
+ * @CB_FTYPE_TSO_SG: TSO Scatter Gather
+ * @CB_FTYPE_SG: Scatter Gather
+ * @CB_FTYPE_INTRABSS_FWD: Intra BSS forwarding
+ * @CB_FTYPE_RX_INFO: Rx information
+ * @CB_FTYPE_MESH_RX_INFO: Mesh Rx information
+ * @CB_FTYPE_MESH_TX_INFO: Mesh Tx information
+ * @CB_FTYPE_DMS: Directed Multicast Service
+ * @CB_FTYPE_SAWF: SAWF information
+ * @CB_FTYPE_MLO_MCAST: MLO MCAST enable information
+ * @CB_FTYPE_MPASS: MPSK enable information
  */
 enum cb_ftype {
 	CB_FTYPE_INVALID = 0,
@@ -1044,15 +1212,22 @@ enum cb_ftype {
 	CB_FTYPE_MESH_TX_INFO = 8,
 	CB_FTYPE_DMS = 9,
 	CB_FTYPE_SAWF = 10,
+	CB_FTYPE_MLO_MCAST = 11,
+	CB_FTYPE_MPASS = 12,
 };
 
 /**
- * @qdf_nbuf_t - Platform independent packet abstraction
+ * typedef qdf_nbuf_t - Platform independent packet abstraction
  */
 typedef __qdf_nbuf_t qdf_nbuf_t;
 
 /**
- * @qdf_nbuf_shared_info_t- Platform independent shared info
+ * typedef qdf_flow_keys_t - Platform independent packet abstraction
+ */
+typedef __qdf_flow_keys_t qdf_flow_keys_t;
+
+/**
+ * typedef qdf_nbuf_shared_info_t - Platform independent shared info
  */
 typedef __qdf_nbuf_shared_info_t qdf_nbuf_shared_info_t;
 
@@ -1113,7 +1288,10 @@ typedef struct qdf_nbuf_track_t QDF_NBUF_TRACK;
 typedef __qdf_nbuf_queue_head_t qdf_nbuf_queue_head_t;
 
 /**
- * @qdf_dma_map_cb_t - Dma map callback prototype
+ * typedef qdf_dma_map_cb_t() - Dma map callback prototype
+ * @arg: callback context
+ * @buf: netbuf
+ * @dmap: DMA map
  */
 typedef void (*qdf_dma_map_cb_t)(void *arg, qdf_nbuf_t buf,
 				 qdf_dma_map_t dmap);
@@ -1147,6 +1325,48 @@ qdf_nbuf_set_send_complete_flag(qdf_nbuf_t buf, bool flag)
 #define QDF_NBUF_QUEUE_WALK_SAFE(queue, var, tvar)	\
 		__qdf_nbuf_queue_walk_safe(queue, var, tvar)
 
+/**
+ * qdf_is_pp_nbuf: Check if SKB memory is from page pool
+ *
+ * @nbuf: nbuf reference
+ *
+ * Return: True/False
+ */
+static inline bool qdf_is_pp_nbuf(qdf_nbuf_t nbuf)
+{
+	return __qdf_is_pp_nbuf(nbuf);
+}
+
+/**
+ * qdf_skip_dma_map_unmap: Check if DMA map/unmap needs to be skipped for nbuf
+ *
+ * @osdev: QDF device reference
+ * @nbuf: nbuf reference
+ * @dir: DMA direction
+ *
+ * Return: True/False
+ */
+static inline bool
+qdf_skip_dma_map_unmap(qdf_device_t osdev, qdf_nbuf_t nbuf, qdf_dma_dir_t dir)
+{
+	return ((dir == QDF_DMA_TO_DEVICE && osdev->no_dma_map) ||
+		dir == QDF_DMA_FROM_DEVICE || dir == QDF_DMA_BIDIRECTIONAL) &&
+	       __qdf_is_pp_nbuf(nbuf) && QDF_NBUF_CB_PADDR(nbuf);
+}
+
+/**
+ * qdf_nbuf_copy_header() - copy SKB header portion into another SKB
+ * @to_skb: dest skb reference
+ * @from_skb: source skb reference
+ *
+ * Return: void
+ */
+static inline void
+qdf_nbuf_copy_header(struct sk_buff *to_skb, struct sk_buff *from_skb)
+{
+	return __qdf_nbuf_copy_header(to_skb, from_skb);
+}
+
 #ifdef NBUF_MAP_UNMAP_DEBUG
 /**
  * qdf_nbuf_map_check_for_leaks() - check for nbuf map leaks
@@ -1156,6 +1376,15 @@ qdf_nbuf_set_send_complete_flag(qdf_nbuf_t buf, bool flag)
  * Returns: None
  */
 void qdf_nbuf_map_check_for_leaks(void);
+
+/**
+ * qdf_nbuf_detect_track_list_corruption() - Detect nbuf tracker list corruption
+ * @ptr: memory block pointer
+ * @size: memory block size
+ *
+ * Returns: None
+ */
+void qdf_nbuf_detect_track_list_corruption(void *ptr, uint32_t size);
 
 QDF_STATUS qdf_nbuf_map_debug(qdf_device_t osdev,
 			      qdf_nbuf_t buf,
@@ -1245,9 +1474,37 @@ void qdf_nbuf_unmap_nbytes_single_paddr_debug(qdf_device_t osdev,
 	qdf_nbuf_unmap_nbytes_single_paddr_debug(osdev, buf, phy_addr, \
 						 dir, nbytes, __func__, \
 						 __LINE__)
+
+/**
+ * qdf_nbuf_track_map_single() - Add NBUF into DMA map tracker
+ * @osdev: Device handler
+ * @buf: NBUF
+ * @dir: DMA direction
+ *
+ * Return: QDF_STATUS
+ */
+#define qdf_nbuf_track_map_single(osdev, buf, dir) \
+	qdf_nbuf_track_map_single_debug(osdev, buf, dir, __func__, __LINE__)
+
+/**
+ * qdf_nbuf_track_map_single_debug() - Add NBUF into DMA map tracker
+ * @osdev: Device handler
+ * @buf: NBUF
+ * @dir: DMA direction
+ * @func: function name
+ * @line: line number
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS qdf_nbuf_track_map_single_debug(qdf_device_t osdev, qdf_nbuf_t buf,
+					   qdf_dma_dir_t dir, const char *func,
+					   uint32_t line);
+
 #else /* NBUF_MAP_UNMAP_DEBUG */
 
 static inline void qdf_nbuf_map_check_for_leaks(void) {}
+
+static inline void qdf_nbuf_detect_track_list_corruption(void *ptr, uint32_t size) {}
 
 static inline QDF_STATUS
 qdf_nbuf_map(qdf_device_t osdev, qdf_nbuf_t buf, qdf_dma_dir_t dir)
@@ -1306,7 +1563,19 @@ qdf_nbuf_unmap_nbytes_single_paddr(qdf_device_t osdev, qdf_nbuf_t buf,
 				   qdf_dma_addr_t phy_addr, qdf_dma_dir_t dir,
 				   int nbytes)
 {
-	__qdf_mem_unmap_nbytes_single(osdev, phy_addr, dir, nbytes);
+	__qdf_record_nbuf_nbytes(__qdf_nbuf_get_end_offset(buf), dir, false);
+
+	if (qdf_skip_dma_map_unmap(osdev, buf, dir))
+		dma_sync_single_for_cpu(osdev->dev, phy_addr,
+					nbytes, __qdf_dma_dir_to_os(dir));
+	else
+		__qdf_mem_unmap_nbytes_single(osdev, phy_addr, dir, nbytes);
+}
+
+static inline QDF_STATUS
+qdf_nbuf_track_map_single(qdf_device_t osdev, qdf_nbuf_t buf, qdf_dma_dir_t dir)
+{
+	return QDF_STATUS_SUCCESS;
 }
 #endif /* NBUF_MAP_UNMAP_DEBUG */
 
@@ -1370,6 +1639,18 @@ static inline
 void qdf_nbuf_queue_head_purge(qdf_nbuf_queue_head_t *nbuf_queue_head)
 {
 	return __qdf_nbuf_queue_head_purge(nbuf_queue_head);
+}
+
+/**
+ * qdf_nbuf_queue_empty() - dequeue nbuf from the head of queue
+ * @nbuf_queue_head: pointer to nbuf queue head
+ *
+ * Return: true if queue is empty else false
+ */
+static inline
+int qdf_nbuf_queue_empty(qdf_nbuf_queue_head_t *nbuf_queue_head)
+{
+	return __qdf_nbuf_queue_empty(nbuf_queue_head);
 }
 
 /**
@@ -1579,7 +1860,26 @@ qdf_nbuf_set_rx_ftype(qdf_nbuf_t buf, enum cb_ftype type)
 	__qdf_nbuf_set_rx_ftype(buf, type);
 }
 
+#if defined(CONFIG_NBUF_AP_PLATFORM)
+static inline void qdf_nbuf_set_vdev_xmit_type(qdf_nbuf_t buf, uint8_t type)
+{
+	__qdf_nbuf_set_vdev_xmit_type(buf, type);
+}
 
+static inline uint8_t qdf_nbuf_get_vdev_xmit_type(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_get_vdev_xmit_type(buf);
+}
+#else
+static inline void qdf_nbuf_set_vdev_xmit_type(qdf_nbuf_t buf, uint8_t type)
+{
+}
+
+static inline uint8_t qdf_nbuf_get_vdev_xmit_type(qdf_nbuf_t buf)
+{
+	return 0;
+}
+#endif
 
 static inline uint8_t
 qdf_nbuf_get_vdev_ctx(qdf_nbuf_t buf)
@@ -1808,6 +2108,28 @@ static inline int qdf_nbuf_is_raw_frame(qdf_nbuf_t buf)
 }
 
 /**
+ * qdf_nbuf_is_fr_ds_set() - get from DS bit
+ * @buf: Network buffer
+ *
+ * Return: integer value - 0/1
+ */
+static inline int qdf_nbuf_is_fr_ds_set(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_is_fr_ds_set(buf);
+}
+
+/**
+ * qdf_nbuf_is_to_ds_set() - get to DS bit
+ * @buf: Network buffer
+ *
+ * Return: integer value - 0/1
+ */
+static inline int qdf_nbuf_is_to_ds_set(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_is_to_ds_set(buf);
+}
+
+/**
  * qdf_nbuf_set_tid_val() - set  tid_val
  * @buf: Network buffer
  * @val: 4 bits tid value
@@ -1829,7 +2151,7 @@ static inline uint8_t qdf_nbuf_get_tid_val(qdf_nbuf_t buf)
 }
 
 /**
- * qdf_nbuf_set_frag_list() - set  frag list bit
+ * qdf_nbuf_set_is_frag() - set  frag list bit
  * @buf: Network buffer
  * @val: 0/1
  *
@@ -1841,7 +2163,7 @@ static inline void qdf_nbuf_set_is_frag(qdf_nbuf_t buf, uint8_t val)
 }
 
 /**
- * qdf_nbuf_is_sa_valid() - get da frag list bit
+ * qdf_nbuf_is_frag() - get da frag list bit
  * @buf: Network buffer
  *
  * Return: integer value - 0/1
@@ -1930,7 +2252,7 @@ qdf_nbuf_dma_map_info(qdf_dma_map_t bmap, qdf_dmamap_info_t *sg)
 
 /**
  * qdf_nbuf_is_tso() - is the network buffer a jumbo packet?
- * @buf: Network buffer
+ * @nbuf: Network buffer
  *
  * Return: 1 - this is a jumbo packet 0 - not a jumbo packet
  */
@@ -1966,52 +2288,7 @@ static inline qdf_nbuf_t qdf_nbuf_next(qdf_nbuf_t buf)
 	return __qdf_nbuf_next(buf);
 }
 
-#ifdef NBUF_MEMORY_DEBUG
-
-#define QDF_NET_BUF_TRACK_MAX_SIZE    (1024)
-
-enum qdf_nbuf_event_type {
-	QDF_NBUF_ALLOC,
-	QDF_NBUF_ALLOC_CLONE,
-	QDF_NBUF_ALLOC_COPY,
-	QDF_NBUF_ALLOC_FAILURE,
-	QDF_NBUF_FREE,
-	QDF_NBUF_MAP,
-	QDF_NBUF_UNMAP,
-	QDF_NBUF_ALLOC_COPY_EXPAND,
-	QDF_NBUF_SMMU_MAP,
-	QDF_NBUF_SMMU_UNMAP,
-};
-
-void qdf_net_buf_debug_init(void);
-void qdf_net_buf_debug_exit(void);
-void qdf_net_buf_debug_clean(void);
-void qdf_nbuf_history_add(qdf_nbuf_t nbuf, const char *func, uint32_t line,
-			  enum qdf_nbuf_event_type type);
-void qdf_net_buf_debug_add_node(qdf_nbuf_t net_buf, size_t size,
-				const char *func_name, uint32_t line_num);
-/**
- * qdf_net_buf_debug_update_node() - update nbuf in debug hash table
- *
- * Return: none
- */
-void qdf_net_buf_debug_update_node(qdf_nbuf_t net_buf, const char *func_name,
-				   uint32_t line_num);
-void qdf_net_buf_debug_delete_node(qdf_nbuf_t net_buf);
-
-/**
- * qdf_net_buf_debug_update_map_node() - update nbuf in debug
- * hash table with the mapping function info
- * @nbuf: network buffer
- * @func: function name that requests for mapping the nbuf
- * @line_num: function line number
- *
- * Return: none
- */
-void qdf_net_buf_debug_update_map_node(qdf_nbuf_t net_buf,
-				       const char *func_name,
-				       uint32_t line_num);
-
+#ifdef IPA_OFFLOAD
 /**
  * qdf_nbuf_smmu_map_debug() - map smmu buffer
  * @nbuf: network buffer
@@ -2047,6 +2324,97 @@ QDF_STATUS qdf_nbuf_smmu_unmap_debug(qdf_nbuf_t nbuf,
 				     qdf_mem_info_t *info,
 				     const char *func,
 				     uint32_t line);
+
+#endif /* IPA_OFFLOAD */
+
+#ifdef NBUF_MEMORY_DEBUG
+
+#define QDF_NET_BUF_TRACK_MAX_SIZE    (1024)
+
+enum qdf_nbuf_event_type {
+	QDF_NBUF_ALLOC,
+	QDF_NBUF_ALLOC_CLONE,
+	QDF_NBUF_ALLOC_COPY,
+	QDF_NBUF_ALLOC_FAILURE,
+	QDF_NBUF_FREE,
+	QDF_NBUF_MAP,
+	QDF_NBUF_UNMAP,
+	QDF_NBUF_ALLOC_COPY_EXPAND,
+	QDF_NBUF_SMMU_MAP,
+	QDF_NBUF_SMMU_UNMAP,
+};
+
+/**
+ * qdf_net_buf_debug_init() - initialize network buffer debug functionality
+ *
+ * QDF network buffer debug feature tracks all SKBs allocated by WLAN driver
+ * in a hash table and when driver is unloaded it reports about leaked SKBs.
+ * WLAN driver module whose allocated SKB is freed by network stack are
+ * suppose to call qdf_net_buf_debug_release_skb() such that the SKB is not
+ * reported as memory leak.
+ *
+ * Return: none
+ */
+void qdf_net_buf_debug_init(void);
+
+/**
+ * qdf_net_buf_debug_exit() - exit network buffer debug functionality
+ *
+ * Exit network buffer tracking debug functionality and log SKB memory leaks
+ * As part of exiting the functionality, free the leaked memory and
+ * cleanup the tracking buffers.
+ *
+ * Return: none
+ */
+void qdf_net_buf_debug_exit(void);
+
+void qdf_net_buf_debug_clean(void);
+void qdf_nbuf_history_add(qdf_nbuf_t nbuf, const char *func, uint32_t line,
+			  enum qdf_nbuf_event_type type);
+
+/**
+ * qdf_net_buf_debug_add_node() - store skb in debug hash table
+ * @net_buf: network buffer
+ * @size: buffer size
+ * @func_name: function name that requests for mapping the nbuf
+ * @line_num: function line number
+ *
+ * Return: none
+ */
+void qdf_net_buf_debug_add_node(qdf_nbuf_t net_buf, size_t size,
+				const char *func_name, uint32_t line_num);
+
+/**
+ * qdf_net_buf_debug_update_node() - update nbuf in debug hash table
+ * @net_buf: network buffer
+ * @func_name: function name that requests for mapping the nbuf
+ * @line_num: function line number
+ *
+ * Return: none
+ */
+void qdf_net_buf_debug_update_node(qdf_nbuf_t net_buf, const char *func_name,
+				   uint32_t line_num);
+
+/**
+ * qdf_net_buf_debug_delete_node() - remove skb from debug hash table
+ * @net_buf: network buffer
+ *
+ * Return: none
+ */
+void qdf_net_buf_debug_delete_node(qdf_nbuf_t net_buf);
+
+/**
+ * qdf_net_buf_debug_update_map_node() - update nbuf in debug
+ * hash table with the mapping function info
+ * @net_buf: network buffer
+ * @func_name: function name that requests for mapping the nbuf
+ * @line_num: function line number
+ *
+ * Return: none
+ */
+void qdf_net_buf_debug_update_map_node(qdf_nbuf_t net_buf,
+				       const char *func_name,
+				       uint32_t line_num);
 
 #ifdef NBUF_SMMU_MAP_UNMAP_DEBUG
 /**
@@ -2091,13 +2459,13 @@ void qdf_net_buf_debug_update_smmu_unmap_node(qdf_nbuf_t nbuf,
 					      unsigned long pa,
 					      const char *func,
 					      uint32_t line);
-#endif
+#endif /* NBUF_SMMU_MAP_UNMAP_DEBUG */
 
 /**
  * qdf_net_buf_debug_update_unmap_node() - update nbuf in debug
  * hash table with the unmap function info
- * @nbuf:   network buffer
- * @func: function name that requests for unmapping the nbuf
+ * @net_buf:   network buffer
+ * @func_name: function name that requests for unmapping the nbuf
  * @line_num: function line number
  *
  * Return: none
@@ -2121,6 +2489,17 @@ void qdf_net_buf_debug_update_unmap_node(qdf_nbuf_t net_buf,
 void qdf_net_buf_debug_acquire_skb(qdf_nbuf_t net_buf,
 				   const char *func_name,
 				   uint32_t line_num);
+
+/**
+ * qdf_net_buf_debug_release_skb() - release skb to avoid memory leak
+ * @net_buf: Network buf holding head segment (single)
+ *
+ * WLAN driver module whose allocated SKB is freed by network stack are
+ * suppose to call this API before returning SKB to network stack such
+ * that the SKB is not reported as memory leak.
+ *
+ * Return: none
+ */
 void qdf_net_buf_debug_release_skb(qdf_nbuf_t net_buf);
 
 /* nbuf allocation routines */
@@ -2135,8 +2514,29 @@ qdf_nbuf_t qdf_nbuf_alloc_debug(qdf_device_t osdev, qdf_size_t size,
 				int reserve, int align, int prio,
 				const char *func, uint32_t line);
 
+#define qdf_nbuf_frag_alloc(d, s, r, a, p) \
+	qdf_nbuf_frag_alloc_debug(d, s, r, a, p, __func__, __LINE__)
+
+qdf_nbuf_t qdf_nbuf_frag_alloc_debug(qdf_device_t osdev, qdf_size_t size,
+				     int reserve, int align, int prio,
+				     const char *func, uint32_t line);
+
 /**
  * qdf_nbuf_alloc_no_recycler() - Allocates skb
+ * @size: Size to be allocated for skb
+ * @reserve: Reserved headroom size
+ * @align: Align
+ *
+ * This API allocates skb of required size and aligns if needed and reserves
+ * some space in the front. This skb allocation is not from skb recycler pool.
+ *
+ * Return: Allocated nbuf pointer
+ */
+#define qdf_nbuf_alloc_no_recycler(size, reserve, align) \
+	qdf_nbuf_alloc_no_recycler_debug(size, reserve, align, __func__, __LINE__)
+
+/**
+ * qdf_nbuf_alloc_no_recycler_debug() - Allocates skb
  * @size: Size to be allocated for skb
  * @reserve: Reserved headroom size
  * @align: Align
@@ -2148,9 +2548,6 @@ qdf_nbuf_t qdf_nbuf_alloc_debug(qdf_device_t osdev, qdf_size_t size,
  *
  * Return: Allocated nbuf pointer
  */
-#define qdf_nbuf_alloc_no_recycler(s, r, a) \
-	qdf_nbuf_alloc_no_recycler_debug(s, r, a, __func__, __LINE__)
-
 qdf_nbuf_t qdf_nbuf_alloc_no_recycler_debug(size_t size, int reserve, int align,
 					    const char *func, uint32_t line);
 #define qdf_nbuf_free(d) \
@@ -2223,14 +2620,93 @@ qdf_nbuf_copy_expand_debug(qdf_nbuf_t buf, int headroom, int tailroom,
  * Return: New nbuf which is a copy of the received nbuf if it is cloned,
  *      else, return the original nbuf
  */
-#define qdf_nbuf_unshare(d) \
-	qdf_nbuf_unshare_debug(d, __func__, __LINE__)
+#define qdf_nbuf_unshare(buf) \
+	qdf_nbuf_unshare_debug(buf, __func__, __LINE__)
 
 qdf_nbuf_t
 qdf_nbuf_unshare_debug(qdf_nbuf_t buf, const char *func_name,
 		       uint32_t line_num);
 
+/**
+ * qdf_nbuf_dev_kfree_list() - Free nbuf list using kfree
+ * @buf: Pointer to network buffer head
+ *
+ * This function is called to free the nbuf list on failure cases
+ *
+ * Return: None
+ */
+#define qdf_nbuf_dev_kfree_list(buf) \
+	qdf_nbuf_dev_kfree_list_debug(buf, __func__, __LINE__)
+
+void
+qdf_nbuf_dev_kfree_list_debug(qdf_nbuf_queue_head_t *nbuf_queue_head,
+			      const char *func_name,
+			      uint32_t line_num);
+
+#define qdf_nbuf_page_frag_alloc(d, s, r, a, p) \
+	qdf_nbuf_page_frag_alloc_debug(d, s, r, a, p, __func__, __LINE__)
+
+qdf_nbuf_t
+qdf_nbuf_page_frag_alloc_debug(qdf_device_t osdev, qdf_size_t size, int reserve,
+			       int align, qdf_frag_cache_t *pf_cache,
+			       const char *func, uint32_t line);
+/**
+ * qdf_nbuf_page_pool_alloc() - Allocates nbuf from Kernel page pool
+ * @d: Device handler
+ * @s: Buffer size
+ * @r: Headroom size for the buffer
+ * @a: size of the required alignment
+ * @pp: Page Pool reference
+ * @o: buffer offset within the page
+ *
+ * Return: nbuf
+ */
+#define qdf_nbuf_page_pool_alloc(d, s, r, a, pp, o) \
+	qdf_nbuf_page_pool_alloc_debug(d, s, r, a, pp, o,  __func__, __LINE__)
+
+/**
+ * qdf_nbuf_page_pool_alloc_debug() - Allocates nbuf from Kernel page pool
+ * @osdev: Device handler
+ * @size: Buffer size
+ * @reserve: Headroom size for the buffer
+ * @align: size of the required alignment
+ * @pp: Page Pool reference
+ * @offset: buffer offset within the page
+ * @func: function name
+ * @line: line number
+ *
+ * Return: nbuf
+ */
+qdf_nbuf_t
+qdf_nbuf_page_pool_alloc_debug(qdf_device_t osdev, qdf_size_t size, int reserve,
+			       int align, qdf_page_pool_t pp, uint32_t *offset,
+			       const char *func, uint32_t line);
+/**
+ * qdf_nbuf_ssr_register_region() - Register nbuf history with SSR dump
+ *
+ * Return: None
+ */
+void qdf_nbuf_ssr_register_region(void);
+
+/**
+ * qdf_nbuf_ssr_unregister_region() - Unregister nbuf history with SSR dump
+ *
+ * Return: None
+ */
+
+void qdf_nbuf_ssr_unregister_region(void);
+
 #else /* NBUF_MEMORY_DEBUG */
+
+static inline
+void qdf_nbuf_ssr_register_region(void)
+{
+}
+
+static inline
+void qdf_nbuf_ssr_unregister_region(void)
+{
+}
 
 static inline void qdf_net_buf_debug_init(void) {}
 static inline void qdf_net_buf_debug_exit(void) {}
@@ -2282,6 +2758,18 @@ qdf_nbuf_alloc_fl(qdf_device_t osdev, qdf_size_t size, int reserve, int align,
 		  int prio, const char *func, uint32_t line)
 {
 	return __qdf_nbuf_alloc(osdev, size, reserve, align, prio, func, line);
+}
+
+#define qdf_nbuf_frag_alloc(osdev, size, reserve, align, prio) \
+	qdf_nbuf_frag_alloc_fl(osdev, size, reserve, align, prio, \
+			  __func__, __LINE__)
+
+static inline qdf_nbuf_t
+qdf_nbuf_frag_alloc_fl(qdf_device_t osdev, qdf_size_t size, int reserve,
+		       int align, int prio, const char *func, uint32_t line)
+{
+	return __qdf_nbuf_frag_alloc(osdev, size, reserve, align, prio,
+				     func, line);
 }
 
 /**
@@ -2359,7 +2847,79 @@ static inline qdf_nbuf_t qdf_nbuf_unshare(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_unshare(buf);
 }
+
+/**
+ * qdf_nbuf_dev_kfree_list() - Free nbuf list using kfree
+ * @nbuf_queue_head: Pointer to buffer list head
+ *
+ * This function is called to free the nbuf list on failure cases
+ *
+ * Return: None
+ */
+static inline void
+qdf_nbuf_dev_kfree_list(qdf_nbuf_queue_head_t *nbuf_queue_head)
+{
+	__qdf_nbuf_dev_kfree_list(nbuf_queue_head);
+}
+
+#define qdf_nbuf_page_frag_alloc(osdev, size, reserve, align, pf_cache) \
+	qdf_nbuf_page_frag_alloc_fl(osdev, size, reserve, align, pf_cache, \
+			  __func__, __LINE__)
+
+static inline qdf_nbuf_t
+qdf_nbuf_page_frag_alloc_fl(qdf_device_t osdev, qdf_size_t size, int reserve,
+			    int align, qdf_frag_cache_t *pf_cache,
+			    const char *func, uint32_t line)
+{
+	return __qdf_nbuf_page_frag_alloc(osdev, size, reserve, align, pf_cache,
+					  func, line);
+}
+
+/**
+ * qdf_nbuf_page_pool_alloc() - Allocates nbuf from Kernel page pool
+ * @osdev: Device handler
+ * @size: Buffer size
+ * @reserve: Headroom size for the buffer
+ * @align: size of the required alignment
+ * @pp: Page Pool reference
+ * @offset: buffer offset within the page
+ *
+ * Return: nbuf
+ */
+#define qdf_nbuf_page_pool_alloc(osdev, size, reserve, align, pp, offset) \
+	qdf_nbuf_page_pool_alloc_fl(osdev, size, reserve, align, pp, offset, \
+			  __func__, __LINE__)
+
+static inline qdf_nbuf_t
+qdf_nbuf_page_pool_alloc_fl(qdf_device_t osdev, qdf_size_t size, int reserve,
+			    int align, qdf_page_pool_t pp, uint32_t *offset,
+			    const char *func, uint32_t line)
+{
+	return __qdf_nbuf_page_pool_alloc(osdev, size, reserve, align, pp,
+					  offset, func, line);
+}
 #endif /* NBUF_MEMORY_DEBUG */
+
+#if defined(QCA_DP_NBUF_FAST_PPEDS)
+#define qdf_nbuf_alloc_ppe_ds(d, s, r, a, p) \
+	__qdf_nbuf_alloc_ppe_ds(d, s, __func__, __LINE__)
+#endif /* QCA_DP_NBUF_FAST_PPEDS */
+
+/**
+ * qdf_nbuf_dev_queue_head() - Queue a buffer at the list head
+ * @nbuf_queue_head: Pointer to buffer list head
+ * @buf: Pointer to network buffer head
+ *
+ * This function is called to queue a buffer at the list head
+ *
+ * Return: None
+ */
+static inline void
+qdf_nbuf_dev_queue_head(qdf_nbuf_queue_head_t *nbuf_queue_head,
+			qdf_nbuf_t buf)
+{
+	__qdf_nbuf_dev_queue_head(nbuf_queue_head, buf);
+}
 
 /**
  * qdf_nbuf_kfree() - Free nbuf using kfree
@@ -2413,8 +2973,8 @@ qdf_nbuf_copy_expand_fraglist(qdf_nbuf_t buf, int headroom,
 #ifdef WLAN_FEATURE_FASTPATH
 /**
  * qdf_nbuf_init_fast() - before put buf into pool,turn it to init state
+ * @nbuf: buf instance
  *
- * @buf: buf instance
  * Return: data pointer of this buf where new data has to be
  *         put, or NULL if there is not enough room in this buf.
  */
@@ -2422,12 +2982,11 @@ void qdf_nbuf_init_fast(qdf_nbuf_t nbuf);
 #endif /* WLAN_FEATURE_FASTPATH */
 
 /**
- * @qdf_nbuf_list_free() - free a list of nbufs
+ * qdf_nbuf_list_free() - free a list of nbufs
  * @buf_list: A list of nbufs to be freed
  *
  * Return: none
  */
-
 static inline void qdf_nbuf_list_free(qdf_nbuf_t buf_list)
 {
 	while (buf_list) {
@@ -2458,8 +3017,8 @@ static inline QDF_STATUS qdf_nbuf_cat(qdf_nbuf_t dst, qdf_nbuf_t src)
 }
 
 /**
- * @qdf_nbuf_copy_bits() - return the length of the copy bits for skb
- * @skb: SKB pointer
+ * qdf_nbuf_copy_bits() - return the length of the copy bits for skb
+ * @nbuf: netbuf
  * @offset: offset
  * @len: Length
  * @to: To
@@ -2476,7 +3035,7 @@ qdf_nbuf_copy_bits(qdf_nbuf_t nbuf, uint32_t offset, uint32_t len, void *to)
 /* nbuf manipulation routines */
 
 /**
- * @qdf_nbuf_head() - return the address of an nbuf's buffer
+ * qdf_nbuf_head() - return the address of an nbuf's buffer
  * @buf: netbuf
  *
  * Return: head address
@@ -2495,6 +3054,18 @@ static inline uint8_t *qdf_nbuf_head(qdf_nbuf_t buf)
 static inline uint8_t *qdf_nbuf_data(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data(buf);
+}
+
+/**
+ * qdf_nbuf_nonlinear_data() - Return the address of the start of data within
+ * a nonlinear nbuf
+ * @buf: Network buffer
+ *
+ * Return: Data address
+ */
+static inline uint8_t *qdf_nbuf_nonlinear_data(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_nonlinear_data(buf);
 }
 
 /**
@@ -2595,7 +3166,7 @@ static inline qdf_size_t qdf_nbuf_len(qdf_nbuf_t buf)
 /**
  * qdf_nbuf_set_pktlen() - set the length of the buf
  * @buf: Network buf instance
- * @size: Size to be set
+ * @len: Size to be set
  *
  * Return: none
  */
@@ -2681,7 +3252,7 @@ static inline void qdf_nbuf_reset(qdf_nbuf_t buf, int reserve, int align)
 }
 
 /**
- * qdf_nbuf_dev_scratch_is_supported() - dev_scratch support for network buffer
+ * qdf_nbuf_is_dev_scratch_supported() - dev_scratch support for network buffer
  *                                       in kernel
  *
  * Return: true if dev_scratch is supported
@@ -2718,7 +3289,7 @@ static inline void qdf_nbuf_set_dev_scratch(qdf_nbuf_t buf, unsigned long value)
 
 /**
  * qdf_nbuf_set_dev() - set dev in network buffer
- * @buf: Pointer to network buffer
+ * @nbuf: Pointer to network buffer
  * @dev: netdev to be set in network buffer
  *
  * Return: void
@@ -2731,7 +3302,7 @@ void qdf_nbuf_set_dev(qdf_nbuf_t nbuf, qdf_netdev_t dev)
 
 /**
  * qdf_nbuf_get_dev_mtu() - get dev mtu in n/w buffer
- * @buf: Pointer to network buffer
+ * @nbuf: Pointer to network buffer
  *
  * Return: dev mtu value in nbuf
  */
@@ -2743,7 +3314,7 @@ unsigned int qdf_nbuf_get_dev_mtu(qdf_nbuf_t nbuf)
 
 /**
  * qdf_nbuf_set_protocol_eth_tye_trans() - set protocol using eth trans os API
- * @buf: Pointer to network buffer
+ * @nbuf: Pointer to network buffer
  *
  * Return: None
  */
@@ -2850,7 +3421,7 @@ static inline qdf_nbuf_t qdf_nbuf_queue_next(qdf_nbuf_t buf)
 }
 
 /**
- * @qdf_nbuf_is_queue_empty() - check if the buf queue is empty
+ * qdf_nbuf_is_queue_empty() - check if the buf queue is empty
  * @nbq: Network buf queue handle
  *
  * Return: true  if queue is empty
@@ -3025,6 +3596,196 @@ static inline qdf_nbuf_tx_cksum_t qdf_nbuf_get_tx_cksum(qdf_nbuf_t buf)
 }
 
 /**
+ * qdf_nbuf_set_tx_ip_cksum() - re-calculate and set tx ip cksum
+ * @buf: Network buffer
+ *
+ * Return: none
+ */
+static inline void qdf_nbuf_set_tx_ip_cksum(qdf_nbuf_t buf)
+{
+	__qdf_nbuf_set_tx_ip_cksum(buf);
+}
+
+/**
+ * qdf_nbuf_is_ipv4_first_fragment() - check if first fragmented packet
+ * @buf: Network buffer
+ *
+ * Return: true if first frag else false
+ */
+static inline bool qdf_nbuf_is_ipv4_first_fragment(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_is_ipv4_first_fragment(buf);
+}
+
+/**
+ * qdf_nbuf_get_ipv4_flow_info() - get ipv4 flow info
+ * @buf: Network buffer
+ * @flow_info: pointer to qdf_flow_info
+ *
+ * Return: QDF_STATUS
+ */
+static inline
+QDF_STATUS qdf_nbuf_get_ipv4_flow_info(qdf_nbuf_t buf,
+				       struct qdf_flow_info *flow_info)
+{
+	return __qdf_nbuf_get_ipv4_flow_info(buf, flow_info);
+}
+
+/**
+ * qdf_nbuf_get_ipv6_flow_info() - get ipv6 flow info
+ * @buf: Network buffer
+ * @flow_info: pointer to qdf_flow_info
+ *
+ * Return: QDF_STATUS
+ */
+static inline
+QDF_STATUS qdf_nbuf_get_ipv6_flow_info(qdf_nbuf_t buf,
+				       struct qdf_flow_info *flow_info)
+{
+	return __qdf_nbuf_get_ipv6_flow_info(buf, flow_info);
+}
+
+/**
+ * qdf_nbuf_flow_dissect_flow_keys() - extract the flow_keys struct and return
+ * @buf: Network buffer
+ * @flow: list of flow keys
+ *
+ * Return: true if successful else false
+ */
+static inline bool qdf_nbuf_flow_dissect_flow_keys(qdf_nbuf_t buf,
+						   qdf_flow_keys_t *flow)
+{
+	return __qdf_nbuf_flow_dissect_flow_keys(buf, flow);
+}
+
+/**
+ * qdf_flow_is_frag() - check if fragmented packet
+ * @flow: list of flow keys
+ *
+ * Return: true if frag else false
+ */
+static inline bool qdf_flow_is_frag(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_is_frag(flow);
+}
+
+/**
+ * qdf_flow_is_first_frag() - check if first fragmented packet
+ * @flow: list of flow keys
+ *
+ * Return: true if first frag else false
+ */
+static inline bool qdf_flow_is_first_frag(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_is_first_frag(flow);
+}
+
+/**
+ * qdf_flow_get_proto() - get proto from flow
+ * @flow: list of flow keys
+ *
+ * Return: protocol
+ */
+static inline qdf_be16_t qdf_flow_get_proto(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_get_proto(flow);
+}
+
+/**
+ * qdf_flow_get_flow_label() - get flow_label from flow
+ * @flow: list of flow keys
+ *
+ * Return: IPv6 flow label
+ */
+static inline unsigned int qdf_flow_get_flow_label(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_get_flow_label(flow);
+}
+
+/**
+ * qdf_flow_get_ipv4_src_addr() - get ipv4 src ip addr
+ * @flow: list of flow keys
+ *
+ * Return: ipv4 src address
+ */
+static inline unsigned int qdf_flow_get_ipv4_src_addr(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_get_ipv4_src_addr(flow);
+}
+
+/**
+ * qdf_flow_get_ipv4_dst_addr() - get ipv4 dst ip addr
+ * @flow: list of flow keys
+ *
+ * Return: ipv4 dst address
+ */
+static inline unsigned int qdf_flow_get_ipv4_dst_addr(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_get_ipv4_dst_addr(flow);
+}
+
+/**
+ * qdf_flow_get_ipv6_src_addr() - get ipv6 src ip addr
+ * @flow: list of flow keys
+ * @buf: ipv6 addr buffer
+ *
+ * Return: none
+ */
+static inline void qdf_flow_get_ipv6_src_addr(qdf_flow_keys_t *flow,
+					      void *buf)
+{
+	__qdf_flow_get_ipv6_src_addr(flow, buf);
+}
+
+/**
+ * qdf_flow_get_ipv6_dst_addr() - get ipv6 dst ip addr
+ * @flow: list of flow keys
+ * @buf: ipv6 addr buffer
+ *
+ * Return: none
+ */
+static inline void qdf_flow_get_ipv6_dst_addr(qdf_flow_keys_t *flow,
+					      void *buf)
+{
+	__qdf_flow_get_ipv6_dst_addr(flow, buf);
+}
+
+/**
+ * qdf_nbuf_flow_get_ports() - extract the upper layer ports
+ * @buf: Network buffer
+ * @flow: list of flow keys
+ *
+ * Return: none
+ */
+static inline void qdf_nbuf_flow_get_ports(qdf_nbuf_t buf,
+					   qdf_flow_keys_t *flow)
+{
+	__qdf_nbuf_flow_get_ports(buf, flow);
+}
+
+/**
+ * qdf_flow_parse_src_port() - parse src port from flow keys
+ * @flow: list of flow keys
+ *
+ * Return: src port
+ */
+static inline unsigned short qdf_flow_parse_src_port(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_parse_src_port(flow);
+}
+
+/**
+ * qdf_flow_parse_dst_port() - parse dst port from flow keys
+ * @flow: list of flow keys
+ *
+ * Return: dst port
+ */
+static inline unsigned short qdf_flow_parse_dst_port(qdf_flow_keys_t *flow)
+{
+	return __qdf_flow_parse_dst_port(flow);
+}
+
+/**
  * qdf_nbuf_set_rx_cksum() - drivers that support hw checksumming use this to
  *			indicate checksum info to the stack.
  * @buf: Network buffer
@@ -3158,7 +3919,7 @@ qdf_nbuf_get_dhcp_subtype(qdf_nbuf_t buf)
 /**
  * qdf_nbuf_data_get_dhcp_subtype() - get the subtype
  *              of DHCP packet.
- * @buf: Pointer to DHCP packet data buffer
+ * @data: Pointer to DHCP packet data buffer
  *
  * This func. returns the subtype of DHCP packet.
  *
@@ -3306,6 +4067,21 @@ qdf_nbuf_is_ipv4_last_fragment(qdf_nbuf_t nbuf)
 }
 
 /**
+ * qdf_nbuf_is_ipv4_fragment() - Check if IPV4 packet is fragment
+ * @nbuf: Network buffer
+ *
+ * This function check if IPV4 packet is fragment or not.
+ * Caller has to call this function for ipv4 packets only.
+ *
+ * Return: True if ipv4 packet is fragment otherwise false
+ */
+static inline bool
+qdf_nbuf_is_ipv4_fragment(qdf_nbuf_t nbuf)
+{
+	return __qdf_nbuf_is_ipv4_fragment(nbuf);
+}
+
+/**
  * qdf_nbuf_data_set_ipv4_tos() - set the TOS field of IPV4 packet.
  *
  * @data: Pointer to IPV4 packet data buffer
@@ -3426,6 +4202,88 @@ bool qdf_nbuf_data_is_ipv4_pkt(uint8_t *data)
 }
 
 /**
+ * qdf_nbuf_dot11_is_ipv4_pkt() - check if packet is a ipv4 packet or not
+ * @buf:  buffer
+ *
+ * This api is for Tx packets.
+ *
+ * Return: true if packet is ipv4 packet
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv4_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_pkt(qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_ipv4_pkt() - check if packet is a ipv4 packet or not
+ * @data:  data
+ *
+ * This api is for Tx packets.
+ *
+ * Return: true if packet is ipv4 packet
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_ipv4_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_pkt(data);
+}
+
+/**
+ * qdf_nbuf_sock_is_valid_fullsock() - Check if socket is a full socket
+ * @buf: Network buffer
+ *
+ * Return: true if it is a full socket
+ */
+static inline
+bool qdf_nbuf_sock_is_valid_fullsock(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_sock_is_valid_fullsock(buf);
+}
+
+/**
+ * qdf_nbuf_sock_is_ipv4_pkt() - check if it is a ipv4 sock
+ * @buf: Network buffer
+ *
+ * This api is for Tx packets.
+ *
+ * Return: true if it is a ipv4 sock
+ */
+static inline
+bool qdf_nbuf_sock_is_ipv4_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_sock_is_ipv4_pkt(buf);
+}
+
+/**
+ * qdf_nbuf_sock_is_udp_pkt() - check if it is a udp sock
+ * @buf: Network buffer
+ *
+ * This api is for Tx packets.
+ *
+ * Return: true if it is a udp sock
+ */
+static inline
+bool qdf_nbuf_sock_is_udp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_sock_is_udp_pkt(buf);
+}
+
+/**
+ * qdf_nbuf_sock_is_tcp_pkt() - check if it is a tcp sock
+ * @buf: Network buffer
+ *
+ * This api is for Tx packets.
+ *
+ * Return: true if it is a tcp sock
+ */
+static inline
+bool qdf_nbuf_sock_is_tcp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_sock_is_tcp_pkt(buf);
+}
+
+/**
  * qdf_nbuf_is_ipv4_dhcp_pkt() - check if packet is a dhcp packet or not
  * @buf:  buffer
  *
@@ -3455,8 +4313,38 @@ bool qdf_nbuf_data_is_ipv4_dhcp_pkt(uint8_t *data)
 }
 
 /**
- * qdf_nbuf_data_is_ipv6_mdsn_pkt() - check if it is MDNS packet.
- * @data: Pointer to packet data buffer
+ * qdf_nbuf_dot11_is_ipv4_dhcp_pkt() - check if packet is a dhcp packet or not
+ * @buf:  buffer
+ *
+ * This api is for ipv4 packet.
+ *
+ * Return: true if packet is DHCP packet
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv4_dhcp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_dhcp_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_ipv4_dhcp_pkt() - check if it is DHCP packet.
+ * @data: Pointer to DHCP packet data buffer
+ *
+ * This func. checks whether it is a DHCP packet or not.
+ *
+ * Return: true if it is a DHCP packet
+ *         false if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_ipv4_dhcp_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_dhcp_pkt(data);
+}
+
+/**
+ * qdf_nbuf_is_ipv6_mdns_pkt() - check if it is MDNS packet.
+ * @buf: Pointer to packet data buffer
  *
  * This func. checks whether it is a MDNS packet or not.
  *
@@ -3469,8 +4357,8 @@ bool qdf_nbuf_is_ipv6_mdns_pkt(qdf_nbuf_t buf)
 }
 
 /**
- * qdf_nbuf_data_is_ipv6_dhcp_pkt() - check if it is DHCP packet.
- * @data: Pointer to DHCP packet data buffer
+ * qdf_nbuf_is_ipv6_dhcp_pkt() - check if it is DHCP packet.
+ * @buf: Pointer to DHCP packet data buffer
  *
  * This func. checks whether it is a DHCP packet or not.
  *
@@ -3481,6 +4369,22 @@ static inline
 bool qdf_nbuf_is_ipv6_dhcp_pkt(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data_is_ipv6_dhcp_pkt(qdf_nbuf_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_is_ipv6_dhcp_pkt() - check if it is DHCP packet.
+ * @buf: Pointer to DHCP packet data buffer
+ *
+ * This func. checks whether it is a DHCP packet or not.
+ *
+ * Return: true if it is a DHCP packet
+ *         false if not
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv6_dhcp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv6_dhcp_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
 }
 
 /**
@@ -3510,6 +4414,36 @@ static inline
 bool qdf_nbuf_data_is_ipv4_eapol_pkt(uint8_t *data)
 {
 	return __qdf_nbuf_data_is_ipv4_eapol_pkt(data);
+}
+
+/**
+ * qdf_nbuf_dot11_is_ipv4_eapol_pkt() - check if packet is a eapol packet or not
+ * @buf:  buffer
+ *
+ * This api is for ipv4 packet.
+ *
+ * Return: true if packet is EAPOL packet
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv4_eapol_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_eapol_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_ipv4_eapol_pkt() - check if it is EAPOL packet.
+ * @data: Pointer to EAPOL packet data buffer
+ *
+ * This func. checks whether it is a EAPOL packet or not.
+ *
+ * Return: true if it is a EAPOL packet
+ *         false if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_ipv4_eapol_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_eapol_pkt(data);
 }
 
 /**
@@ -3552,6 +4486,34 @@ static inline
 bool qdf_nbuf_is_ipv6_igmp_pkt(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data_is_ipv6_igmp_pkt(qdf_nbuf_data(buf));
+}
+
+/**
+ * qdf_nbuf_is_ipv4_igmp_leave_pkt() - check if it is a igmp leave packet or not
+ * @buf:  buffer
+ *
+ * This api is for ipv4 packet.
+ *
+ * Return: true if packet is igmp packet
+ */
+static inline
+bool qdf_nbuf_is_ipv4_igmp_leave_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_is_ipv4_igmp_leave_pkt(buf);
+}
+
+/**
+ * qdf_nbuf_is_ipv6_igmp_leave_pkt() - check if it is a igmp leave packet or not
+ * @buf:  buffer
+ *
+ * This api is for ipv6 packet.
+ *
+ * Return: true if packet is igmp packet
+ */
+static inline
+bool qdf_nbuf_is_ipv6_igmp_leave_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_is_ipv6_igmp_leave_pkt(buf);
 }
 
 /**
@@ -3598,6 +4560,36 @@ bool qdf_nbuf_data_is_ipv4_arp_pkt(uint8_t *data)
 }
 
 /**
+ * qdf_nbuf_dot11_is_ipv4_arp_pkt() - check if packet is a arp packet or not
+ * @buf:  buffer
+ *
+ * This api is for ipv4 packet.
+ *
+ * Return: true if packet is ARP packet
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv4_arp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_arp_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_ipv4_arp_pkt() - check if it is ARP packet.
+ * @data: Pointer to ARP packet data buffer
+ *
+ * This func. checks whether it is a ARP packet or not.
+ *
+ * Return: TRUE if it is a ARP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_ipv4_arp_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_arp_pkt(data);
+}
+
+/**
  * qdf_nbuf_data_is_arp_req() - check if ARP packet is request.
  * @buf:  buffer
  *
@@ -3626,7 +4618,7 @@ bool qdf_nbuf_data_is_arp_rsp(qdf_nbuf_t buf)
 }
 
 /**
- * qdf_nbuf_data_get_arp_src_ip() - get ARP packet source IP gateway.
+ * qdf_nbuf_get_arp_src_ip() - get ARP packet source IP gateway.
  * @buf:  buffer
  *
  * Return: ARP packet source IP value.
@@ -3638,7 +4630,7 @@ uint32_t qdf_nbuf_get_arp_src_ip(qdf_nbuf_t buf)
 }
 
 /**
- * qdf_nbuf_data_get_arp_tgt_ip() - get ARP packet target IP gateway.
+ * qdf_nbuf_get_arp_tgt_ip() - get ARP packet target IP gateway.
  * @buf:  buffer
  *
  * Return: ARP packet target IP value.
@@ -3676,6 +4668,19 @@ bool qdf_nbuf_data_is_dns_query(qdf_nbuf_t buf)
 }
 
 /**
+ * qdf_nbuf_dot11_data_is_dns_query() - check if skb data is a dns query
+ * @buf: buffer
+ *
+ * Return: true if packet is dns query packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_dns_query(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_dns_query(qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
  * qdf_nbuf_data_is_dns_response() - check if skb data is a dns response
  * @buf:  buffer
  *
@@ -3686,6 +4691,20 @@ static inline
 bool qdf_nbuf_data_is_dns_response(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data_is_dns_response(qdf_nbuf_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_dns_response() - check if skb data is a dns response
+ * @buf:  buffer
+ *
+ * Return: true if packet is dns response packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_dns_response(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_dns_response(
+	       qdf_nbuf_nonlinear_data(buf));
 }
 
 /**
@@ -3702,6 +4721,19 @@ bool qdf_nbuf_data_is_tcp_fin(qdf_nbuf_t buf)
 }
 
 /**
+ * qdf_nbuf_dot11_data_is_tcp_fin() - check if skb data is a tcp fin
+ * @buf:  buffer
+ *
+ * Return: true if packet is tcp fin packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_tcp_fin(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_tcp_fin(qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
  * qdf_nbuf_data_is_tcp_fin_ack() - check if skb data is a tcp fin ack
  * @buf:  buffer
  *
@@ -3712,6 +4744,20 @@ static inline
 bool qdf_nbuf_data_is_tcp_fin_ack(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data_is_tcp_fin_ack(qdf_nbuf_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_tcp_fin_ack() - check if skb data is a tcp fin ack
+ * @buf:  buffer
+ *
+ * Return: true if packet is tcp fin ack packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_tcp_fin_ack(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_tcp_fin_ack(
+	       qdf_nbuf_nonlinear_data(buf));
 }
 
 /**
@@ -3728,6 +4774,19 @@ bool qdf_nbuf_data_is_tcp_syn(qdf_nbuf_t buf)
 }
 
 /**
+ * qdf_nbuf_dot11_data_is_tcp_syn() - check if skb data is a tcp syn
+ * @buf:  buffer
+ *
+ * Return: true if packet is tcp syn packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_tcp_syn(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_tcp_syn(qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
  * qdf_nbuf_data_is_tcp_syn_ack() - check if skb data is a tcp syn ack
  * @buf:  buffer
  *
@@ -3738,6 +4797,20 @@ static inline
 bool qdf_nbuf_data_is_tcp_syn_ack(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data_is_tcp_syn_ack(qdf_nbuf_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_tcp_syn_ack() - check if skb data is a tcp syn ack
+ * @buf:  buffer
+ *
+ * Return: true if packet is tcp syn ack packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_tcp_syn_ack(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_tcp_syn_ack(
+	       qdf_nbuf_nonlinear_data(buf));
 }
 
 /**
@@ -3754,6 +4827,19 @@ bool qdf_nbuf_data_is_tcp_rst(qdf_nbuf_t buf)
 }
 
 /**
+ * qdf_nbuf_dot11_data_is_tcp_rst() - check if skb data is a tcp rst
+ * @buf:  buffer
+ *
+ * Return: true if packet is tcp rst packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_tcp_rst(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_tcp_rst(qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
  * qdf_nbuf_data_is_tcp_ack() - check if skb data is a tcp ack
  * @buf:  buffer
  *
@@ -3764,6 +4850,19 @@ static inline
 bool qdf_nbuf_data_is_tcp_ack(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_data_is_tcp_ack(qdf_nbuf_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_tcp_ack() - check if skb data is a tcp ack
+ * @buf:  buffer
+ *
+ * Return: true if packet is tcp ack packet.
+ *	   false otherwise.
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_tcp_ack(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_tcp_ack(qdf_nbuf_nonlinear_data(buf));
 }
 
 /**
@@ -3836,7 +4935,7 @@ uint32_t qdf_nbuf_get_icmpv4_src_ip(qdf_nbuf_t buf)
 }
 
 /**
- * qdf_nbuf_data_get_icmpv4_tgt_ip() - get icmpv4 target IP
+ * qdf_nbuf_get_icmpv4_tgt_ip() - get icmpv4 target IP
  * @buf:  buffer
  *
  * Return: icmpv4 packet target IP value.
@@ -3862,6 +4961,63 @@ bool qdf_nbuf_is_ipv6_pkt(qdf_nbuf_t buf)
 	return __qdf_nbuf_data_is_ipv6_pkt(qdf_nbuf_data(buf));
 }
 
+/**
+ * qdf_nbuf_dot11_is_ipv6_pkt() - check if it is IPV6 packet.
+ * @buf: Pointer to IPV6 packet buffer
+ *
+ * This func. checks whether it is a IPV6 packet or not.
+ *
+ * Return: TRUE if it is a IPV6 packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv6_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv6_pkt(qdf_nbuf_nonlinear_data(buf));
+}
+
+#ifdef BIG_ENDIAN_HOST
+static inline
+uint16_t qdf_nbuf_get_ether_type(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_get_ethernet_type(qdf_nbuf_data(buf));
+}
+#else
+static inline
+uint16_t qdf_nbuf_get_ether_type(qdf_nbuf_t buf)
+{
+	return QDF_SWAP_U16(__qdf_nbuf_get_ether_type(qdf_nbuf_data(buf)));
+}
+#endif
+
+#ifdef BIG_ENDIAN_HOST
+static inline
+uint16_t qdf_nbuf_get_dot11_type(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_get_dot11_type(qdf_nbuf_nonlinear_data(buf));
+}
+#else
+static inline
+uint16_t qdf_nbuf_get_dot11_type(qdf_nbuf_t buf)
+{
+	return QDF_SWAP_U16(
+	       __qdf_nbuf_get_dot11_type(qdf_nbuf_nonlinear_data(buf)));
+}
+#endif
+
+/**
+ * qdf_nbuf_sock_is_ipv6_pkt() - check if it is a ipv6 sock
+ * @buf: Network buffer
+ *
+ * Return: TRUE if it is a ipv6 sock
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_sock_is_ipv6_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_sock_is_ipv6_pkt(buf);
+}
+
 static inline
 bool qdf_nbuf_is_icmpv6_redirect(qdf_nbuf_t buf)
 {
@@ -3880,6 +5036,21 @@ static inline
 bool qdf_nbuf_data_is_ipv6_pkt(uint8_t *data)
 {
 	return __qdf_nbuf_data_is_ipv6_pkt(data);
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_ipv6_pkt() - check if it is IPV6 packet.
+ * @data: Pointer to IPV6 packet data buffer
+ *
+ * This func. checks whether it is a IPV6 packet or not.
+ *
+ * Return: TRUE if it is a IPV6 packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_ipv6_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv6_pkt(data);
 }
 
 /**
@@ -3943,6 +5114,36 @@ bool qdf_nbuf_data_is_icmp_pkt(uint8_t *data)
 }
 
 /**
+ * qdf_nbuf_dot11_is_icmp_pkt() - check if it is IPV4 ICMP packet.
+ * @buf: Pointer to IPV4 ICMP packet buffer
+ *
+ * This func. checks whether it is a ICMP packet or not.
+ *
+ * Return: TRUE if it is a ICMP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_is_icmp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_icmp_pkt(qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_icmp_pkt() - check if it is IPV4 ICMP packet.
+ * @data: Pointer to IPV4 ICMP packet data buffer
+ *
+ * This func. checks whether it is a ICMP packet or not.
+ *
+ * Return: TRUE if it is a ICMP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_icmp_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_icmp_pkt(data);
+}
+
+/**
  * qdf_nbuf_is_icmpv6_pkt() - check if it is IPV6 ICMPV6 packet.
  * @buf: Pointer to IPV6 ICMPV6 packet buffer
  *
@@ -3970,6 +5171,37 @@ static inline
 bool qdf_nbuf_data_is_icmpv6_pkt(uint8_t *data)
 {
 	return __qdf_nbuf_data_is_icmpv6_pkt(data);
+}
+
+/**
+ * qdf_nbuf_dot11_is_icmpv6_pkt() - check if it is IPV6 ICMPV6 packet.
+ * @buf: Pointer to IPV6 ICMPV6 packet buffer
+ *
+ * This func. checks whether it is a ICMPV6 packet or not.
+ *
+ * Return: TRUE if it is a ICMPV6 packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_is_icmpv6_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_icmpv6_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_icmpv6_pkt() - check if it is IPV6 ICMPV6 packet.
+ * @data: Pointer to IPV6 ICMPV6 packet data buffer
+ *
+ * This func. checks whether it is a ICMPV6 packet or not.
+ *
+ * Return: TRUE if it is a ICMPV6 packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_icmpv6_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_icmpv6_pkt(data);
 }
 
 /**
@@ -4033,6 +5265,37 @@ bool qdf_nbuf_data_is_ipv4_tcp_pkt(uint8_t *data)
 }
 
 /**
+ * qdf_nbuf_dot11_is_ipv4_tcp_pkt() - check if it is IPV4 TCP packet.
+ * @buf: Pointer to IPV4 TCP packet buffer
+ *
+ * This func. checks whether it is a IPV4 TCP packet or not.
+ *
+ * Return: TRUE if it is a IPV4 TCP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv4_tcp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_tcp_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_dot11_data_is_ipv4_tcp_pkt() - check if it is IPV4 TCP packet.
+ * @data: Pointer to IPV4 TCP packet data buffer
+ *
+ * This func. checks whether it is a IPV4 TCP packet or not.
+ *
+ * Return: TRUE if it is a IPV4 TCP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_data_is_ipv4_tcp_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv4_tcp_pkt(data);
+}
+
+/**
  * qdf_nbuf_is_ipv6_udp_pkt() - check if it is IPV6 UDP packet.
  * @buf: Pointer to IPV6 UDP packet buffer
  *
@@ -4093,6 +5356,37 @@ bool qdf_nbuf_data_is_ipv6_tcp_pkt(uint8_t *data)
 }
 
 /**
+ * qdf_nbuf_dot11_is_ipv6_tcp_pkt() - check if it is IPV6 TCP packet.
+ * @buf: Pointer to IPV6 TCP packet buffer
+ *
+ * This func. checks whether it is a IPV6 TCP packet or not.
+ *
+ * Return: TRUE if it is a IPV6 TCP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_dot11_is_ipv6_tcp_pkt(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_dot11_data_is_ipv6_tcp_pkt(
+	       qdf_nbuf_nonlinear_data(buf));
+}
+
+/**
+ * qdf_nbuf_data_dot11_is_ipv6_tcp_pkt() - check if it is IPV6 TCP packet.
+ * @data: Pointer to IPV6 TCP packet data buffer
+ *
+ * This func. checks whether it is a IPV6 TCP packet or not.
+ *
+ * Return: TRUE if it is a IPV6 TCP packet
+ *         FALSE if not
+ */
+static inline
+bool qdf_nbuf_data_dot11_is_ipv6_tcp_pkt(uint8_t *data)
+{
+	return __qdf_nbuf_dot11_data_is_ipv6_tcp_pkt(data);
+}
+
+/**
  * qdf_nbuf_is_bcast_pkt() - check if it is broadcast packet.
  * @buf: Network buffer
  *
@@ -4148,9 +5442,79 @@ bool qdf_nbuf_is_mcast_replay(qdf_nbuf_t buf)
 	return __qdf_nbuf_is_mcast_replay(buf);
 }
 
+#ifdef DP_TX_PACKET_INSPECT_FOR_ILP
+/* Reuse bit24~31 in skb->priority for packet type */
+#define QDF_NBUF_PRIORITY_PKT_TYPE_MASK 0xFF000000
+#define QDF_NBUF_PRIORITY_PKT_TYPE_LSB 24
+/* TCP ACK */
+#define QDF_NBUF_PRIORITY_PKT_TCP_ACK 0x1
+
+#define QDF_NBUF_GET_PRIORITY_PKT_TYPE(_pri) \
+	(((_pri) & QDF_NBUF_PRIORITY_PKT_TYPE_MASK) >> \
+	 QDF_NBUF_PRIORITY_PKT_TYPE_LSB)
+
+#define QDF_NBUF_PRIORITY_PKT_TYPE(_pkt_type) \
+	(((_pkt_type) << QDF_NBUF_PRIORITY_PKT_TYPE_LSB) & \
+	 QDF_NBUF_PRIORITY_PKT_TYPE_MASK)
+
+/**
+ * qdf_nbuf_get_priority_pkt_type() - Get packet type from priority
+ * @nbuf: pointer to network buffer
+ *
+ * Return: packet type
+ */
+static inline
+uint8_t qdf_nbuf_get_priority_pkt_type(qdf_nbuf_t nbuf)
+{
+	return QDF_NBUF_GET_PRIORITY_PKT_TYPE(nbuf->priority);
+}
+
+/**
+ * qdf_nbuf_set_priority_pkt_type() - Set packet type to priority
+ * @nbuf: pointer to network buffer
+ * @pkt_type: packet type to be set
+ *
+ * Return: none
+ */
+static inline
+void qdf_nbuf_set_priority_pkt_type(qdf_nbuf_t nbuf, uint8_t pkt_type)
+{
+	nbuf->priority |= QDF_NBUF_PRIORITY_PKT_TYPE(pkt_type);
+}
+
+/**
+ * qdf_nbuf_remove_priority_pkt_type() - Remove the packet type bits
+ *					 from priority
+ * @nbuf: pointer to network buffer
+ *
+ * Return: none
+ */
+static inline
+void qdf_nbuf_remove_priority_pkt_type(qdf_nbuf_t nbuf)
+{
+	nbuf->priority &= ~QDF_NBUF_PRIORITY_PKT_TYPE_MASK;
+}
+#endif
+
+/**
+ * qdf_nbuf_is_ipv4_v6_pure_tcp_ack() - check if it is pure tcp ack
+ *					without data payload
+ * @buf: Network buffer
+ *
+ * Check whether the packet is pure TCP ack without data payload.
+ *
+ * Return : true if TCP ack, else return false
+ */
+static inline
+bool qdf_nbuf_is_ipv4_v6_pure_tcp_ack(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_is_ipv4_v6_pure_tcp_ack(buf);
+}
+
 /**
  * qdf_nbuf_is_arp_local() - check if it is local or no local arp
  * @buf: Network buffer
+ * @local_ip: local IP address
  *
  * This func. checks whether packet is local or no local arp.
  *
@@ -4158,9 +5522,9 @@ bool qdf_nbuf_is_mcast_replay(qdf_nbuf_t buf)
  *         FALSE if not
  */
 static inline
-bool qdf_nbuf_is_arp_local(qdf_nbuf_t buf)
+bool qdf_nbuf_is_arp_local(qdf_nbuf_t buf, uint8_t *local_ip)
 {
-	return __qdf_nbuf_is_arp_local(buf);
+	return __qdf_nbuf_is_arp_local(buf, local_ip);
 }
 
 /**
@@ -4176,6 +5540,9 @@ static inline void qdf_nbuf_reset_num_frags(qdf_nbuf_t buf)
 
 /**
  * qdf_dmaaddr_to_32s - return high and low parts of dma_addr
+ * @dmaaddr: DMA address
+ * @lo: low 32-bits of @dmaaddr
+ * @hi: high 32-bits of @dmaaddr
  *
  * Returns the high and low 32-bits of the DMA addr in the provided ptrs
  *
@@ -4187,12 +5554,34 @@ static inline void qdf_dmaaddr_to_32s(qdf_dma_addr_t dmaaddr,
 	return __qdf_dmaaddr_to_32s(dmaaddr, lo, hi);
 }
 
+#ifdef WLAN_DP_ENABLE_SW_TSO
+/**
+ * qdf_nbuf_sw_tso_prepare_nbuf_list() - function to divide a jumbo TSO
+ * network buffer into small network buffers.
+ *
+ * @osdev: qdf device handle
+ * @nbuf: Jumbo TSO network buffer
+ * @head_nbuf: nbuf list
+ * @tx_pp: TX page pool reference
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+qdf_nbuf_sw_tso_prepare_nbuf_list(qdf_device_t osdev, qdf_nbuf_t nbuf,
+				  qdf_nbuf_t *head_nbuf, qdf_page_pool_t tx_pp)
+{
+	return __qdf_nbuf_sw_tso_prepare_nbuf_list(osdev, nbuf,
+						   head_nbuf, tx_pp);
+}
+#endif
+
 /**
  * qdf_nbuf_get_tso_info() - function to divide a jumbo TSO
- * network buffer into segments
+ *                           network buffer into segments
+ * @osdev: qdf device handle
  * @nbuf:   network buffer to be segmented
  * @tso_info:  This is the output. The information about the
- *      TSO segments will be populated within this.
+ *             TSO segments will be populated within this.
  *
  * This function fragments a TCP jumbo packet into smaller
  * segments to be transmitted by the driver. It chains the TSO
@@ -4239,7 +5628,7 @@ static inline size_t qdf_nbuf_get_tcp_payload_len(qdf_nbuf_t nbuf)
  * @nbuf:   TSO jumbo network buffer to be segmented
  *
  * This function calculates the number of TCP segments that the
-   network buffer can be divided into.
+ * network buffer can be divided into.
  *
  * Return: number of TCP segments
  */
@@ -4249,8 +5638,7 @@ static inline uint32_t qdf_nbuf_get_tso_num_seg(qdf_nbuf_t nbuf)
 }
 
 /**
- * qdf_nbuf_get_gso_segs() - Return the number of gso segments in
- * nbuf
+ * qdf_nbuf_get_gso_segs() - Return the number of gso segments in nbuf
  * @nbuf: Network buffer
  *
  * Return: number of gso segments in nbuf
@@ -4261,8 +5649,7 @@ static inline uint16_t qdf_nbuf_get_gso_segs(qdf_nbuf_t nbuf)
 }
 
 /**
- * qdf_nbuf_set_gso_segs() - set the number of gso segments in
- * nbuf
+ * qdf_nbuf_set_gso_segs() - set the number of gso segments in nbuf
  * @nbuf: Network buffer
  * @val: val to be set
  *
@@ -4296,8 +5683,7 @@ static inline void qdf_nbuf_set_ip_summed_partial(qdf_nbuf_t nbuf)
 }
 
 /**
- * qdf_nbuf_get_gso_size() - Return the number of gso size in
- * nbuf
+ * qdf_nbuf_get_gso_size() - Return the number of gso size in nbuf
  * @nbuf: Network buffer
  *
  * Return: number of gso segments in nbuf
@@ -4309,9 +5695,10 @@ static inline unsigned int qdf_nbuf_get_gso_size(qdf_nbuf_t nbuf)
 
 /**
  * qdf_nbuf_set_gso_size() - Set the gso size in nbuf
- * @skb: Pointer to network buffer
+ * @nbuf: Pointer to network buffer
+ * @val: number of gso segments in nbuf
  *
- * Return: Return the number of gso segments
+ * Return: None
  */
 static inline void  qdf_nbuf_set_gso_size(qdf_nbuf_t nbuf, unsigned int val)
 {
@@ -4320,8 +5707,7 @@ static inline void  qdf_nbuf_set_gso_size(qdf_nbuf_t nbuf, unsigned int val)
 
 /**
  * qdf_nbuf_inc_users() - function to increment the number of
- * users referencing this network buffer
- *
+ *                        users referencing this network buffer
  * @nbuf:   network buffer
  *
  * This function increments the number of users referencing this
@@ -4336,8 +5722,7 @@ static inline qdf_nbuf_t qdf_nbuf_inc_users(qdf_nbuf_t nbuf)
 
 /**
  * qdf_nbuf_data_attr_get() - Get data_attr field from cvg_nbuf_cb
- *
- * @nbuf: Network buffer (skb on linux)
+ * @buf: Network buffer (skb on linux)
  *
  * This function returns the values of data_attr field
  * in struct cvg_nbuf_cb{}, to which skb->cb is typecast.
@@ -4352,8 +5737,7 @@ static inline uint32_t qdf_nbuf_data_attr_get(qdf_nbuf_t buf)
 
 /**
  * qdf_nbuf_data_attr_set() - Sets data_attr field in cvg_nbuf_cb
- *
- * @nbuf: Network buffer (skb on linux)
+ * @buf: Network buffer (skb on linux)
  * @data_attr: Value to be stored cvg_nbuf_cb->data_attr
  *
  * This function stores the value to be programmed in CE
@@ -4369,8 +5753,15 @@ void qdf_nbuf_data_attr_set(qdf_nbuf_t buf, uint32_t data_attr)
 
 /**
  * qdf_nbuf_tx_info_get() - Parse skb and get Tx metadata
- *
- * @nbuf: Network buffer (skb on linux)
+ * @nbuf:		Network buffer
+ * @pkt_type:		Pkt type (from enum htt_pkt_type)
+ * @pkt_subtype:	Bit 4 of this field in HTT descriptor
+ *			needs to be set in case of CE classification support
+ *			Is set by this macro.
+ * @hw_classify:	This is a flag which is set to indicate
+ *			CE classification is enabled.
+ *			Do not set this bit for VLAN packets
+ *			OR for mcast / bcast frames.
  *
  * This function parses the payload to figure out relevant
  * Tx meta-data e.g. whether to enable tx_classify bit
@@ -4378,10 +5769,34 @@ void qdf_nbuf_data_attr_set(qdf_nbuf_t buf, uint32_t data_attr)
  *
  * Return:     void
  */
-#define qdf_nbuf_tx_info_get __qdf_nbuf_tx_info_get
+#define qdf_nbuf_tx_info_get(nbuf, pkt_type, pkt_subtype, hw_classify)	\
+		__qdf_nbuf_tx_info_get(nbuf, pkt_type,			\
+				       pkt_subtype, hw_classify)
 
+/**
+ * qdf_nbuf_set_state() - Updates the packet state
+ * @nbuf:            network buffer
+ * @current_state :  layer at which the packet currently is
+ *
+ * This function updates the packet state to the layer at which the packet
+ * currently is
+ *
+ * Return: none
+ */
 void qdf_nbuf_set_state(qdf_nbuf_t nbuf, uint8_t current_state);
+
+/**
+ * qdf_nbuf_tx_desc_count_display() - Displays the packet counter
+ *
+ * Return: none
+ */
 void qdf_nbuf_tx_desc_count_display(void);
+
+/**
+ * qdf_nbuf_tx_desc_count_clear() - Clears packet counter for both data, mgmt
+ *
+ * Return: none
+ */
 void qdf_nbuf_tx_desc_count_clear(void);
 
 static inline qdf_nbuf_t
@@ -4500,7 +5915,7 @@ static inline qdf_size_t qdf_nbuf_l2l3l4_hdr_len(qdf_nbuf_t buf)
 
 /**
  * qdf_nbuf_get_tcp_hdr_len() - return TCP header length of the skb
- * @skb: sk buff
+ * @nbuf: sk buff
  *
  * Return: size of TCP header length
  */
@@ -4551,6 +5966,31 @@ static inline char *
 qdf_nbuf_get_priv_ptr(qdf_nbuf_t buf)
 {
 	return __qdf_nbuf_get_priv_ptr(buf);
+}
+
+/**
+ * qdf_nbuf_has_fraglist() - check if nbuf has attached frag list
+ * @nbuf: Pointer to nbuf
+ *
+ * Return: bool
+ */
+static inline bool
+qdf_nbuf_has_fraglist(qdf_nbuf_t nbuf)
+{
+	return __qdf_nbuf_has_fraglist(nbuf);
+}
+
+/**
+ * qdf_nbuf_get_last_frag_list_nbuf() - Fetch pointer to last nbuf in frag list
+ * @nbuf: Pointer to nbuf
+ *
+ * Return: Pointer to last nbuf in frag list if parent nbuf has extended frag
+ *         list or else return NULL
+ */
+static inline qdf_nbuf_t
+qdf_nbuf_get_last_frag_list_nbuf(qdf_nbuf_t nbuf)
+{
+	return __qdf_nbuf_get_last_frag_list_nbuf(nbuf);
 }
 
 /**
@@ -4635,7 +6075,7 @@ static inline void qdf_nbuf_mod_init(void)
 }
 
 /**
- * qdf_nbuf_mod_init() - Unintialization routine for qdf_nbuf
+ * qdf_nbuf_mod_exit() - Unintialization routine for qdf_nbuf
  *
  * Return void
  */
@@ -4769,6 +6209,17 @@ static inline void qdf_nbuf_set_hash(qdf_nbuf_t buf, uint32_t len)
 }
 
 /**
+ * qdf_nbuf_get_hash() - set the hash of the buf
+ * @buf: Network buf instance
+ *
+ * Return: Hash value
+ */
+static inline uint32_t qdf_nbuf_get_hash(qdf_nbuf_t buf)
+{
+	return __qdf_nbuf_get_hash(buf);
+}
+
+/**
  * qdf_nbuf_set_sw_hash() - set the sw hash of the buf
  * @buf: Network buf instance
  * @len: len to be set
@@ -4827,6 +6278,18 @@ static inline qdf_size_t qdf_nbuf_get_end_offset(qdf_nbuf_t nbuf)
 static inline qdf_size_t qdf_nbuf_get_truesize(qdf_nbuf_t nbuf)
 {
 	return __qdf_nbuf_get_truesize(nbuf);
+}
+
+/**
+ * qdf_nbuf_get_allocsize() - Return the actual size of the skb->head
+ * excluding the header and variable data area
+ * @nbuf: qdf_nbuf_t
+ *
+ * Return: actual allocated size of network buffer
+ */
+static inline qdf_size_t qdf_nbuf_get_allocsize(qdf_nbuf_t nbuf)
+{
+	return __qdf_nbuf_get_allocsize(nbuf);
 }
 
 #ifdef NBUF_FRAG_MEMORY_DEBUG
@@ -4898,18 +6361,6 @@ void qdf_nbuf_add_rx_frag_debug(qdf_frag_t buf, qdf_nbuf_t nbuf,
 				unsigned int truesize, bool take_frag_ref,
 				const char *func, uint32_t line);
 
-#define qdf_nbuf_ref_frag(f) \
-	qdf_nbuf_ref_frag_debug(f, __func__, __LINE__)
-
-/**
- * qdf_nbuf_ref_frag_debug() - get frag reference
- * @buf: Frag pointer needs to be taken reference.
- * @func: Caller function name
- * @line: Caller function line no.
- *
- * Return: none
- */
-void qdf_nbuf_ref_frag_debug(qdf_frag_t buf, const char *func, uint32_t line);
 
 /**
  * qdf_net_buf_debug_acquire_frag() - Add frag nodes to frag debug tracker
@@ -5008,17 +6459,6 @@ static inline void qdf_nbuf_add_rx_frag(qdf_frag_t buf, qdf_nbuf_t nbuf,
 {
 	__qdf_nbuf_add_rx_frag(buf, nbuf, offset,
 			       frag_len, truesize, take_frag_ref);
-}
-
-/**
- * qdf_nbuf_ref_frag() - get frag reference
- * @buf: Frag pointer needs to be taken reference.
- *
- * Return: void
- */
-static inline void qdf_nbuf_ref_frag(qdf_frag_t buf)
-{
-	__qdf_nbuf_ref_frag(buf);
 }
 
 static inline void qdf_net_buf_debug_acquire_frag(qdf_nbuf_t buf,
@@ -5244,6 +6684,7 @@ static inline void qdf_set_smmu_fault_state(bool smmu_fault_state)
  * Return: void
  */
 void qdf_nbuf_stop_replenish_timer(void);
+
 /**
  * qdf_get_nbuf_valid_frag() - Get nbuf to store frag
  * @nbuf: qdf_nbuf_t master nbuf
@@ -5251,5 +6692,26 @@ void qdf_nbuf_stop_replenish_timer(void);
  * Return: qdf_nbuf_t
  */
 qdf_nbuf_t qdf_get_nbuf_valid_frag(qdf_nbuf_t nbuf);
+
+/**
+ * qdf_nbuf_fast_xmit() - Check if packet has fast_xmit support
+ * @nbuf: qdf_nbuf_t master nbuf
+ *
+ * This function checks if skb has fast_xmit or not.
+ *
+ * Return: True if skb support fast_xmit otherwise false
+ */
+bool qdf_nbuf_fast_xmit(qdf_nbuf_t nbuf);
+
+/**
+ * qdf_nbuf_set_fast_xmit() - Set fast_xmit in SKB
+ * @nbuf: qdf_nbuf_t master nbuf
+ * @value: value to set in fast_xmit
+ *
+ * This function set fast_xmit in SKB if it exist.
+ *
+ * Return: void
+ */
+void qdf_nbuf_set_fast_xmit(qdf_nbuf_t nbuf, int value);
 
 #endif /* _QDF_NBUF_H */

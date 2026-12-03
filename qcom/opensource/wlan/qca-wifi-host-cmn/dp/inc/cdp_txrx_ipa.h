@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,8 +18,8 @@
  */
 
 /**
- * @file cdp_txrx_ipa.h
- * @brief Define the host data path IP Acceleraor API functions
+ * DOC: cdp_txrx_ipa.h
+ *      Define the host data path IP Acceleraor API functions
  */
 #ifndef _CDP_TXRX_IPA_H_
 #define _CDP_TXRX_IPA_H_
@@ -33,11 +33,14 @@
 #endif
 #include <cdp_txrx_cmn.h>
 #include "cdp_txrx_handle.h"
+#ifdef IPA_OPT_WIFI_DP
+#include <target_if.h>
+#endif
 
 /**
  * cdp_ipa_get_resource() - Get allocated WLAN resources for IPA data path
- * @soc - data path soc handle
- * @pdev_id - device instance id
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
  *
  * Get allocated WLAN resources for IPA data path
  *
@@ -60,8 +63,8 @@ cdp_ipa_get_resource(ol_txrx_soc_handle soc, uint8_t pdev_id)
 
 /**
  * cdp_ipa_set_doorbell_paddr() - give IPA db paddr to FW
- * @soc - data path soc handle
- * @pdev_id - device instance id
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
  *
  * give IPA db paddr to FW
  *
@@ -84,8 +87,8 @@ cdp_ipa_set_doorbell_paddr(ol_txrx_soc_handle soc, uint8_t pdev_id)
 
 /**
  * cdp_ipa_iounmap_doorbell_vaddr() - unmap IPA RX db vaddr
- * @soc - data path soc handle
- * @pdev_id - device instance id
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
  *
  * Unmap IPA RX db vaddr
  *
@@ -109,10 +112,10 @@ cdp_ipa_iounmap_doorbell_vaddr(ol_txrx_soc_handle soc, uint8_t pdev_id)
 
 /**
  * cdp_ipa_set_active() - activate/de-ctivate IPA offload path
- * @soc - data path soc handle
- * @pdev_id - device instance id
- * @uc_active - activate or de-activate
- * @is_tx - toggle tx or rx data path
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
+ * @uc_active: activate or de-activate
+ * @is_tx: toggle tx or rx data path
  *
  * activate/de-ctivate IPA offload path
  *
@@ -137,9 +140,9 @@ cdp_ipa_set_active(ol_txrx_soc_handle soc, uint8_t pdev_id, bool uc_active,
 
 /**
  * cdp_ipa_op_response() - event handler from FW
- * @soc - data path soc handle
- * @pdev_id - device instance id
- * @op_msg - event contents from firmware
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
+ * @op_msg: event contents from firmware
  *
  * event handler from FW
  *
@@ -162,10 +165,10 @@ cdp_ipa_op_response(ol_txrx_soc_handle soc, uint8_t pdev_id, uint8_t *op_msg)
 
 /**
  * cdp_ipa_register_op_cb() - register event handler function pointer
- * @soc - data path soc handle
- * @pdev_id - device instance id
- * @op_cb - event handler callback function pointer
- * @usr_ctxt - user context to registered
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
+ * @op_cb: event handler callback function pointer
+ * @usr_ctxt: user context to registered
  *
  * register event handler function pointer
  *
@@ -190,8 +193,8 @@ cdp_ipa_register_op_cb(ol_txrx_soc_handle soc, uint8_t pdev_id,
 
 /**
  * cdp_ipa_deregister_op_cb() - deregister event handler function pointer
- * @soc - data path soc handle
- * @pdev_id - device instance id
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
  *
  * Deregister event handler function pointer from pdev
  *
@@ -212,8 +215,8 @@ void cdp_ipa_deregister_op_cb(ol_txrx_soc_handle soc, uint8_t pdev_id)
 
 /**
  * cdp_ipa_get_stat() - get IPA data path stats from FW
- * @soc - data path soc handle
- * @pdev_id - device instance id
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
  *
  * get IPA data path stats from FW async
  *
@@ -235,8 +238,8 @@ cdp_ipa_get_stat(ol_txrx_soc_handle soc, uint8_t pdev_id)
 }
 
 /**
- * cdp_tx_send_ipa_data_frame() - send IPA data frame
- * @soc - data path soc handle
+ * cdp_ipa_tx_send_data_frame() - send IPA data frame
+ * @soc: data path soc handle
  * @vdev_id: vdev id
  * @skb: skb
  *
@@ -260,7 +263,7 @@ static inline qdf_nbuf_t cdp_ipa_tx_send_data_frame(ol_txrx_soc_handle soc,
 
 /**
  * cdp_ipa_set_uc_tx_partition_base() - set tx packet partition base
- * @soc - data path soc handle
+ * @soc: data path soc handle
  * @cfg_pdev: physical device instance config
  * @value: partition base value
  *
@@ -286,7 +289,7 @@ cdp_ipa_set_uc_tx_partition_base(ol_txrx_soc_handle soc,
 #ifdef FEATURE_METERING
 /**
  * cdp_ipa_uc_get_share_stats() - get Tx/Rx byte stats from FW
- * @soc - data path soc handle
+ * @soc: data path soc handle
  * @pdev_id: physical device instance number
  * @value: reset stats
  *
@@ -311,7 +314,7 @@ cdp_ipa_uc_get_share_stats(ol_txrx_soc_handle soc, uint8_t pdev_id,
 
 /**
  * cdp_ipa_uc_set_quota() - set quota limit to FW
- * @soc - data path soc handle
+ * @soc: data path soc handle
  * @pdev_id: physical device instance number
  * @value: quota limit bytes
  *
@@ -536,7 +539,7 @@ cdp_ipa_setup_iface(ol_txrx_soc_handle soc, char *ifname, uint8_t *mac_addr,
 	}
 
 	if (soc->ops->ipa_ops->ipa_setup_iface)
-		return soc->ops->ipa_ops->ipa_setup_iface(ifname, mac_addr,
+		return soc->ops->ipa_ops->ipa_setup_iface(soc, ifname, mac_addr,
 							  prod_client,
 							  cons_client,
 							  session_id,
@@ -575,8 +578,8 @@ cdp_ipa_cleanup_iface(ol_txrx_soc_handle soc, char *ifname,
 
  /**
  * cdp_ipa_uc_enable_pipes() - Enable and resume traffic on Tx/Rx pipes
- * @soc - data path soc handle
- * @pdev_id - device instance id
+ * @soc: data path soc handle
+ * @pdev_id: device instance id
  * @hdl: IPA handle
  *
  * Return: QDF_STATUS
@@ -598,9 +601,9 @@ cdp_ipa_enable_pipes(ol_txrx_soc_handle soc, uint8_t pdev_id,
 }
 
 /**
- * cdp_ipa_uc_disable_pipes() - Suspend traffic and disable Tx/Rx pipes
+ * cdp_ipa_disable_pipes() - Suspend traffic and disable Tx/Rx pipes
  * @soc: data path soc handle
- * @pdev_id - device instance id
+ * @pdev_id: device instance id
  * @hdl: IPA handle
  *
  * Return: QDF_STATUS
@@ -646,6 +649,33 @@ cdp_ipa_set_perf_level(ol_txrx_soc_handle soc, int client,
 
 	return QDF_STATUS_SUCCESS;
 }
+
+#ifdef QCA_SUPPORT_WDS_EXTENDED
+/**
+ * cdp_ipa_rx_wdsext_iface() - Forward RX exception packets to wdsext interface
+ * @soc: data path soc handle
+ * @peer_id: Peer id to get respective peer
+ * @skb: socket buffer
+ *
+ * Return: true if packets sent to wds ext interface, else false.
+ */
+static inline bool
+cdp_ipa_rx_wdsext_iface(ol_txrx_soc_handle soc, uint8_t peer_id,
+			qdf_nbuf_t skb)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return false;
+	}
+
+	if (soc->ops->ipa_ops->ipa_rx_wdsext_iface)
+		return soc->ops->ipa_ops->ipa_rx_wdsext_iface(soc, peer_id,
+							      skb);
+
+	return false;
+}
+#endif
 
 /**
  * cdp_ipa_rx_intrabss_fwd() - Perform intra-bss fwd for IPA RX path
@@ -740,6 +770,66 @@ cdp_ipa_tx_buf_smmu_unmapping(ol_txrx_soc_handle soc, uint8_t pdev_id,
 	return QDF_STATUS_SUCCESS;
 }
 
+/**
+ * cdp_ipa_rx_buf_smmu_pool_mapping() - Create SMMU mappings for Rx pool
+ * @soc: data path soc handle
+ * @pdev_id: pdev id
+ * @is_ipa_deinit: called from ipa deinit
+ * @create: Map/unmap
+ * @line: line number
+ * @func: function name
+ *
+ * Create SMMU map/unmap for Rx buffers allocated to IPA
+ *
+ * return QDF_STATUS_SUCCESS
+ */
+static inline QDF_STATUS
+cdp_ipa_rx_buf_smmu_pool_mapping(ol_txrx_soc_handle soc, uint8_t pdev_id,
+				 bool is_ipa_deinit, bool create,
+				 const char *func, uint32_t line)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_rx_buf_smmu_pool_mapping)
+		return soc->ops->ipa_ops->ipa_rx_buf_smmu_pool_mapping(soc,
+				pdev_id, is_ipa_deinit, create, func, line);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS cdp_ipa_set_smmu_mapped(ol_txrx_soc_handle soc,
+						 int val)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_set_smmu_mapped)
+		return soc->ops->ipa_ops->ipa_set_smmu_mapped(soc, val);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline int cdp_ipa_get_smmu_mapped(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_get_smmu_mapped)
+		return soc->ops->ipa_ops->ipa_get_smmu_mapped(soc);
+
+	return QDF_STATUS_SUCCESS;
+}
+
 #ifdef IPA_WDS_EASYMESH_FEATURE
 /**
  * cdp_ipa_ast_create() - Create/update AST entry in AST table
@@ -767,6 +857,332 @@ cdp_ipa_ast_create(ol_txrx_soc_handle soc, qdf_ipa_ast_info_type_t *data)
 }
 #endif
 
-#endif /* IPA_OFFLOAD */
+#ifdef IPA_OPT_WIFI_DP
+/*
+ * cdp_ipa_pcie_link_up() - Send request to hold PCIe link in L0
+ * @soc - cdp soc handle
+ *
+ * Return: 0 for success, negative for failure
+ */
+static inline int
+cdp_ipa_pcie_link_up(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
 
+	if (soc->ops->ipa_ops->ipa_pcie_link_up)
+		return soc->ops->ipa_ops->ipa_pcie_link_up(soc);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/*
+ * cdp_ipa_pcie_link_down() - Release request to hold PCIe link in L0
+ * @soc - cdp soc handle
+ *
+ * Return: 0 for success, negative for failure
+ */
+static inline int
+cdp_ipa_pcie_link_down(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_pcie_link_down)
+		soc->ops->ipa_ops->ipa_pcie_link_down(soc);
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
+/**
+ * cdp_ipa_update_peer_rx_stats() - update peer rx stats
+ * @soc: data path soc handle
+ * @vdev_id: vdev id
+ * @peer_mac: Peer Mac Address
+ * @nbuf: pointer to data packet
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+cdp_ipa_update_peer_rx_stats(ol_txrx_soc_handle soc, uint8_t vdev_id,
+			     uint8_t *peer_mac, qdf_nbuf_t nbuf)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_update_peer_rx_stats)
+		return soc->ops->ipa_ops->ipa_update_peer_rx_stats(soc,
+								   vdev_id,
+								   peer_mac,
+								   nbuf);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+#ifdef IPA_OPT_WIFI_DP
+#define RX_CCE_SUPER_RULE_SETUP_NUM 2
+#define TX_SUPER_RULE_SETUP_NUM 3
+struct addr_params {
+	uint8_t valid;
+	uint8_t src_ipv4_addr[4];
+	uint8_t dst_ipv4_addr[4];
+	uint8_t src_ipv6_addr[16];
+	uint8_t dst_ipv6_addr[16];
+	uint8_t l4_type;
+	uint16_t l3_type;
+	uint16_t src_port;
+	uint16_t dst_port;
+	uint32_t flt_hdl;
+	uint8_t ipa_flt_evnt_required;
+	bool ipa_flt_in_use;
+	qdf_event_t ipa_ctrl_flt_rm_evt;
+	uint16_t req_src;
+	uint8_t ipa_flt_add_success;
+};
+
+struct wifi_dp_flt_setup {
+	uint8_t pdev_id;
+	uint8_t op;
+	uint8_t num_filters;
+	uint32_t ipa_flt_evnt_response;
+	struct addr_params flt_addr_params[RX_CCE_SUPER_RULE_SETUP_NUM];
+};
+
+/*
+ * struct wifi_dp_tx_flt_setup - parameters for tx filter setup
+ * in opt_dp_ctrl
+ * @pdev_id: pdev ID
+ * @op: op code
+ * @num_filters: no. of filters
+ * @ipa_flt_evnt_response: filter event response
+ * @flt_addr_params: filter parameters
+ * @flt_rem_lock: spin lock for filter remove
+ */
+struct wifi_dp_tx_flt_setup {
+	uint8_t pdev_id;
+	uint8_t op;
+	uint8_t num_filters;
+	uint32_t ipa_flt_evnt_response;
+	struct addr_params flt_addr_params[TX_SUPER_RULE_SETUP_NUM];
+	qdf_spinlock_t flt_rem_lock;
+};
+
+static inline QDF_STATUS
+cdp_ipa_rx_cce_super_rule_setup(ol_txrx_soc_handle soc,
+				void *flt_params)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_rx_super_rule_setup)
+		return soc->ops->ipa_ops->ipa_rx_super_rule_setup(soc,
+								  flt_params);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+#ifdef IPA_OPT_WIFI_DP_CTRL
+static inline QDF_STATUS
+cdp_ipa_tx_super_rule_setup(ol_txrx_soc_handle soc,
+			    void *flt_params)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_tx_super_rule_setup)
+		return soc->ops->ipa_ops->ipa_tx_super_rule_setup(soc,
+								  flt_params);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+cdp_ipa_tx_opt_dp_ctrl_pkt(ol_txrx_soc_handle soc,
+			   uint8_t vdev_id, qdf_nbuf_t nbuf)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (soc->ops->ipa_ops->ipa_tx_opt_dp_ctrl_pkt)
+		return soc->ops->ipa_ops->ipa_tx_opt_dp_ctrl_pkt(soc,
+								 vdev_id,
+								 nbuf);
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline bool
+cdp_ipa_opt_dp_ctrl_debug_enable(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return false;
+	}
+
+	if (soc->ops->ipa_ops->ipa_tx_opt_dp_ctrl_pkt)
+		return soc->ops->ipa_ops->ipa_opt_dp_ctrl_debug_enable(soc);
+
+	return false;
+}
+#endif
+
+static inline QDF_STATUS
+cdp_ipa_opt_dp_enable_disable_low_power_mode(struct wlan_objmgr_pdev *pdev,
+					     uint32_t pdev_id, int param_val)
+{
+	wmi_unified_t wmi_handle;
+	struct wmi_unified *pdev_wmi_handle = NULL;
+	struct wlan_objmgr_psoc *psoc;
+	struct pdev_params pparam;
+	uint32_t vdev_id, val;
+	QDF_STATUS status;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "Unable to get wmi handle");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	pdev_wmi_handle = pdev->tgt_if_handle->wmi_handle;
+	qdf_mem_set(&pparam, sizeof(pparam), 0);
+	pparam.is_host_pdev_id = false;
+
+	/* Enable-disable IMPS */
+	pparam.param_id = WMI_PDEV_PARAM_IDLE_PS_CONFIG;
+	pparam.param_value = param_val;
+	status =  wmi_unified_pdev_param_send(wmi_handle,
+					      &pparam, pdev_id);
+	if (status != QDF_STATUS_SUCCESS) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s Unable to enable/disable:(%d) IMPS", __func__,
+			  param_val);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Enable-disable ILP */
+	pparam.param_id = WMI_PDEV_PARAM_PCIE_HW_ILP;
+	pparam.param_value = param_val;
+	status =  wmi_unified_pdev_param_send(pdev_wmi_handle,
+					      &pparam, pdev_id);
+	if (status != QDF_STATUS_SUCCESS) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s Unable to enable/disable:(%d) ILP", __func__,
+			  param_val);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Enable-disable BMPS */
+	val = param_val;
+	vdev_id = 0; //TODO fix vdev_id
+	status = wmi_unified_set_sta_ps_mode(wmi_handle, vdev_id, val);
+	if (status != QDF_STATUS_SUCCESS) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s Unable to enable/disable:(%d) BMPS", __func__,
+			  param_val);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return status;
+}
+#endif /* IPA_OPT_WIFI_DP */
+#ifndef IPA_OPT_WIFI_DP_CTRL
+static inline QDF_STATUS
+cdp_ipa_tx_opt_dp_ctrl_pkt(ol_txrx_soc_handle soc,
+			   uint8_t vdev_id, qdf_nbuf_t nbuf)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline bool
+cdp_ipa_opt_dp_ctrl_debug_enable(ol_txrx_soc_handle soc)
+{
+	return false;
+}
+#endif
+
+/**
+ * cdp_ipa_get_wdi_version - Get WDI version
+ * @soc: data path soc handle
+ * @wdi_ver: Out param for wdi version
+ *
+ * Return: None
+ */
+static inline void
+cdp_ipa_get_wdi_version(ol_txrx_soc_handle soc, uint8_t *wdi_ver)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return;
+	}
+
+	if (soc->ops->ipa_ops->ipa_get_wdi_version)
+		soc->ops->ipa_ops->ipa_get_wdi_version(soc, wdi_ver);
+}
+
+/**
+ * cdp_ipa_check_is_ring_ipa_rx - check rx ring is used by IPA
+ * @soc: data path soc handle
+ * @ring_id: rx ring id
+ *
+ * Return: bool
+ */
+static inline bool
+cdp_ipa_check_is_ring_ipa_rx(ol_txrx_soc_handle soc, uint8_t ring_id)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return false;
+	}
+
+	if (soc->ops->ipa_ops->ipa_is_ring_ipa_rx)
+		return soc->ops->ipa_ops->ipa_is_ring_ipa_rx(soc, ring_id);
+
+	return false;
+}
+
+/**
+ * cdp_ipa_is_completion_pending() - Check for pending packets in tx comp ring
+ *
+ * @soc: DP SOC handle
+ *
+ * Return: True if entries are pending in completion ring, false otherwise
+ *
+ */
+static inline bool
+cdp_ipa_is_completion_pending(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		dp_err("pointer null");
+		return false;
+	}
+
+	if (soc->ops->ipa_ops->ipa_is_completion_pending)
+		return soc->ops->ipa_ops->ipa_is_completion_pending(soc);
+
+	return false;
+}
+#endif /* IPA_OFFLOAD */
 #endif /* _CDP_TXRX_IPA_H_ */

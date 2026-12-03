@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015,2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -30,10 +30,12 @@
 #include <wlan_cfg80211.h>
 #include <wlan_cfg80211_scan.h>
 #include "wlan_mlo_mgr_sta.h"
+#include "wlan_mlo_mgr_link_switch.h"
 #ifdef CONN_MGR_ADV_FEATURE
 #include "wlan_mlme_ucfg_api.h"
 #endif
 #include "wlan_crypto_global_api.h"
+#include <osif_cm_req.h>
 
 #ifdef CONN_MGR_ADV_FEATURE
 #ifdef WLAN_FEATURE_FILS_SK
@@ -52,56 +54,51 @@ static inline void osif_update_fils_hlp_data(struct net_device *dev,
 }
 #endif
 
-/**
- * osif_roamed_ind() - send roamed indication to cfg80211
- * @dev: network device
- * @bss: cfg80211 roamed bss pointer
- * @req_ie: IEs used in reassociation request
- * @req_ie_len: Length of the @req_ie
- * @resp_ie: IEs received in successful reassociation response
- * @resp_ie_len: Length of @resp_ie
- *
- * Return: none
- */
 #if defined CFG80211_ROAMED_API_UNIFIED || \
 	(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
 #ifdef CFG80211_SINGLE_NETDEV_MULTI_LINK_SUPPORT
 static
 void osif_copy_roamed_info(struct cfg80211_roam_info *info,
-			   struct cfg80211_bss *bss)
+			   struct cfg80211_bss *bss,
+			   struct wlan_objmgr_vdev *vdev)
 {
+	if (wlan_vdev_mlme_is_mlo_vdev(vdev))
+		return;
+
 	info->links[0].bss = bss;
 }
 #else
 static
 void osif_copy_roamed_info(struct cfg80211_roam_info *info,
-			   struct cfg80211_bss *bss)
+			   struct cfg80211_bss *bss,
+			   struct wlan_objmgr_vdev *vdev)
 {
 	info->bss = bss;
 }
 #endif
 
 #if defined(CFG80211_SINGLE_NETDEV_MULTI_LINK_SUPPORT) && defined(WLAN_FEATURE_11BE_MLO)
-static
-void osif_populate_mlo_info_for_link(struct wlan_objmgr_vdev *vdev,
-				     struct cfg80211_roam_info *roam_info_params,
-				     uint8_t link_id,
-				     struct cfg80211_bss *bss)
+static void
+osif_roam_populate_mlo_info_for_link(struct wlan_objmgr_vdev *roamed_vdev,
+				     struct cfg80211_roam_info *roam_info,
+				     uint8_t link_id, struct cfg80211_bss *bss,
+				     uint8_t *self_link_addr, uint8_t *bssid)
 {
-	osif_debug("Link_id :%d", link_id);
-	roam_info_params->valid_links |=  BIT(link_id);
-	roam_info_params->links[link_id].bssid = bss->bssid;
-	roam_info_params->links[link_id].bss = bss;
-	roam_info_params->links[link_id].addr =
-					 wlan_vdev_mlme_get_macaddr(vdev);
+	roam_info->valid_links |=  BIT(link_id);
+	roam_info->links[link_id].bssid = bssid;
+	roam_info->links[link_id].addr = self_link_addr;
+	if (bss)
+		roam_info->links[link_id].bss = bss;
+
+	mlo_mgr_osif_update_connect_info(roamed_vdev, link_id);
 }
 
 static void
-osif_populate_partner_links_roam_mlo_params(struct wlan_objmgr_pdev *pdev,
+osif_populate_partner_links_roam_mlo_params(struct wlan_objmgr_vdev *roamed_vdev,
 					    struct wlan_cm_connect_resp *rsp,
 					    struct cfg80211_roam_info *roam_info_params)
 {
-	struct wlan_objmgr_vdev *partner_vdev;
+	struct wlan_objmgr_pdev *pdev;
 	struct mlo_link_info *rsp_partner_info;
 	struct mlo_partner_info assoc_partner_info = {0};
 	struct cfg80211_bss *bss = NULL;
@@ -109,12 +106,17 @@ osif_populate_partner_links_roam_mlo_params(struct wlan_objmgr_pdev *pdev,
 	uint8_t link_id = 0, num_links;
 	int i;
 
+	pdev = wlan_vdev_get_pdev(roamed_vdev);
+	if (!pdev)
+		return;
+
 	qdf_status = osif_get_partner_info_from_mlie(rsp, &assoc_partner_info);
 	if (QDF_IS_STATUS_ERROR(qdf_status))
 		return;
 
 	num_links = rsp->ml_parnter_info.num_partner_links;
 	for (i = 0 ; i < num_links; i++) {
+		struct mlo_link_info *link_info;
 		rsp_partner_info = &rsp->ml_parnter_info.partner_link_info[i];
 
 		qdf_status = osif_get_link_id_from_assoc_ml_ie(rsp_partner_info,
@@ -123,24 +125,23 @@ osif_populate_partner_links_roam_mlo_params(struct wlan_objmgr_pdev *pdev,
 		if (QDF_IS_STATUS_ERROR(qdf_status))
 			continue;
 
-		partner_vdev = wlan_objmgr_get_vdev_by_id_from_pdev(pdev,
-						      rsp_partner_info->vdev_id,
-						      WLAN_MLO_MGR_ID);
-		if (!partner_vdev)
-			continue;
-
-		bss = osif_get_chan_bss_from_kernel(partner_vdev,
-						    rsp_partner_info, rsp);
-		if (!bss) {
-			wlan_objmgr_vdev_release_ref(partner_vdev,
-						     WLAN_MLO_MGR_ID);
+		link_info = mlo_mgr_get_ap_link_by_link_id(
+					roamed_vdev->mlo_dev_ctx,
+					link_id);
+		if (!link_info) {
+			osif_debug("link info not found for link_id:%d",
+				   link_id);
 			continue;
 		}
 
-		osif_populate_mlo_info_for_link(partner_vdev,
-						roam_info_params,
-						link_id, bss);
-		wlan_objmgr_vdev_release_ref(partner_vdev, WLAN_MLO_MGR_ID);
+		bss = osif_get_chan_bss_from_kernel(roamed_vdev,
+						    rsp_partner_info, rsp);
+
+		osif_roam_populate_mlo_info_for_link(roamed_vdev,
+						     roam_info_params,
+						     link_id, bss,
+						     link_info->link_addr.bytes,
+						     link_info->ap_link_addr.bytes);
 	}
 }
 
@@ -163,6 +164,50 @@ osif_fill_peer_mld_mac_roam_info(struct wlan_objmgr_vdev *vdev,
 	return QDF_STATUS_SUCCESS;
 }
 
+static void
+osif_debug_mlo_roam_duplicate_bss(struct wlan_cm_connect_resp *rsp,
+				  struct cfg80211_bss *bss, uint8_t assoc_link_id,
+				   struct cfg80211_roam_info *conn_rsp)
+{
+	uint8_t link_id, i, j, link_id_cmp;
+	struct mlo_link_info *partner_info, *info;
+
+	/* loop conn_rsp->valid_links and conn_rsp->links[link_id].bss */
+	for (i = 0; i < rsp->ml_parnter_info.num_partner_links; i++) {
+		partner_info = &rsp->ml_parnter_info.partner_link_info[i];
+		link_id = partner_info->link_id;
+
+		if (!conn_rsp->links[link_id].bss)
+			continue;
+
+		if (link_id != assoc_link_id &&
+		    conn_rsp->links[link_id].bss == bss)
+			osif_info("link bss, link_id %d freq %d bssid " QDF_MAC_ADDR_FMT " same as assoc bss, link %d freq %d bssid " QDF_MAC_ADDR_FMT,
+				  link_id, partner_info->chan_freq,
+				  QDF_MAC_ADDR_REF(partner_info->link_addr.bytes),
+				  assoc_link_id, rsp->freq,
+				  QDF_MAC_ADDR_REF(rsp->bssid.bytes));
+
+		for (j = 0; j < rsp->ml_parnter_info.num_partner_links; j++) {
+			if (j <= i)
+				continue;
+			info = &rsp->ml_parnter_info.partner_link_info[j];
+			link_id_cmp = info->link_id;
+
+			if (!conn_rsp->links[link_id].bss)
+				continue;
+
+			if (conn_rsp->links[link_id_cmp].bss ==
+						conn_rsp->links[link_id].bss)
+				osif_info("link bss, link_id %d freq %d bssid " QDF_MAC_ADDR_FMT " same as link bss, link %d freq %d bssid " QDF_MAC_ADDR_FMT,
+					  link_id, partner_info->chan_freq,
+					  QDF_MAC_ADDR_REF(partner_info->link_addr.bytes),
+					  link_id_cmp, info->chan_freq,
+					  QDF_MAC_ADDR_REF(info->link_addr.bytes));
+		}
+	}
+}
+
 static void osif_fill_mlo_roam_params(struct wlan_objmgr_vdev *vdev,
 				      struct wlan_cm_connect_resp *rsp,
 				      struct cfg80211_bss *bss,
@@ -182,12 +227,17 @@ static void osif_fill_mlo_roam_params(struct wlan_objmgr_vdev *vdev,
 	}
 
 	assoc_link_id = wlan_vdev_get_link_id(vdev);
-	osif_populate_mlo_info_for_link(vdev, info,
-					assoc_link_id, bss);
+	osif_roam_populate_mlo_info_for_link(vdev, info,
+					     assoc_link_id, bss,
+					     wlan_vdev_mlme_get_macaddr(vdev),
+					     rsp->bssid.bytes);
+	osif_debug("Vdev %d, Num partner links %d, valid links mask 0x%x Assoc link %u",
+		   rsp->vdev_id, rsp->ml_parnter_info.num_partner_links,
+		   info->valid_links, assoc_link_id);
 
-	osif_populate_partner_links_roam_mlo_params(wlan_vdev_get_pdev(vdev),
-						    rsp,
-						    info);
+	osif_populate_partner_links_roam_mlo_params(vdev, rsp, info);
+
+	osif_debug_mlo_roam_duplicate_bss(rsp, bss, assoc_link_id, info);
 }
 #else
 static void osif_fill_mlo_roam_params(struct wlan_objmgr_vdev *vdev,
@@ -196,6 +246,19 @@ static void osif_fill_mlo_roam_params(struct wlan_objmgr_vdev *vdev,
 				      struct cfg80211_roam_info *info)
 {}
 #endif
+/**
+ * osif_roamed_ind() - send roamed indication to cfg80211
+ * @dev: network device
+ * @vdev: vdev object
+ * @rsp: CM connect response
+ * @bss: cfg80211 roamed bss pointer
+ * @req_ie: IEs used in reassociation request
+ * @req_ie_len: Length of the @req_ie
+ * @resp_ie: IEs received in successful reassociation response
+ * @resp_ie_len: Length of @resp_ie
+ *
+ * Return: none
+ */
 static void osif_roamed_ind(struct net_device *dev,
 			    struct wlan_objmgr_vdev *vdev,
 			    struct wlan_cm_connect_resp *rsp,
@@ -206,7 +269,7 @@ static void osif_roamed_ind(struct net_device *dev,
 {
 	struct cfg80211_roam_info info = {0};
 
-	osif_copy_roamed_info(&info, bss);
+	osif_copy_roamed_info(&info, bss, vdev);
 	info.req_ie = req_ie;
 	info.req_ie_len = req_ie_len;
 	info.resp_ie = resp_ie;
@@ -232,7 +295,7 @@ static inline void osif_roamed_ind(struct net_device *dev,
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 #ifdef WLAN_FEATURE_FILS_SK
 /**
- * wlan_hdd_add_fils_params_roam_auth_event() - Adds FILS params in roam auth
+ * osif_add_fils_params_roam_auth_event() - Adds FILS params in roam auth
  * @skb: SK buffer
  * @roam_info: Roam info
  *
@@ -315,7 +378,7 @@ static enum qca_roam_reason osif_get_roam_reason(uint16_t roam_scan_trigger)
 
 #ifdef WLAN_FEATURE_11BE_MLO
 
-static uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
+uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_objmgr_peer *peer;
 
@@ -334,6 +397,7 @@ static uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
  * links event response to kernel
  * @skb : sk buffer pointer
  * @vdev: vdev pointer
+ * @osif_priv: osif vdev private data
  * @rsp: Connection manager response
  *
  * This is called when wlan driver needs to send the mlo links roaming
@@ -354,7 +418,8 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
 	struct nlattr *mlo_links;
 	struct nlattr *mlo_links_info;
 	struct wlan_objmgr_vdev *link_vdev;
-	uint8_t link_vdev_id;
+	uint8_t link_vdev_id, link_id;
+	struct qdf_mac_addr link_addr;
 
 	if (!vdev)
 		return -EINVAL;
@@ -366,6 +431,10 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
 		return -EINVAL;
 
 	mlo_links  = nla_nest_start(skb, QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_MLO_LINKS);
+	if (!mlo_links) {
+		osif_err("nla_nest_start error");
+		return -EINVAL;
+	}
 
 	for (i = 0; i < rsp->ml_parnter_info.num_partner_links; i++) {
 		mlo_links_info = nla_nest_start(skb, i);
@@ -374,6 +443,8 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
 			return -EINVAL;
 		}
 
+		osif_debug("send roam auth for partner link:%d",
+			   rsp->ml_parnter_info.partner_link_info[i].link_id);
 		if (nla_put_u8(skb,
 			       QCA_WLAN_VENDOR_ATTR_MLO_LINK_ID,
 			       rsp->ml_parnter_info.partner_link_info[i].link_id)) {
@@ -388,23 +459,43 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
 			return -EINVAL;
 		}
 
-		link_vdev_id = rsp->ml_parnter_info.partner_link_info[i].vdev_id;
-		link_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
-								 link_vdev_id,
-								 WLAN_OSIF_CM_ID);
-		if (!link_vdev) {
-			osif_err("link vdev is null");
-			return -EINVAL;
+		link_vdev_id =
+			rsp->ml_parnter_info.partner_link_info[i].vdev_id;
+		link_id = rsp->ml_parnter_info.partner_link_info[i].link_id;
+
+		/* Standby link */
+		if (link_vdev_id == WLAN_INVALID_VDEV_ID) {
+			struct mlo_link_info *standby_info =
+					mlo_mgr_get_ap_link_by_link_id(
+							vdev->mlo_dev_ctx,
+							link_id);
+			if (standby_info) {
+				link_addr = standby_info->link_addr;
+			} else {
+				osif_err("link addr is null for id:%d",
+					 link_id);
+				return -EINVAL;
+			}
+		} else {
+			link_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+							psoc, link_vdev_id,
+							WLAN_OSIF_CM_ID);
+			if (!link_vdev) {
+				osif_err("link vdev is null");
+				return -EINVAL;
+			}
+
+			qdf_copy_macaddr(&link_addr,
+					 (struct qdf_mac_addr *)wlan_vdev_mlme_get_macaddr(link_vdev));
+			wlan_objmgr_vdev_release_ref(link_vdev,
+						     WLAN_OSIF_CM_ID);
 		}
 
 		if (nla_put(skb, QCA_WLAN_VENDOR_ATTR_MLO_LINK_MAC_ADDR,
-			    ETH_ALEN, wlan_vdev_mlme_get_macaddr(link_vdev))) {
+			    ETH_ALEN, link_addr.bytes)) {
 			osif_err("nla put fail");
-			wlan_objmgr_vdev_release_ref(link_vdev,
-						     WLAN_OSIF_CM_ID);
 			return -EINVAL;
 		}
-		wlan_objmgr_vdev_release_ref(link_vdev, WLAN_OSIF_CM_ID);
 		nla_nest_end(skb, mlo_links_info);
 	}
 
@@ -413,7 +504,7 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
 	return 0;
 }
 #else
-static uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
+uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_objmgr_peer *peer;
 
@@ -439,6 +530,10 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
  * @vdev: vdev pointer
  * @osif_priv: OS private structure of vdev
  * @rsp: Connection manager response
+ * @req_ie: request IE
+ * @req_ie_len: request IE length
+ * @resp_ie: response IE
+ * @resp_ie_len: response IE length
  *
  * This is called when wlan driver needs to send the roaming and
  * authorization information after roaming.
@@ -505,7 +600,7 @@ static int osif_send_roam_auth_event(struct wlan_objmgr_vdev *vdev,
 				(ETH_ALEN * num_of_links) +
 				req_ie_len + resp_ie_len +
 				sizeof(uint8_t) + REPLAY_CTR_LEN +
-				KCK_KEY_LEN + roaming_info->kek_len +
+				roaming_info->kck_len + roaming_info->kek_len +
 				sizeof(uint16_t) + sizeof(uint8_t) +
 				(9 * NLMSG_HDRLEN) + fils_params_len,
 				QCA_NL80211_VENDOR_SUBCMD_KEY_MGMT_ROAM_AUTH_INDEX,
@@ -516,7 +611,7 @@ static int osif_send_roam_auth_event(struct wlan_objmgr_vdev *vdev,
 				ETH_ALEN + req_ie_len +
 				resp_ie_len +
 				sizeof(uint8_t) + REPLAY_CTR_LEN +
-				KCK_KEY_LEN + roaming_info->kek_len +
+				roaming_info->kck_len + roaming_info->kek_len +
 				sizeof(uint16_t) + sizeof(uint8_t) +
 				(9 * NLMSG_HDRLEN) + fils_params_len,
 				QCA_NL80211_VENDOR_SUBCMD_KEY_MGMT_ROAM_AUTH_INDEX,
@@ -554,10 +649,14 @@ static int osif_send_roam_auth_event(struct wlan_objmgr_vdev *vdev,
 					    WLAN_CRYPTO_PARAM_KEY_MGMT);
 		/* if FT or CCKM connection: dont send replay counter */
 		if (!QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_IEEE8021X) &&
-		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_PSK) &&
+		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_PSK) &&
 		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE) &&
 		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_IEEE8021X_SHA384) &&
 		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_CCKM) &&
+		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE_EXT_KEY) &&
+		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_FILS_SHA256) &&
+		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_FILS_SHA384) &&
+		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_PSK_SHA384) &&
 		    nla_put(skb,
 			    QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_KEY_REPLAY_CTR,
 			    REPLAY_CTR_LEN,
@@ -567,6 +666,7 @@ static int osif_send_roam_auth_event(struct wlan_objmgr_vdev *vdev,
 			goto nla_put_failure;
 		}
 		if (roaming_info->kek_len > MAX_KEK_LENGTH ||
+		    roaming_info->kck_len > MAX_KCK_LEN ||
 		    nla_put(skb,
 			    QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_PTK_KCK,
 			    roaming_info->kck_len, roaming_info->kck) ||
@@ -595,8 +695,10 @@ static int osif_send_roam_auth_event(struct wlan_objmgr_vdev *vdev,
 		 * into power save state.
 		 */
 		osif_cm_save_gtk(vdev, rsp);
-		osif_debug("roam_info_ptr->replay_ctr 0x%llx",
-			   *((uint64_t *)roaming_info->replay_ctr));
+		osif_debug("replay_ctr 0x%llx kck %d kek %d",
+			   *((uint64_t *)roaming_info->replay_ctr),
+			   roaming_info->kck_len,
+			   roaming_info->kek_len);
 
 	} else {
 		osif_debug("No Auth Params TLV's");
@@ -680,6 +782,7 @@ void osif_indicate_reassoc_results(struct wlan_objmgr_vdev *vdev,
 	struct cfg80211_bss *bss;
 	struct ieee80211_channel *chan;
 	struct wlan_objmgr_psoc *psoc;
+	QDF_STATUS status;
 
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev) &&
 	    wlan_vdev_mlme_is_mlo_link_vdev(vdev))
@@ -692,13 +795,21 @@ void osif_indicate_reassoc_results(struct wlan_objmgr_vdev *vdev,
 	if (!psoc)
 		return;
 
-	chan = ieee80211_get_channel(osif_priv->wdev->wiphy,
-				     rsp->freq);
+	chan = ieee80211_get_channel(osif_priv->wdev->wiphy, rsp->freq);
+
 	bss = wlan_cfg80211_get_bss(osif_priv->wdev->wiphy, chan,
 				    rsp->bssid.bytes, rsp->ssid.ssid,
 				    rsp->ssid.length);
-	if (!bss)
-		osif_warn("not able to find bss");
+	if (!bss) {
+		bss = wlan_cfg80211_get_bss(osif_priv->wdev->wiphy, chan,
+					    rsp->bssid.bytes, NULL, 0);
+		if (!bss) {
+			osif_warn("BSS " QDF_MAC_ADDR_FMT " is null, issue disconnect",
+				  QDF_MAC_ADDR_REF(rsp->bssid.bytes));
+			goto issue_disconnect;
+		}
+	}
+
 	if (rsp->is_assoc)
 		osif_cm_get_assoc_req_ie_data(&rsp->connect_ies.assoc_req,
 					      &req_len, &req_ie);
@@ -712,6 +823,12 @@ void osif_indicate_reassoc_results(struct wlan_objmgr_vdev *vdev,
 				  rsp_len);
 
 	osif_update_fils_hlp_data(dev, vdev, rsp);
+	return;
+
+issue_disconnect:
+	status = osif_cm_disconnect(dev, vdev, REASON_UNSPEC_FAILURE);
+	if (QDF_IS_STATUS_ERROR(status))
+		osif_err("Disconnect failed with status %d", status);
 }
 
 QDF_STATUS

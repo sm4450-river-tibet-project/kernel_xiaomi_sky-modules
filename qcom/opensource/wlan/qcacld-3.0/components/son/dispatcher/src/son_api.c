@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -16,7 +16,7 @@
  */
 
 /**
- * DOC : contains interface prototypes for son api
+ * DOC: contains interface prototypes for son api
  */
 
 #include <son_api.h>
@@ -157,6 +157,7 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 	enum phy_ch_width bandwidth = mlme_get_vht_ch_width();
 	struct wlan_objmgr_psoc *psoc;
 	bool is_he_enabled;
+	struct ch_params ch_params;
 
 	if (!pdev) {
 		son_err("invalid pdev");
@@ -173,6 +174,7 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 					&sub_20_channel_width);
 
 	qdf_mem_zero(chan_params, sizeof(*chan_params));
+	qdf_mem_zero(&ch_params, sizeof(ch_params));
 	qdf_mem_zero(&ch_width40_ch_params, sizeof(ch_width40_ch_params));
 	if (wlan_reg_is_24ghz_ch_freq(freq)) {
 		if (bandwidth == CH_WIDTH_80P80MHZ ||
@@ -181,10 +183,13 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 			bandwidth = CH_WIDTH_40MHZ;
 	}
 
+	ch_params.ch_width = bandwidth;
 	switch (bandwidth) {
 	case CH_WIDTH_80P80MHZ:
-		if (wlan_reg_get_5g_bonded_channel_state_for_freq(pdev, freq,
-								  bandwidth) !=
+		ch_params.ch_width = CH_WIDTH_80P80MHZ;
+		if (wlan_reg_get_5g_bonded_channel_state_for_pwrmode(
+					pdev, freq,
+					&ch_params, REG_CURRENT_PWR_MODE) !=
 		    CHANNEL_STATE_INVALID) {
 			if (!flag_160) {
 				chan_params->ch_width = CH_WIDTH_80P80MHZ;
@@ -200,8 +205,10 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 		bandwidth = CH_WIDTH_160MHZ;
 		fallthrough;
 	case CH_WIDTH_160MHZ:
-		if (wlan_reg_get_5g_bonded_channel_state_for_freq(pdev, freq,
-								  bandwidth) !=
+		ch_params.ch_width = CH_WIDTH_160MHZ;
+		if (wlan_reg_get_5g_bonded_channel_state_for_pwrmode(
+					pdev, freq,
+					&ch_params, REG_CURRENT_PWR_MODE) !=
 		    CHANNEL_STATE_INVALID) {
 			if (flag_160) {
 				chan_params->ch_width = CH_WIDTH_160MHZ;
@@ -217,8 +224,10 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 		bandwidth = CH_WIDTH_80MHZ;
 		fallthrough;
 	case CH_WIDTH_80MHZ:
-		if (wlan_reg_get_5g_bonded_channel_state_for_freq(pdev, freq,
-								  bandwidth) !=
+		ch_params.ch_width = CH_WIDTH_80MHZ;
+		if (wlan_reg_get_5g_bonded_channel_state_for_pwrmode(
+					pdev, freq,
+					&ch_params, REG_CURRENT_PWR_MODE) !=
 		    CHANNEL_STATE_INVALID) {
 			if (!flag_160 &&
 			    chan_params->ch_width != CH_WIDTH_80P80MHZ) {
@@ -247,9 +256,10 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 		else
 			sec_freq = 0;
 
-		if (wlan_reg_get_bonded_channel_state_for_freq(pdev, freq,
-							       bandwidth,
-							       sec_freq) !=
+		if (wlan_reg_get_bonded_channel_state_for_pwrmode(
+							pdev, freq,
+							bandwidth, sec_freq,
+							REG_CURRENT_PWR_MODE) !=
 		    CHANNEL_STATE_INVALID) {
 			if (ch_width40_ch_params.sec_ch_offset ==
 			    LOW_PRIMARY_CH) {
@@ -281,18 +291,20 @@ uint32_t wlan_son_get_chan_flag(struct wlan_objmgr_pdev *pdev,
 		bandwidth = CH_WIDTH_10MHZ;
 		fallthrough;
 	case CH_WIDTH_10MHZ:
-		if (wlan_reg_get_bonded_channel_state_for_freq(pdev, freq,
-							       bandwidth,
-							       0) !=
+		if (wlan_reg_get_bonded_channel_state_for_pwrmode(
+							pdev, freq,
+							bandwidth, 0,
+							REG_CURRENT_PWR_MODE) !=
 		     CHANNEL_STATE_INVALID &&
 		     sub_20_channel_width == WLAN_SUB_20_CH_WIDTH_10)
 			flags |= QCA_WLAN_VENDOR_CHANNEL_PROP_FLAG_HALF;
 		bandwidth = CH_WIDTH_5MHZ;
 		fallthrough;
 	case CH_WIDTH_5MHZ:
-		if (wlan_reg_get_bonded_channel_state_for_freq(pdev, freq,
-							       bandwidth,
-							       0) !=
+		if (wlan_reg_get_bonded_channel_state_for_pwrmode(
+							pdev, freq,
+							bandwidth, 0,
+							REG_CURRENT_PWR_MODE) !=
 		    CHANNEL_STATE_INVALID &&
 		    sub_20_channel_width == WLAN_SUB_20_CH_WIDTH_5)
 			flags |= QCA_WLAN_VENDOR_CHANNEL_PROP_FLAG_QUARTER;
@@ -413,6 +425,27 @@ void wlan_son_ind_assoc_req_frm(struct wlan_objmgr_vdev *vdev,
 	wlan_objmgr_peer_release_ref(peer, WLAN_SON_ID);
 }
 
+int wlan_get_multi_ap_cap(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_lmac_if_rx_ops *rx_ops;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		son_err("invalid psoc");
+		return false;
+	}
+	rx_ops = wlan_psoc_get_lmac_if_rxops(psoc);
+
+	if (!rx_ops || !rx_ops->son_rx_ops.get_son_config) {
+		son_err("invalid rx ops");
+		return false;
+	}
+
+	return rx_ops->son_rx_ops.get_son_config(vdev,
+						 SIR_MAP_CAPABILITY_VAP_TYPE);
+}
+
 static int wlan_son_deliver_mlme_event(struct wlan_objmgr_vdev *vdev,
 				       struct wlan_objmgr_peer *peer,
 				       uint32_t event,
@@ -516,8 +549,8 @@ int wlan_son_deliver_opmode(struct wlan_objmgr_vdev *vdev,
 	opmode.num_streams = nss;
 	qdf_mem_copy(opmode.macaddr, addr, QDF_MAC_ADDR_SIZE);
 
-	son_debug("bw %d, nss %d, addr " QDF_FULL_MAC_FMT,
-		  bw, nss, QDF_FULL_MAC_REF(addr));
+	son_debug("bw %d, nss %d, addr " QDF_MAC_ADDR_FMT,
+		  bw, nss, QDF_MAC_ADDR_REF(addr));
 
 	if (!g_son_mlme_deliver_cbs.deliver_opmode) {
 		son_err("invalid deliver opmode cb");
@@ -548,8 +581,8 @@ int wlan_son_deliver_smps(struct wlan_objmgr_vdev *vdev,
 	smps.is_static = is_static;
 	qdf_mem_copy(smps.macaddr, addr, QDF_MAC_ADDR_SIZE);
 
-	son_debug("is_static %d, addr" QDF_FULL_MAC_FMT,
-		  is_static, QDF_FULL_MAC_REF(addr));
+	son_debug("is_static %d, addr" QDF_MAC_ADDR_FMT,
+		  is_static, QDF_MAC_ADDR_REF(addr));
 
 	if (!g_son_mlme_deliver_cbs.deliver_smps) {
 		son_err("invalid deliver smps cb");
@@ -631,9 +664,9 @@ int wlan_son_deliver_rrm_rpt(struct wlan_objmgr_vdev *vdev,
 
 	rrm_info.data.rrm_data.num_meas_rpts = total_bcnrpt_count;
 
-	son_debug("Sta: " QDF_FULL_MAC_FMT
+	son_debug("Sta: " QDF_MAC_ADDR_FMT
 		  "Category %d Action %d Num_Report %d Rptlen %d",
-		  QDF_FULL_MAC_REF(mac_addr),
+		  QDF_MAC_ADDR_REF(mac_addr),
 		  ACTION_CATEGORY_RRM,
 		  RRM_RADIO_MEASURE_RPT,
 		  total_bcnrpt_count,
@@ -1393,4 +1426,52 @@ wlan_son_vdev_get_supported_txrx_streams(struct wlan_objmgr_vdev *vdev,
 	*num_rx_streams = nss_cfg->rx_nss[band];
 
 	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+wlan_son_del_ast(struct wlan_objmgr_vdev *vdev,
+		 struct qdf_mac_addr *wds_macaddr,
+		 struct qdf_mac_addr *peer_macaddr)
+{
+	ol_txrx_soc_handle soc;
+	bool ast_entry_found;
+	struct cdp_ast_entry_info wds_ast_entry = {0};
+	uint16_t peer_id;
+
+	soc = wlan_psoc_get_dp_handle(wlan_vdev_get_psoc(vdev));
+	if (!soc) {
+		son_err("failed to get soc");
+		return QDF_STATUS_E_FAILURE;
+	}
+	son_debug("wds " QDF_MAC_ADDR_FMT " , peer " QDF_MAC_ADDR_FMT,
+		  QDF_MAC_ADDR_REF(wds_macaddr->bytes),
+		  QDF_MAC_ADDR_REF(peer_macaddr->bytes));
+
+	ast_entry_found = cdp_peer_get_ast_info_by_soc(
+				soc, wds_macaddr->bytes,
+				&wds_ast_entry);
+
+	if (!ast_entry_found) {
+		son_err("wds ast_entry not found");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	son_debug("wds ast type %d, peer_id %d",
+		  wds_ast_entry.type, wds_ast_entry.peer_id);
+
+	peer_id = cdp_get_peer_id(soc, CDP_VDEV_ALL, peer_macaddr->bytes);
+	if (peer_id == HTT_INVALID_PEER) {
+		son_err("peer " QDF_MAC_ADDR_FMT " not found",
+			QDF_MAC_ADDR_REF(peer_macaddr->bytes));
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	son_debug("peer " QDF_MAC_ADDR_FMT " found peer_id %u",
+		  QDF_MAC_ADDR_REF(peer_macaddr->bytes), peer_id);
+
+	if ((wds_ast_entry.type == CDP_TXRX_AST_TYPE_WDS) &&
+	    (wds_ast_entry.peer_id == peer_id))
+		return cdp_peer_ast_delete_by_soc(soc, wds_macaddr->bytes,
+						  NULL, NULL);
+	return QDF_STATUS_E_FAILURE;
 }

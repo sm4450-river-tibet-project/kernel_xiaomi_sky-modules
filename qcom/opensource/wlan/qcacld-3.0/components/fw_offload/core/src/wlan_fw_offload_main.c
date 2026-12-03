@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -32,7 +32,7 @@ struct wlan_fwol_psoc_obj *fwol_get_psoc_obj(struct wlan_objmgr_psoc *psoc)
 }
 
 /**
- * fwol_mpta_helper_config_get: Populate btc_mpta_helper_enable from cfg
+ * fwol_mpta_helper_config_get() - Populate btc_mpta_helper_enable from cfg
  * @psoc: The global psoc handler
  * @coex_config: The cfg structure
  *
@@ -55,7 +55,7 @@ fwol_mpta_helper_config_get(struct wlan_objmgr_psoc *psoc,
 #endif
 
 /**
- * fwol_three_way_coex_config_legacy_config_get: Populate
+ * fwol_three_way_coex_config_legacy_config_get() - Populate
  * btc_three_way_coex_config_legacy_enable from cfg
  * @psoc: The global psoc handler
  * @coex_config: The cfg structure
@@ -152,6 +152,14 @@ fwol_init_thermal_temp_in_cfg(struct wlan_objmgr_psoc *psoc,
 				cfg_get(psoc, CFG_THERMAL_TEMP_MIN_LEVEL3);
 	thermal_temp->thermal_temp_max_level[3] =
 				cfg_get(psoc, CFG_THERMAL_TEMP_MAX_LEVEL3);
+	thermal_temp->thermal_temp_min_level[4] =
+				cfg_get(psoc, CFG_THERMAL_TEMP_MIN_LEVEL4);
+	thermal_temp->thermal_temp_max_level[4] =
+				cfg_get(psoc, CFG_THERMAL_TEMP_MAX_LEVEL4);
+	thermal_temp->thermal_temp_min_level[5] =
+				cfg_get(psoc, CFG_THERMAL_TEMP_MIN_LEVEL5);
+	thermal_temp->thermal_temp_max_level[5] =
+				cfg_get(psoc, CFG_THERMAL_TEMP_MAX_LEVEL5);
 
 	thermal_temp->thermal_mitigation_enable =
 				cfg_get(psoc, CFG_THERMAL_MITIGATION_ENABLE);
@@ -180,8 +188,8 @@ fwol_init_thermal_temp_in_cfg(struct wlan_objmgr_psoc *psoc,
 }
 
 /**
- * fwol_set_neighbor_report_offload_params: set neighbor report parameters
- *                                          for rso user config
+ * fwol_set_neighbor_report_offload_params() - set neighbor report parameters
+ *                                             for rso user config
  * @psoc: The global psoc handler
  * @fwol_neighbor_report_cfg: neighbor report config params
  *
@@ -292,7 +300,7 @@ fwol_set_adaptive_dwelltime_config(
 	return status;
 }
 /**
- * fwol_parse_probe_req_ouis - form ouis from ini gProbeReqOUIs
+ * fwol_parse_probe_req_ouis() - form ouis from ini gProbeReqOUIs
  * @psoc: Pointer to struct wlan_objmgr_psoc context
  * @allowlist: Pointer to struct wlan_fwol_ie_allowlist
  *
@@ -403,8 +411,8 @@ fwol_init_ie_whiltelist_in_cfg(struct wlan_objmgr_psoc *psoc,
 }
 
 /**
- * ucfg_fwol_fetch_dhcp_server_settings: Populate the enable_dhcp_server_offload
- * and dhcp_max_num_clients from cfg
+ * ucfg_fwol_fetch_dhcp_server_settings() - Populate the DHCP server settings
+ *                                          from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -427,7 +435,7 @@ static void ucfg_fwol_fetch_dhcp_server_settings(struct wlan_objmgr_psoc *psoc,
 #endif
 
 /**
- * ucfg_fwol_fetch_tsf_gpio_pin: Populate the tsf_gpio_pin from cfg
+ * ucfg_fwol_fetch_tsf_gpio_pin() - Populate the tsf_gpio_pin from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -446,17 +454,10 @@ static void ucfg_fwol_fetch_tsf_gpio_pin(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
-/**
- * ucfg_fwol_init_tsf_ptp_options: Populate the tsf_ptp_options from cfg
- * @psoc: The global psoc handler
- * @fwol_cfg: The cfg structure
- *
- * Return: none
- */
 #if defined(WLAN_FEATURE_TSF) && defined(WLAN_FEATURE_TSF_PLUS)
 #ifdef WLAN_FEATURE_TSF_ACCURACY
 /**
- * fwol_init_tsf_accuracy_configs: Populate the TSF Accuracy configs from cfg
+ * fwol_init_tsf_accuracy_configs() - Populate the TSF Accuracy configs from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -491,6 +492,14 @@ static void fwol_init_tsf_accuracy_configs(struct wlan_objmgr_psoc *psoc,
 {
 }
 #endif
+
+/**
+ * ucfg_fwol_init_tsf_ptp_options() - Populate the tsf_ptp_options from cfg
+ * @psoc: The global psoc handler
+ * @fwol_cfg: The cfg structure
+ *
+ * Return: none
+ */
 static void ucfg_fwol_init_tsf_ptp_options(struct wlan_objmgr_psoc *psoc,
 					   struct wlan_fwol_cfg *fwol_cfg)
 {
@@ -507,8 +516,8 @@ static void ucfg_fwol_init_tsf_ptp_options(struct wlan_objmgr_psoc *psoc,
 
 #ifdef WLAN_FEATURE_TSF_PLUS_EXT_GPIO_IRQ
 /**
- * ucfg_fwol_fetch_tsf_irq_host_gpio_pin: Populate the
- * tsf_irq_host_gpio_pin from cfg
+ * ucfg_fwol_fetch_tsf_irq_host_gpio_pin() - Populate the tsf_irq_host_gpio_pin
+ *                                           from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -534,8 +543,8 @@ ucfg_fwol_fetch_tsf_irq_host_gpio_pin(struct wlan_objmgr_psoc *psoc,
 
 #ifdef WLAN_FEATURE_TSF_PLUS_EXT_GPIO_SYNC
 /**
- * ucfg_fwol_fetch_tsf_sync_host_gpio_pin: Populate the
- * tsf_sync_host_gpio_pin from cfg
+ * ucfg_fwol_fetch_tsf_sync_host_gpio_pin() - Populate the
+ *                                            tsf_sync_host_gpio_pin from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -559,7 +568,7 @@ ucfg_fwol_fetch_tsf_sync_host_gpio_pin(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 /**
- * ucfg_fwol_init_sae_cfg: Populate the sae control config from cfg
+ * ucfg_fwol_init_sae_cfg() - Populate the sae control config from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -579,7 +588,7 @@ static void ucfg_fwol_init_sae_cfg(struct wlan_objmgr_psoc *psoc,
 #endif
 
 /**
- * ucfg_fwol_fetch_ra_filter: Populate the RA filter enabled or not from cfg
+ * ucfg_fwol_fetch_ra_filter() - Populate the RA filter enabled or not from cfg
  * @psoc: The global psoc handler
  * @fwol_cfg: The cfg structure
  *
@@ -624,6 +633,46 @@ static inline void fwol_ofdm_scrambler_init(struct wlan_fwol_cfg *fwol_cfg,
 }
 #endif
 
+#ifdef WLAN_DDR_BW_MITIGATION
+/**
+ * fwol_init_bw_mitigation_param_in_cfg() - set bw mitigation related parameters
+ * @psoc: The global psoc handler
+ * @fwol_cfg: fwol config params
+ *
+ * Return: none
+ */
+static void
+fwol_init_bw_mitigation_param_in_cfg(struct wlan_objmgr_psoc *psoc,
+				     struct wlan_fwol_cfg *fwol_cfg)
+{
+	struct wlan_fwol_bwm_params *bwm_param = &fwol_cfg->bwm_params_cfg;
+
+	bwm_param->bw_mitigation_enable =
+				cfg_get(psoc, CFG_DDR_BW_MITIGATION_ENABLE);
+	bwm_param->bw_sampling_time =
+				cfg_get(psoc, CFG_DDR_BWM_SAMPLING_TIME);
+	bwm_param->throttle_dutycycle_level[0] =
+			cfg_get(psoc, CFG_DDR_BWM_THROTTLE_DUTY_CYCLE_LEVEL0);
+	bwm_param->throttle_dutycycle_level[1] =
+			cfg_get(psoc, CFG_DDR_BWM_THROTTLE_DUTY_CYCLE_LEVEL1);
+	bwm_param->throttle_dutycycle_level[2] =
+			cfg_get(psoc, CFG_DDR_BWM_THROTTLE_DUTY_CYCLE_LEVEL2);
+	bwm_param->throttle_dutycycle_level[3] =
+			cfg_get(psoc, CFG_DDR_BWM_THROTTLE_DUTY_CYCLE_LEVEL3);
+	bwm_param->throttle_dutycycle_level[4] =
+			cfg_get(psoc, CFG_DDR_BWM_THROTTLE_DUTY_CYCLE_LEVEL4);
+	bwm_param->throttle_dutycycle_level[5] =
+			cfg_get(psoc, CFG_DDR_BWM_THROTTLE_DUTY_CYCLE_LEVEL5);
+	bwm_param->priority_bwm = cfg_get(psoc, CFG_DDR_BWM_PRIORITY);
+}
+#else
+static inline void
+fwol_init_bw_mitigation_param_in_cfg(struct wlan_objmgr_psoc *psoc,
+				     struct wlan_fwol_cfg *fwol_cfg)
+{
+}
+#endif
+
 QDF_STATUS fwol_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
@@ -642,9 +691,11 @@ QDF_STATUS fwol_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 
 	fwol_init_coex_config_in_cfg(psoc, &fwol_cfg->coex_config);
 	fwol_init_thermal_temp_in_cfg(psoc, &fwol_cfg->thermal_temp_cfg);
+	fwol_init_bw_mitigation_param_in_cfg(psoc, fwol_cfg);
 	fwol_init_ie_whiltelist_in_cfg(psoc, &fwol_cfg->ie_allowlist_cfg);
 	fwol_init_neighbor_report_cfg(psoc, &fwol_cfg->neighbor_report_cfg);
 	fwol_cfg->ani_enabled = cfg_get(psoc, CFG_ENABLE_ANI);
+	fwol_cfg->pcie_config = cfg_get(psoc, CFG_PCIE_CONFIG);
 	fwol_cfg->enable_rts_sifsbursting =
 				cfg_get(psoc, CFG_SET_RTS_FOR_SIFS_BURSTING);
 	fwol_cfg->enable_sifs_burst = cfg_get(psoc, CFG_SET_SIFS_BURST);
@@ -653,6 +704,7 @@ QDF_STATUS fwol_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	fwol_cfg->upper_brssi_thresh = cfg_get(psoc, CFG_UPPER_BRSSI_THRESH);
 	fwol_cfg->lower_brssi_thresh = cfg_get(psoc, CFG_LOWER_BRSSI_THRESH);
 	fwol_cfg->enable_dtim_1chrx = cfg_get(psoc, CFG_DTIM_1CHRX_ENABLE);
+	fwol_cfg->dynamic_bw_switch = cfg_get(psoc, CFG_DYNAMIC_BW_SWITCH);
 	fwol_cfg->alternative_chainmask_enabled =
 				cfg_get(psoc, CFG_ENABLE_COEX_ALT_CHAINMASK);
 	fwol_cfg->smart_chainmask_enabled =
@@ -857,12 +909,12 @@ QDF_STATUS fwol_set_ilp_config(struct wlan_objmgr_pdev *pdev,
 	QDF_STATUS status;
 	struct pdev_params pdev_param = {};
 
-	pdev_param.param_id = WMI_PDEV_PARAM_PCIE_HW_ILP;
+	pdev_param.param_id = wmi_pdev_param_pcie_hw_ilp;
 	pdev_param.param_value = enable_ilp;
 
 	status = tgt_fwol_pdev_param_send(pdev, pdev_param);
 	if (QDF_IS_STATUS_ERROR(status))
-		fwol_err("WMI_PDEV_PARAM_PCIE_HW_ILP failed %d", status);
+		fwol_err("wmi_pdev_param_pcie_hw_ilp failed %d", status);
 
 	return status;
 }
@@ -874,12 +926,12 @@ QDF_STATUS fwol_set_sap_sho(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	struct vdev_set_params vdev_param;
 
 	vdev_param.vdev_id = vdev_id;
-	vdev_param.param_id = WMI_VDEV_PARAM_SHO_CONFIG;
+	vdev_param.param_id = wmi_vdev_param_sho_config;
 	vdev_param.param_value = sap_sho;
 
 	status = tgt_fwol_vdev_param_send(psoc, vdev_param);
 	if (QDF_IS_STATUS_ERROR(status))
-		fwol_err("WMI_VDEV_PARAM_SHO_CONFIG failed %d", status);
+		fwol_err("wmi_vdev_param_sho_config failed %d", status);
 
 	return status;
 }
@@ -890,12 +942,12 @@ QDF_STATUS fwol_configure_hw_assist(struct wlan_objmgr_pdev *pdev,
 	QDF_STATUS status;
 	struct pdev_params pdev_param = {};
 
-	pdev_param.param_id = WMI_PDEV_PARAM_DISABLE_HW_ASSIST;
+	pdev_param.param_id = wmi_pdev_param_disable_hw_assist;
 	pdev_param.param_value = disable_hw_assist;
 
 	status = tgt_fwol_pdev_param_send(pdev, pdev_param);
 	if (QDF_IS_STATUS_ERROR(status))
-		fwol_err("WMI_PDEV_PARAM_DISABLE_HW_ASSIST failed %d", status);
+		fwol_err("wmi_pdev_param_disable_hw_assist failed %d", status);
 
 	return status;
 }
@@ -911,12 +963,12 @@ fwol_set_sap_wds_config(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
 		return QDF_STATUS_SUCCESS;
 
 	vdev_param.vdev_id = vdev_id;
-	vdev_param.param_id = WMI_VDEV_PARAM_WDS;
+	vdev_param.param_id = wmi_vdev_param_wds;
 	vdev_param.param_value = true;
 
 	status = tgt_fwol_vdev_param_send(psoc, vdev_param);
 	if (QDF_IS_STATUS_ERROR(status))
-		fwol_err("WMI_VDEV_PARAM_WDS failed %d", status);
+		fwol_err("wmi_vdev_param_wds failed %d", status);
 
 	return status;
 }

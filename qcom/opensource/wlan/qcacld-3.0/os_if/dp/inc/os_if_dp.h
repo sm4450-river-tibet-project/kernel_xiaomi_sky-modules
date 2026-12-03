@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -40,9 +40,21 @@ enum qdisc_filter_status {
 };
 #endif
 
+#ifdef FEATURE_DIRECT_LINK
+/**
+ * struct osif_dp_lpass_ssr_nb_params - DP LPASS SSR notifier parameters
+ * @psoc : psoc handle
+ * @dp_lpass_ssr_nb: lpass ssr notifier block
+ */
+struct osif_dp_lpass_ssr_nb_params {
+	struct wlan_objmgr_psoc *psoc;
+	struct notifier_block dp_lpass_ssr_nb;
+};
+#endif
+
 /**
  * osif_dp_classify_pkt() - classify packet
- * @skb - sk buff
+ * @skb: sk buff
  *
  * Return: None
  */
@@ -50,7 +62,7 @@ void osif_dp_classify_pkt(struct sk_buff *skb);
 
 /**
  * osif_dp_mark_pkt_type() - Mark pkt type in CB
- * @skb - sk buff
+ * @skb: sk buff
  *
  * Return: None
  */

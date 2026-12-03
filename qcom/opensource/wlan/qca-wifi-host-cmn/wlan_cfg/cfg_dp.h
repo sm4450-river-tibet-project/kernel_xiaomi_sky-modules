@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -56,22 +56,30 @@
 #define WLAN_CFG_TX_RING_SIZE 1024
 #endif
 
-#define WLAN_CFG_IPA_TX_RING_SIZE_MIN 1024
+#define WLAN_CFG_IPA_TX_RING_SIZE_MIN 512
 #define WLAN_CFG_IPA_TX_RING_SIZE 1024
-#define WLAN_CFG_IPA_TX_RING_SIZE_MAX 8096
+#define WLAN_CFG_IPA_TX_RING_SIZE_MAX 0x80000
 
-#define WLAN_CFG_IPA_TX_COMP_RING_SIZE_MIN 1024
+#define WLAN_CFG_IPA_TX_COMP_RING_SIZE_MIN 512
 #define WLAN_CFG_IPA_TX_COMP_RING_SIZE 1024
-#define WLAN_CFG_IPA_TX_COMP_RING_SIZE_MAX 8096
+#define WLAN_CFG_IPA_TX_COMP_RING_SIZE_MAX 0x100000
 
 #ifdef IPA_WDI3_TX_TWO_PIPES
-#define WLAN_CFG_IPA_TX_ALT_RING_SIZE_MIN 1024
+#ifdef WLAN_MEMORY_OPT
+#define WLAN_CFG_IPA_TX_ALT_RING_SIZE_MIN 128
+#else
+#define WLAN_CFG_IPA_TX_ALT_RING_SIZE_MIN 512
+#endif
 #define WLAN_CFG_IPA_TX_ALT_RING_SIZE 1024
-#define WLAN_CFG_IPA_TX_ALT_RING_SIZE_MAX 8096
+#define WLAN_CFG_IPA_TX_ALT_RING_SIZE_MAX 0x80000
 
-#define WLAN_CFG_IPA_TX_ALT_COMP_RING_SIZE_MIN 1024
+#ifdef WLAN_MEMORY_OPT
+#define WLAN_CFG_IPA_TX_ALT_COMP_RING_SIZE_MIN 128
+#else
+#define WLAN_CFG_IPA_TX_ALT_COMP_RING_SIZE_MIN 512
+#endif
 #define WLAN_CFG_IPA_TX_ALT_COMP_RING_SIZE 1024
-#define WLAN_CFG_IPA_TX_ALT_COMP_RING_SIZE_MAX 8096
+#define WLAN_CFG_IPA_TX_ALT_COMP_RING_SIZE_MAX 0x100000
 #endif
 
 #define WLAN_CFG_PER_PDEV_TX_RING 0
@@ -92,11 +100,24 @@
 
 #define WLAN_CFG_TIME_CONTROL_BP 3000
 
+#if defined(RX_DATA_BUFFER_SIZE)
+#define WLAN_CFG_RX_BUFFER_SIZE RX_DATA_BUFFER_SIZE
+#else
+#ifdef DP_RX_BUFFER_OPTIMIZATION
+#define WLAN_CFG_RX_BUFFER_SIZE 1664
+#else
+#define WLAN_CFG_RX_BUFFER_SIZE 2048
+#endif /* DP_RX_BUFFER_OPTIMIZATION */
+#endif
+
+#define WLAN_CFG_QREF_CONTROL_SIZE 0
+
 #if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
 #define WLAN_CFG_PER_PDEV_RX_RING 0
 #define WLAN_CFG_PER_PDEV_LMAC_RING 0
 #define WLAN_LRO_ENABLE 0
-#ifdef QCA_WIFI_QCA6750
+#if defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_WCN6450) || \
+    defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCC2072)
 #define WLAN_CFG_MAC_PER_TARGET 1
 #else
 #define WLAN_CFG_MAC_PER_TARGET 2
@@ -108,6 +129,10 @@
 /* Tx Descriptor and Tx Extension Descriptor pool sizes */
 #define WLAN_CFG_NUM_TX_DESC  4096
 #define WLAN_CFG_NUM_TX_EXT_DESC 4096
+#elif defined(IPA_OFFLOAD) && defined(QCA_WIFI_QCN9224)
+#define WLAN_CFG_NUM_TX_DESC 0x2000
+#define WLAN_CFG_NUM_TX_EXT_DESC 4096
+#define WLAN_CFG_TX_COMP_RING_SIZE 4096
 #else
 #define WLAN_CFG_TX_COMP_RING_SIZE 1024
 
@@ -124,6 +149,9 @@
 #define WLAN_CFG_INT_TIMER_THRESHOLD_TX 8
 #define WLAN_CFG_INT_TIMER_THRESHOLD_OTHER 8
 
+#define WLAN_CFG_INT_BATCH_THRESHOLD_RX_ERR 1
+#define WLAN_CFG_INT_TIMER_THRESHOLD_RX_ERR 512
+
 #ifdef WLAN_DP_PER_RING_TYPE_CONFIG
 #define WLAN_CFG_INT_BATCH_THRESHOLD_RX \
 		WLAN_CFG_INT_BATCH_THRESHOLD_REO_RING
@@ -134,6 +162,12 @@
 #define WLAN_CFG_INT_TIMER_THRESHOLD_RX 8
 #endif
 #endif /* WLAN_MAX_PDEVS */
+
+#define WLAN_CFG_INT_BATCH_THRESHOLD_MON_DEST 1
+#define WLAN_CFG_INT_TIMER_THRESHOLD_MON_DEST 256
+
+#define WLAN_CFG_INT_BATCH_THRESHOLD_PPE2TCL 0
+#define WLAN_CFG_INT_TIMER_THRESHOLD_PPE2TCL 30
 
 #ifdef NBUF_MEMORY_DEBUG
 #define WLAN_CFG_RX_PENDING_THRESHOLD_DEFAULT 0xFFFF
@@ -161,23 +195,44 @@
 #define WLAN_CFG_PER_PDEV_LMAC_RING_MIN 0
 #define WLAN_CFG_PER_PDEV_LMAC_RING_MAX 1
 
+#if defined(QCA_LOWMEM_CONFIG) || defined(QCA_512M_CONFIG)
+#define WLAN_CFG_TX_RING_SIZE_MIN 128
+#else
 #define WLAN_CFG_TX_RING_SIZE_MIN 512
+#endif
 #define WLAN_CFG_TX_RING_SIZE_MAX 0x80000
 
 #define WLAN_CFG_TIME_CONTROL_BP_MIN 3000
 #define WLAN_CFG_TIME_CONTROL_BP_MAX 1800000
+/*MTU size of ethernet is 1500*/
+#define WLAN_CFG_RX_BUFFER_SIZE_MIN 1536
+#define WLAN_CFG_RX_BUFFER_SIZE_MAX 4096
+
+#define WLAN_CFG_QREF_CONTROL_SIZE_MIN 0
+#define WLAN_CFG_QREF_CONTROL_SIZE_MAX 4000
 
 #define WLAN_CFG_TX_COMP_RING_SIZE_MIN 512
 #define WLAN_CFG_TX_COMP_RING_SIZE_MAX 0x80000
 
 #define WLAN_CFG_NUM_TX_DESC_MIN  16
+#if defined(IPA_OFFLOAD) && defined(QCA_WIFI_QCN9224)
+#define WLAN_CFG_NUM_TX_DESC_MAX  0x2000
+#else
 #define WLAN_CFG_NUM_TX_DESC_MAX  0x10000
+#endif
+
+#define WLAN_CFG_NUM_TX_SPL_DESC  1024
+#define WLAN_CFG_NUM_TX_SPL_DESC_MIN  0
+#define WLAN_CFG_NUM_TX_SPL_DESC_MAX  0x1000
 
 #define WLAN_CFG_NUM_TX_EXT_DESC_MIN  16
 #define WLAN_CFG_NUM_TX_EXT_DESC_MAX  0x80000
 
 #define WLAN_CFG_INT_BATCH_THRESHOLD_TX_MIN 1
 #define WLAN_CFG_INT_BATCH_THRESHOLD_TX_MAX 256
+
+#define WLAN_CFG_INT_BATCH_THRESHOLD_PPE2TCL_MIN 0
+#define WLAN_CFG_INT_BATCH_THRESHOLD_PPE2TCL_MAX 1024
 
 #define WLAN_CFG_INT_BATCH_THRESHOLD_RX_MIN 0
 #define WLAN_CFG_INT_BATCH_THRESHOLD_RX_MAX 128
@@ -191,14 +246,23 @@
 #define WLAN_CFG_INT_BATCH_THRESHOLD_OTHER_MIN 1
 #define WLAN_CFG_INT_BATCH_THRESHOLD_OTHER_MAX 1
 
+#define WLAN_CFG_INT_BATCH_THRESHOLD_MON_DEST_MIN 1
+#define WLAN_CFG_INT_BATCH_THRESHOLD_MON_DEST_MAX 64
+
 #define WLAN_CFG_INT_TIMER_THRESHOLD_TX_MIN 8
 #define WLAN_CFG_INT_TIMER_THRESHOLD_TX_MAX 1000
+
+#define WLAN_CFG_INT_TIMER_THRESHOLD_PPE2TCL_MIN 8
+#define WLAN_CFG_INT_TIMER_THRESHOLD_PPE2TCL_MAX 1000
 
 #define WLAN_CFG_INT_TIMER_THRESHOLD_RX_MIN 8
 #define WLAN_CFG_INT_TIMER_THRESHOLD_RX_MAX 500
 
 #define WLAN_CFG_INT_TIMER_THRESHOLD_OTHER_MIN 8
 #define WLAN_CFG_INT_TIMER_THRESHOLD_OTHER_MAX 1000
+
+#define WLAN_CFG_INT_TIMER_THRESHOLD_MON_DEST_MIN 256
+#define WLAN_CFG_INT_TIMER_THRESHOLD_MON_DEST_MAX 1000
 
 #define WLAN_CFG_INT_TIMER_THRESHOLD_REO_RING_MIN 8
 #define WLAN_CFG_INT_TIMER_THRESHOLD_REO_RING_MAX 512
@@ -297,7 +361,8 @@
 #define WLAN_CFG_RX_RELEASE_RING_SIZE 1024
 #define WLAN_CFG_RX_RELEASE_RING_SIZE_MIN 8
 #if defined(QCA_WIFI_QCA6390) || defined(QCA_WIFI_QCA6490) || \
-    defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_KIWI)
+    defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_KIWI) || \
+    defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCC2072)
 #define WLAN_CFG_RX_RELEASE_RING_SIZE_MAX 1024
 #else
 #define WLAN_CFG_RX_RELEASE_RING_SIZE_MAX 32768
@@ -316,12 +381,20 @@
 #define WLAN_CFG_REO_STATUS_RING_SIZE_MAX 2048
 
 #define WLAN_CFG_RXDMA_BUF_RING_SIZE 1024
+#ifdef WLAN_MEMORY_OPT
+#define WLAN_CFG_RXDMA_BUF_RING_SIZE_MIN 128
+#else
 #define WLAN_CFG_RXDMA_BUF_RING_SIZE_MIN 1024
-#define WLAN_CFG_RXDMA_BUF_RING_SIZE_MAX 4096
+#endif
+#define WLAN_CFG_RXDMA_BUF_RING_SIZE_MAX 8192
 
 #define WLAN_CFG_RXDMA_REFILL_RING_SIZE 4096
 #define WLAN_CFG_RXDMA_REFILL_RING_SIZE_MIN 16
 #define WLAN_CFG_RXDMA_REFILL_RING_SIZE_MAX 16384
+
+#define WLAN_CFG_RXDMA_SCAN_RADIO_REFILL_RING_SIZE 4096
+#define WLAN_CFG_RXDMA_SCAN_RADIO_REFILL_RING_SIZE_MIN 16
+#define WLAN_CFG_RXDMA_SCAN_RADIO_REFILL_RING_SIZE_MAX 8192
 
 #define WLAN_CFG_TX_DESC_LIMIT_0 0
 #define WLAN_CFG_TX_DESC_LIMIT_0_MIN 4096
@@ -339,9 +412,21 @@
 #define WLAN_CFG_TX_DEVICE_LIMIT_MIN 16384
 #define WLAN_CFG_TX_DEVICE_LIMIT_MAX 65536
 
+#define WLAN_CFG_TX_SPL_DEVICE_LIMIT 1024
+#define WLAN_CFG_TX_SPL_DEVICE_LIMIT_MIN 0
+#define WLAN_CFG_TX_SPL_DEVICE_LIMIT_MAX 4096
+
 #define WLAN_CFG_TX_SW_INTERNODE_QUEUE 1024
 #define WLAN_CFG_TX_SW_INTERNODE_QUEUE_MIN 128
 #define WLAN_CFG_TX_SW_INTERNODE_QUEUE_MAX 1024
+
+#define WLAN_CFG_TX_DESC_GLOBAL_COUNT 0xC000
+#define WLAN_CFG_TX_DESC_GLOBAL_COUNT_MIN 0x8000
+#define WLAN_CFG_TX_DESC_GLOBAL_COUNT_MAX 0x60000
+
+#define WLAN_CFG_SPCL_TX_DESC_GLOBAL_COUNT 0x400
+#define WLAN_CFG_SPCL_TX_DESC_GLOBAL_COUNT_MIN 0x400
+#define WLAN_CFG_SPCL_TX_DESC_GLOBAL_COUNT_MAX 0x1000
 
 #define WLAN_CFG_RXDMA_MONITOR_BUF_RING_SIZE 4096
 #define WLAN_CFG_RXDMA_MONITOR_BUF_RING_SIZE_MIN 16
@@ -350,6 +435,10 @@
 #define WLAN_CFG_TX_MONITOR_BUF_RING_SIZE 4096
 #define WLAN_CFG_TX_MONITOR_BUF_RING_SIZE_MIN 16
 #define WLAN_CFG_TX_MONITOR_BUF_RING_SIZE_MAX 8192
+
+#define WLAN_CFG_TX_MONITOR_RING_FILL_LEVEL 1024
+#define WLAN_CFG_TX_MONITOR_RING_FILL_LEVEL_MIN 0
+#define WLAN_CFG_TX_MONITOR_RING_FILL_LEVEL_MAX 8192
 
 #define WLAN_CFG_RXDMA_MONITOR_DST_RING_SIZE 2048
 #define WLAN_CFG_RXDMA_MONITOR_DST_RING_SIZE_MIN 48
@@ -367,6 +456,10 @@
 #define WLAN_CFG_RXDMA_MONITOR_DESC_RING_SIZE_MIN 4096
 #define WLAN_CFG_RXDMA_MONITOR_DESC_RING_SIZE_MAX 16384
 
+#define WLAN_CFG_SW2RXDMA_LINK_RING_SIZE 1024
+#define WLAN_CFG_SW2RXDMA_LINK_RING_SIZE_MIN 256
+#define WLAN_CFG_SW2RXDMA_LINK_RING_SIZE_MAX 4096
+
 #define WLAN_CFG_RXDMA_ERR_DST_RING_SIZE 1024
 #define WLAN_CFG_RXDMA_ERR_DST_RING_SIZE_MIN 1024
 #define WLAN_CFG_RXDMA_ERR_DST_RING_SIZE_MAX 8192
@@ -375,7 +468,15 @@
 #define WLAN_CFG_RXDMA_MONITOR_RX_DROP_THRESH_SIZE_MIN 0
 #define WLAN_CFG_RXDMA_MONITOR_RX_DROP_THRESH_SIZE_MAX 256
 
-/**
+#define WLAN_CFG_RX_MON_WQ_THRESH_SIZE 128
+#define WLAN_CFG_RX_MON_WQ_THRESH_SIZE_MIN 8
+#define WLAN_CFG_RX_MON_WQ_THRESH_SIZE_MAX 128
+
+#define WLAN_CFG_RX_MON_WQ_DEPTH_SIZE 16
+#define WLAN_CFG_RX_MON_WQ_DEPTH_SIZE_MIN 1
+#define WLAN_CFG_RX_MON_WQ_DEPTH_SIZE_MAX 16
+
+/*
  * Allocate as many RX descriptors as buffers in the SW2RXDMA
  * ring. This value may need to be tuned later.
  */
@@ -384,10 +485,14 @@
 #define WLAN_CFG_RX_SW_DESC_WEIGHT_SIZE_MIN 1
 #define WLAN_CFG_RX_SW_DESC_WEIGHT_SIZE_MAX 1
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE 4096
+#ifdef WLAN_MEMORY_OPT
+#define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MIN 128
+#else
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MIN 1024
+#endif
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MAX 16384
 
-/**
+/*
  * For low memory AP cases using 1 will reduce the rx descriptors memory req
  */
 #elif defined(QCA_LOWMEM_CONFIG) || defined(QCA_512M_CONFIG)
@@ -395,10 +500,14 @@
 #define WLAN_CFG_RX_SW_DESC_WEIGHT_SIZE_MIN 1
 #define WLAN_CFG_RX_SW_DESC_WEIGHT_SIZE_MAX 3
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE 4096
+#ifdef WLAN_MEMORY_OPT
+#define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MIN 128
+#else
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MIN 1024
+#endif
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MAX 16384
 
-/**
+/*
  * AP use cases need to allocate more RX Descriptors than the number of
  * entries available in the SW2RXDMA buffer replenish ring. This is to account
  * for frames sitting in REO queues, HW-HW DMA rings etc. Hence using a
@@ -410,7 +519,11 @@
 #define WLAN_CFG_RX_SW_DESC_WEIGHT_SIZE_MIN 1
 #define WLAN_CFG_RX_SW_DESC_WEIGHT_SIZE_MAX 3
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE 12288
+#ifdef WLAN_MEMORY_OPT
+#define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MIN 128
+#else
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MIN 4096
+#endif
 #define WLAN_CFG_RX_SW_DESC_NUM_SIZE_MAX 16384
 #endif
 
@@ -435,20 +548,36 @@
 #define WLAN_CFG_NUM_REO_RINGS_MAP_MAX 0xF
 #endif
 
-#define WLAN_CFG_RADIO_0_DEFAULT_REO 0x1
+#ifdef WLAN_FEATURE_LATENCY_SENSITIVE_REO
+#define WLAN_CFG_RADIO_0_DEFAULT_REO 0xA	//REO_REMAP_SW8
+#else
+#define WLAN_CFG_RADIO_0_DEFAULT_REO 0x1	//REO_REMAP_SW1
+#endif
 #define WLAN_CFG_RADIO_1_DEFAULT_REO 0x2
 #define WLAN_CFG_RADIO_2_DEFAULT_REO 0x3
 
-#define WLAN_CFG_RADIO_DEFAULT_REO_MIN 0x1
-#define WLAN_CFG_RADIO_DEFAULT_REO_MAX 0x4
+#define WLAN_CFG_RADIO_DEFAULT_REO_MIN 0x1	//REO_REMAP_SW1
+#if defined(CONFIG_BERYLLIUM)
+#define WLAN_CFG_RADIO_DEFAULT_REO_MAX 0xA	//REO_REMAP_SW8
+#else
+#define WLAN_CFG_RADIO_DEFAULT_REO_MAX 0x4	//REO_REMAP_SW4
+#endif
 
-#define WLAN_CFG_REO2PPE_RING_SIZE 2048
+#define WLAN_CFG_REO2PPE_RING_SIZE 16384
 #define WLAN_CFG_REO2PPE_RING_SIZE_MIN 64
 #define WLAN_CFG_REO2PPE_RING_SIZE_MAX 16384
 
-#define WLAN_CFG_PPE2TCL_RING_SIZE 1024
+#define WLAN_CFG_STATS_MAX_WINDOW_MIN 1
+#define WLAN_CFG_STATS_MAX_WINDOW_MAX 10
+#define WLAN_CFG_STATS_MAX_WINDOW WLAN_CFG_STATS_MAX_WINDOW_MAX
+
+#define WLAN_CFG_STATS_MAX_PKT_PER_WINDOW_MIN 1
+#define WLAN_CFG_STATS_MAX_PKT_PER_WINDOW_MAX 5000
+#define WLAN_CFG_STATS_MAX_PKT_PER_WINDOW 1000
+
+#define WLAN_CFG_PPE2TCL_RING_SIZE 8192
 #define WLAN_CFG_PPE2TCL_RING_SIZE_MIN 64
-#define WLAN_CFG_PPE2TCL_RING_SIZE_MAX 1024
+#define WLAN_CFG_PPE2TCL_RING_SIZE_MAX 32768
 
 #define WLAN_CFG_PPE_RELEASE_RING_SIZE 1024
 #define WLAN_CFG_PPE_RELEASE_RING_SIZE_MIN 64
@@ -472,11 +601,31 @@
 #define WLAN_CFG_DP_NAPI_SCALE_FACTOR_MIN 0
 #define WLAN_CFG_DP_NAPI_SCALE_FACTOR_MAX 4
 
+#define CFG_DP_PPEDS_WIFI_SOC_CFG_NONE 0
+#define CFG_DP_PPEDS_WIFI_SOC_CFG_ALL 0xFF
+#define CFG_DP_PPEDS_WIFI_SOC_CFG_DEFAULT 0xFF
+
 #ifdef CONFIG_SAWF_STATS
 #define WLAN_CFG_SAWF_STATS 0x0
 #define WLAN_CFG_SAWF_STATS_MIN 0x0
 #define WLAN_CFG_SAWF_STATS_MAX 0x7
 #endif
+#ifdef CONFIG_SAWF
+#define WLAN_CFG_SAWF_RECLAIM_TIMER_MIN 0
+#define WLAN_CFG_SAWF_RECLAIM_TIMER_MAX 0xFF
+#define WLAN_CFG_SAWF_RECLAIM_TIMER 20
+#endif
+#define WLAN_CFG_TX_CAPT_RBM_ID_MIN 0
+#define WLAN_CFG_TX_CAPT_RBM_ID_MAX 3
+#define WLAN_CFG_TX_CAPT_0_RBM_DEFAULT 0
+#define WLAN_CFG_TX_CAPT_1_RBM_DEFAULT 1
+#define WLAN_CFG_TX_CAPT_2_RBM_DEFAULT 2
+#define WLAN_CFG_TX_CAPT_3_RBM_DEFAULT 3
+
+#define WLAN_CFG_DP_AVG_RATE_FILTER_MIN 0
+#define WLAN_CFG_DP_AVG_RATE_FILTER_MAX 11000
+#define WLAN_CFG_DP_AVG_RATE_FILTER_DEFAULT 0
+
 /*
  * <ini>
  * "dp_tx_capt_max_mem_mb"- maximum memory used by Tx capture
@@ -499,6 +648,34 @@
 		WLAN_CFG_TX_CAPT_MAX_MEM_DEFAULT, \
 			CFG_VALUE_OR_DEFAULT, "Max Memory (in MB) used by Tx Capture")
 
+#define CFG_DP_TX_CAPT_RADIO_0_RBM_ID \
+		CFG_INI_UINT("dp_tx_capt_pdev_0_rbm_id", \
+		WLAN_CFG_TX_CAPT_RBM_ID_MIN, \
+		WLAN_CFG_TX_CAPT_RBM_ID_MAX, \
+		WLAN_CFG_TX_CAPT_0_RBM_DEFAULT, \
+		CFG_VALUE_OR_DEFAULT, "RBM_ID used by pdev 0 Tx capture")
+
+#define CFG_DP_TX_CAPT_RADIO_1_RBM_ID \
+		CFG_INI_UINT("dp_tx_capt_pdev_1_rbm_id", \
+		WLAN_CFG_TX_CAPT_RBM_ID_MIN, \
+		WLAN_CFG_TX_CAPT_RBM_ID_MAX, \
+		WLAN_CFG_TX_CAPT_1_RBM_DEFAULT, \
+		CFG_VALUE_OR_DEFAULT, "RBM_ID used by pdev 1 Tx capture")
+
+#define CFG_DP_TX_CAPT_RADIO_2_RBM_ID \
+		CFG_INI_UINT("dp_tx_capt_pdev_2_rbm_id", \
+		WLAN_CFG_TX_CAPT_RBM_ID_MIN, \
+		WLAN_CFG_TX_CAPT_RBM_ID_MAX, \
+		WLAN_CFG_TX_CAPT_2_RBM_DEFAULT, \
+		CFG_VALUE_OR_DEFAULT, "RBM_ID used by pdev 2 Tx capture")
+
+#define CFG_DP_TX_CAPT_RADIO_3_RBM_ID \
+		CFG_INI_UINT("dp_tx_capt_pdev_3_rbm_id", \
+		WLAN_CFG_TX_CAPT_RBM_ID_MIN, \
+		WLAN_CFG_TX_CAPT_RBM_ID_MAX, \
+		WLAN_CFG_TX_CAPT_3_RBM_DEFAULT, \
+		CFG_VALUE_OR_DEFAULT, "RBM_ID used by pdev 3 Tx capture")
+
 /* DP INI Declarations */
 #define CFG_DP_HTT_PACKET_TYPE \
 		CFG_INI_UINT("dp_htt_packet_type", \
@@ -514,6 +691,13 @@
 		WLAN_CFG_INT_BATCH_THRESHOLD_OTHER, \
 		CFG_VALUE_OR_DEFAULT, "DP INT batch threshold Other")
 
+#define CFG_DP_INT_BATCH_THRESHOLD_MON_DEST \
+		CFG_INI_UINT("dp_int_batch_threshold_mon_dest", \
+		WLAN_CFG_INT_BATCH_THRESHOLD_MON_DEST_MIN, \
+		WLAN_CFG_INT_BATCH_THRESHOLD_MON_DEST_MAX, \
+		WLAN_CFG_INT_BATCH_THRESHOLD_MON_DEST, \
+		CFG_VALUE_OR_DEFAULT, "DP INT batch threshold mon_dest")
+
 #define CFG_DP_INT_BATCH_THRESHOLD_RX \
 		CFG_INI_UINT("dp_int_batch_threshold_rx", \
 		WLAN_CFG_INT_BATCH_THRESHOLD_RX_MIN, \
@@ -528,12 +712,33 @@
 		WLAN_CFG_INT_BATCH_THRESHOLD_TX, \
 		CFG_VALUE_OR_DEFAULT, "DP INT threshold Tx")
 
+#define CFG_DP_INT_BATCH_THRESHOLD_PPE2TCL \
+		CFG_INI_UINT("dp_int_batch_threshold_ppe2tcl", \
+		WLAN_CFG_INT_BATCH_THRESHOLD_PPE2TCL_MIN, \
+		WLAN_CFG_INT_BATCH_THRESHOLD_PPE2TCL_MAX, \
+		WLAN_CFG_INT_BATCH_THRESHOLD_PPE2TCL, \
+		CFG_VALUE_OR_DEFAULT, "DP INT batch threshold ppe2tcl")
+
+#define CFG_DP_INT_TIMER_THRESHOLD_PPE2TCL \
+		CFG_INI_UINT("dp_int_timer_threshold_ppe2tcl", \
+		WLAN_CFG_INT_TIMER_THRESHOLD_PPE2TCL_MIN, \
+		WLAN_CFG_INT_TIMER_THRESHOLD_PPE2TCL_MAX, \
+		WLAN_CFG_INT_TIMER_THRESHOLD_PPE2TCL, \
+		CFG_VALUE_OR_DEFAULT, "DP INT timer threshold ppe2tcl")
+
 #define CFG_DP_INT_TIMER_THRESHOLD_OTHER \
 		CFG_INI_UINT("dp_int_timer_threshold_other", \
 		WLAN_CFG_INT_TIMER_THRESHOLD_OTHER_MIN, \
 		WLAN_CFG_INT_TIMER_THRESHOLD_OTHER_MAX, \
 		WLAN_CFG_INT_TIMER_THRESHOLD_OTHER, \
 		CFG_VALUE_OR_DEFAULT, "DP INT timer threshold Other")
+
+#define CFG_DP_INT_TIMER_THRESHOLD_MON_DEST \
+		CFG_INI_UINT("dp_int_timer_threshold_mon_dest", \
+		WLAN_CFG_INT_TIMER_THRESHOLD_MON_DEST_MIN, \
+		WLAN_CFG_INT_TIMER_THRESHOLD_MON_DEST_MAX, \
+		WLAN_CFG_INT_TIMER_THRESHOLD_MON_DEST, \
+		CFG_VALUE_OR_DEFAULT, "DP INT timer threshold mon dest")
 
 #define CFG_DP_INT_TIMER_THRESHOLD_RX \
 		CFG_INI_UINT("dp_int_timer_threshold_rx", \
@@ -626,6 +831,41 @@
 		WLAN_CFG_NUM_TX_DESC, \
 		CFG_VALUE_OR_DEFAULT, "DP Tx Descriptors")
 
+#define CFG_DP_TX_DESC_POOL_0 \
+		CFG_INI_UINT("dp_tx_desc_pool_0", \
+		WLAN_CFG_NUM_TX_DESC_MIN, \
+		WLAN_CFG_NUM_TX_DESC_MAX, \
+		WLAN_CFG_NUM_TX_DESC, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Descriptors of zero pool")
+
+#define CFG_DP_TX_DESC_POOL_1 \
+		CFG_INI_UINT("dp_tx_desc_pool_1", \
+		WLAN_CFG_NUM_TX_DESC_MIN, \
+		WLAN_CFG_NUM_TX_DESC_MAX, \
+		WLAN_CFG_NUM_TX_DESC, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Descriptors of 1st pool")
+
+#define CFG_DP_TX_DESC_POOL_2 \
+		CFG_INI_UINT("dp_tx_desc_pool_2", \
+		WLAN_CFG_NUM_TX_DESC_MIN, \
+		WLAN_CFG_NUM_TX_DESC_MAX, \
+		WLAN_CFG_NUM_TX_DESC, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Descriptors of 2nd pool")
+
+#define CFG_DP_TX_DESC_POOL_3 \
+		CFG_INI_UINT("dp_tx_desc_pool_3", \
+		WLAN_CFG_NUM_TX_DESC_MIN, \
+		WLAN_CFG_NUM_TX_DESC_MAX, \
+		WLAN_CFG_NUM_TX_DESC, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Descriptor of 3rd pool")
+
+#define CFG_DP_TX_SPL_DESC \
+		CFG_INI_UINT("dp_tx_spl_desc", \
+		WLAN_CFG_NUM_TX_SPL_DESC_MIN, \
+		WLAN_CFG_NUM_TX_SPL_DESC_MAX, \
+		WLAN_CFG_NUM_TX_SPL_DESC, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Special Descriptors")
+
 #define CFG_DP_TX_EXT_DESC \
 		CFG_INI_UINT("dp_tx_ext_desc", \
 		WLAN_CFG_NUM_TX_EXT_DESC_MIN, \
@@ -669,12 +909,68 @@
 		WLAN_CFG_TX_COMP_RING_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "DP Tx Completion Ring Size")
 
+#define CFG_DP_TX_COMPL_RING_SIZE_0 \
+		CFG_INI_UINT("dp_tx_compl_ring_size_0", \
+		WLAN_CFG_TX_COMP_RING_SIZE_MIN, \
+		WLAN_CFG_TX_COMP_RING_SIZE_MAX, \
+		WLAN_CFG_TX_COMP_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Completion Ring 0 Size")
+
+#define CFG_DP_TX_COMPL_RING_SIZE_1 \
+		CFG_INI_UINT("dp_tx_compl_ring_size_1", \
+		WLAN_CFG_TX_COMP_RING_SIZE_MIN, \
+		WLAN_CFG_TX_COMP_RING_SIZE_MAX, \
+		WLAN_CFG_TX_COMP_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Completion Ring 1 Size")
+
+#define CFG_DP_TX_COMPL_RING_SIZE_2 \
+		CFG_INI_UINT("dp_tx_compl_ring_size_2", \
+		WLAN_CFG_TX_COMP_RING_SIZE_MIN, \
+		WLAN_CFG_TX_COMP_RING_SIZE_MAX, \
+		WLAN_CFG_TX_COMP_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Completion Ring 2 Size")
+
+#define CFG_DP_TX_COMPL_RING_SIZE_3 \
+		CFG_INI_UINT("dp_tx_compl_ring_size_3", \
+		WLAN_CFG_TX_COMP_RING_SIZE_MIN, \
+		WLAN_CFG_TX_COMP_RING_SIZE_MAX, \
+		WLAN_CFG_TX_COMP_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP Tx Completion Ring 3 Size")
+
 #define CFG_DP_TX_RING_SIZE \
 		CFG_INI_UINT("dp_tx_ring_size", \
 		WLAN_CFG_TX_RING_SIZE_MIN,\
 		WLAN_CFG_TX_RING_SIZE_MAX,\
 		WLAN_CFG_TX_RING_SIZE,\
 		CFG_VALUE_OR_DEFAULT, "DP Tx Ring Size")
+
+#define CFG_DP_TX_RING_SIZE_0 \
+		CFG_INI_UINT("dp_tx_ring_size_0", \
+		WLAN_CFG_TX_RING_SIZE_MIN,\
+		WLAN_CFG_TX_RING_SIZE_MAX,\
+		WLAN_CFG_TX_RING_SIZE,\
+		CFG_VALUE_OR_DEFAULT, "DP Tx Ring 0 Size")
+
+#define CFG_DP_TX_RING_SIZE_1 \
+		CFG_INI_UINT("dp_tx_ring_size_1", \
+		WLAN_CFG_TX_RING_SIZE_MIN,\
+		WLAN_CFG_TX_RING_SIZE_MAX,\
+		WLAN_CFG_TX_RING_SIZE,\
+		CFG_VALUE_OR_DEFAULT, "DP Tx Ring 1 Size")
+
+#define CFG_DP_TX_RING_SIZE_2 \
+		CFG_INI_UINT("dp_tx_ring_size_2", \
+		WLAN_CFG_TX_RING_SIZE_MIN,\
+		WLAN_CFG_TX_RING_SIZE_MAX,\
+		WLAN_CFG_TX_RING_SIZE,\
+		CFG_VALUE_OR_DEFAULT, "DP Tx Ring 2 Size")
+
+#define CFG_DP_TX_RING_SIZE_3 \
+		CFG_INI_UINT("dp_tx_ring_size_3", \
+		WLAN_CFG_TX_RING_SIZE_MIN,\
+		WLAN_CFG_TX_RING_SIZE_MAX,\
+		WLAN_CFG_TX_RING_SIZE,\
+		CFG_VALUE_OR_DEFAULT, "DP Tx Ring 3 Size")
 
 #define CFG_DP_NSS_COMP_RING_SIZE \
 		CFG_INI_UINT("dp_nss_comp_ring_size", \
@@ -697,6 +993,20 @@
 		WLAN_CFG_TIME_CONTROL_BP,\
 		CFG_VALUE_OR_DEFAULT, "DP time control back pressure")
 
+#define CFG_DP_RX_BUFFER_SIZE \
+		CFG_INI_UINT("dp_rx_buffer_size", \
+		WLAN_CFG_RX_BUFFER_SIZE_MIN,\
+		WLAN_CFG_RX_BUFFER_SIZE_MAX,\
+		WLAN_CFG_RX_BUFFER_SIZE,\
+		CFG_VALUE_OR_DEFAULT, "DP rx buffer size")
+
+#define CFG_DP_QREF_CONTROL_SIZE \
+		CFG_INI_UINT("dp_qref_control_size", \
+		WLAN_CFG_QREF_CONTROL_SIZE_MIN,\
+		WLAN_CFG_QREF_CONTROL_SIZE_MAX,\
+		WLAN_CFG_QREF_CONTROL_SIZE,\
+		CFG_VALUE_OR_DEFAULT, "DP array size for qref debug")
+
 #ifdef CONFIG_SAWF_STATS
 #define CFG_DP_SAWF_STATS \
 		CFG_INI_UINT("dp_sawf_stats", \
@@ -707,6 +1017,61 @@
 #define CFG_DP_SAWF_STATS_CONFIG CFG(CFG_DP_SAWF_STATS)
 #else
 #define CFG_DP_SAWF_STATS_CONFIG
+#endif
+
+#ifdef CONFIG_SAWF
+#define CFG_DP_SAWF_MCAST_ENABLE \
+		CFG_INI_BOOL("dp_sawf_mcast", false, \
+		"Service Aware Wifi - Enhanched Multicast Enable/Disable")
+#define CFG_DP_SAWF_MCAST  CFG(CFG_DP_SAWF_MCAST_ENABLE)
+
+#define CFG_DP_SAWF_MSDUQ_RECLAIM_ENABLE \
+		CFG_INI_BOOL("dp_sawf_msduq_reclaim", false, \
+			     "SAWF MSDUQ Reclaim Enable/Disable")
+#define CFG_DP_SAWF_MSDUQ_RECLAIM CFG(CFG_DP_SAWF_MSDUQ_RECLAIM_ENABLE)
+
+#define CFG_DP_SAWF_RECLAIM_TIMER_VAL \
+		CFG_INI_UINT("dp_sawf_reclaim_timer", \
+		WLAN_CFG_SAWF_RECLAIM_TIMER_MIN, \
+		WLAN_CFG_SAWF_RECLAIM_TIMER_MAX, \
+		WLAN_CFG_SAWF_RECLAIM_TIMER, \
+		CFG_VALUE_OR_DEFAULT, "SAWF msduq reclaim timer value in sec")
+#define CFG_DP_SAWF_RECLAIM_TIMER CFG(CFG_DP_SAWF_RECLAIM_TIMER_VAL)
+
+#define CFG_DP_SAWF_MSDUQ_TID_SKID_ENABLE \
+		CFG_INI_BOOL("dp_sawf_msduq_tid_skid", true, \
+			     "SAWF MDSUQ TID skid Enable/Disable")
+#define CFG_DP_SAWF_MSDUQ_TID_SKID CFG(CFG_DP_SAWF_MSDUQ_TID_SKID_ENABLE)
+#else
+#define CFG_DP_SAWF_MCAST
+#define CFG_DP_SAWF_MSDUQ_RECLAIM
+#define CFG_DP_SAWF_RECLAIM_TIMER
+#define CFG_DP_SAWF_MSDUQ_TID_SKID
+#endif
+
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+/*
+ * <ini>
+ * local_pkt_capture - Enable/Disable Local packet capture
+ * @Default: false
+ *
+ * This ini is used to enable/disable local packet capture.
+ *
+ * Related: None
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_DP_LOCAL_PKT_CAPTURE \
+		CFG_INI_BOOL( \
+		"local_packet_capture", \
+		true, \
+		"Local packet capture")
+
+#define CFG_DP_LOCAL_PKT_CAPTURE_CONFIG CFG(CFG_DP_LOCAL_PKT_CAPTURE)
+#else
+#define CFG_DP_LOCAL_PKT_CAPTURE_CONFIG
 #endif
 
 /*
@@ -761,6 +1126,10 @@
 #define CFG_DP_RX_HASH \
 	CFG_INI_BOOL("dp_rx_hash", true, \
 	"DP Rx Hash")
+
+#define CFG_DP_RX_RR \
+	CFG_INI_BOOL("dp_rx_rr", true, \
+	"DP Rx Round Robin")
 
 #define CFG_DP_TSO \
 	CFG_INI_BOOL("TSOEnable", false, \
@@ -1063,6 +1432,34 @@
 		WLAN_CFG_REO_DST_RING_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "DP REO destination ring")
 
+#define CFG_DP_RX_DESTINATION_RING_0 \
+		CFG_INI_UINT("dp_reo_dst_ring_0", \
+		WLAN_CFG_REO_DST_RING_SIZE_MIN, \
+		WLAN_CFG_REO_DST_RING_SIZE_MAX, \
+		WLAN_CFG_REO_DST_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP REO destination ring 0")
+
+#define CFG_DP_RX_DESTINATION_RING_1 \
+		CFG_INI_UINT("dp_reo_dst_ring_1", \
+		WLAN_CFG_REO_DST_RING_SIZE_MIN, \
+		WLAN_CFG_REO_DST_RING_SIZE_MAX, \
+		WLAN_CFG_REO_DST_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP REO destination ring 1")
+
+#define CFG_DP_RX_DESTINATION_RING_2 \
+		CFG_INI_UINT("dp_reo_dst_ring_2", \
+		WLAN_CFG_REO_DST_RING_SIZE_MIN, \
+		WLAN_CFG_REO_DST_RING_SIZE_MAX, \
+		WLAN_CFG_REO_DST_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP REO destination ring 2")
+
+#define CFG_DP_RX_DESTINATION_RING_3 \
+		CFG_INI_UINT("dp_reo_dst_ring_3", \
+		WLAN_CFG_REO_DST_RING_SIZE_MIN, \
+		WLAN_CFG_REO_DST_RING_SIZE_MAX, \
+		WLAN_CFG_REO_DST_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP REO destination ring 3")
+
 #define CFG_DP_REO_EXCEPTION_RING \
 		CFG_INI_UINT("dp_reo_exception_ring", \
 		WLAN_CFG_REO_EXCEPTION_RING_SIZE_MIN, \
@@ -1098,9 +1495,20 @@
 		WLAN_CFG_RXDMA_REFILL_RING_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "DP RXDMA refilll ring")
 
+#define CFG_DP_RXDMA_SCAN_RADIO_REFILL_RING \
+		CFG_INI_UINT("dp_rxdma_scan_radio_refill_ring", \
+		WLAN_CFG_RXDMA_SCAN_RADIO_REFILL_RING_SIZE_MIN, \
+		WLAN_CFG_RXDMA_SCAN_RADIO_REFILL_RING_SIZE_MAX, \
+		WLAN_CFG_RXDMA_SCAN_RADIO_REFILL_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP RXDMA scan radio refill_ring")
+
 #define CFG_DP_RXDMA_REFILL_LT_DISABLE \
 	CFG_INI_BOOL("dp_disable_rx_buf_low_threshold", false, \
 		     "Disable Low threshold interrupts for Rx Refill ring")
+
+#define CFG_DP_RXDMA_SCAN_RADIO_REFILL_LT_DISABLE \
+	CFG_INI_BOOL("dp_disable_scan_radio_rx_buf_low_threshold", false, \
+		     "Disable Low threshold interrupts for scan radio Rx Refill ring")
 
 #define CFG_DP_TX_DESC_LIMIT_0 \
 		CFG_INI_UINT("dp_tx_desc_limit_0", \
@@ -1130,12 +1538,33 @@
 		WLAN_CFG_TX_DEVICE_LIMIT, \
 		CFG_VALUE_OR_DEFAULT, "DP TX DEVICE limit")
 
+#define CFG_DP_TX_SPL_DEVICE_LIMIT \
+		CFG_INI_UINT("dp_tx_spl_device_limit", \
+		WLAN_CFG_TX_SPL_DEVICE_LIMIT_MIN, \
+		WLAN_CFG_TX_SPL_DEVICE_LIMIT_MAX, \
+		WLAN_CFG_TX_SPL_DEVICE_LIMIT, \
+		CFG_VALUE_OR_DEFAULT, "DP TX Special DEVICE limit")
+
 #define CFG_DP_TX_SW_INTERNODE_QUEUE \
 		CFG_INI_UINT("dp_tx_sw_internode_queue", \
 		WLAN_CFG_TX_SW_INTERNODE_QUEUE_MIN, \
 		WLAN_CFG_TX_SW_INTERNODE_QUEUE_MAX, \
 		WLAN_CFG_TX_SW_INTERNODE_QUEUE, \
 		CFG_VALUE_OR_DEFAULT, "DP TX SW internode queue")
+
+#define CFG_DP_TX_DESC_GLOBAL_COUNT \
+		CFG_INI_UINT("dp_tx_desc_global", \
+		WLAN_CFG_TX_DESC_GLOBAL_COUNT_MIN, \
+		WLAN_CFG_TX_DESC_GLOBAL_COUNT_MAX, \
+		WLAN_CFG_TX_DESC_GLOBAL_COUNT, \
+		CFG_VALUE_OR_DEFAULT, "DP Global TX descriptor count")
+
+#define CFG_DP_SPCL_TX_DESC_GLOBAL_COUNT \
+		CFG_INI_UINT("dp_spcl_tx_desc_global", \
+		WLAN_CFG_SPCL_TX_DESC_GLOBAL_COUNT_MIN, \
+		WLAN_CFG_SPCL_TX_DESC_GLOBAL_COUNT_MAX, \
+		WLAN_CFG_SPCL_TX_DESC_GLOBAL_COUNT, \
+		CFG_VALUE_OR_DEFAULT, "DP Global special TX descriptor count")
 
 #define CFG_DP_RXDMA_MONITOR_BUF_RING \
 		CFG_INI_UINT("dp_rxdma_monitor_buf_ring", \
@@ -1150,6 +1579,13 @@
 		WLAN_CFG_TX_MONITOR_BUF_RING_SIZE_MAX, \
 		WLAN_CFG_TX_MONITOR_BUF_RING_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "DP TX monitor buffer ring")
+
+#define CFG_DP_TX_MONITOR_RING_FILL_LEVEL \
+		CFG_INI_UINT("dp_tx_monitor_ring_fill_level", \
+		WLAN_CFG_TX_MONITOR_RING_FILL_LEVEL_MIN, \
+		WLAN_CFG_TX_MONITOR_RING_FILL_LEVEL_MAX, \
+		WLAN_CFG_TX_MONITOR_RING_FILL_LEVEL, \
+		CFG_VALUE_OR_DEFAULT, "DP TX monitor ring fill level")
 
 #define CFG_DP_RXDMA_MONITOR_DST_RING \
 		CFG_INI_UINT("dp_rxdma_monitor_dst_ring", \
@@ -1178,6 +1614,13 @@
 		WLAN_CFG_RXDMA_MONITOR_DESC_RING_SIZE_MAX, \
 		WLAN_CFG_RXDMA_MONITOR_DESC_RING_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "DP RXDMA monitor destination ring")
+
+#define CFG_DP_SW2RXDMA_LINK_RING \
+		CFG_INI_UINT("dp_sw2rxdma_link_ring", \
+		WLAN_CFG_SW2RXDMA_LINK_RING_SIZE_MIN, \
+		WLAN_CFG_SW2RXDMA_LINK_RING_SIZE_MAX, \
+		WLAN_CFG_SW2RXDMA_LINK_RING_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP SW2RXDMA link ring")
 
 #define CFG_DP_RXDMA_ERR_DST_RING \
 		CFG_INI_UINT("dp_rxdma_err_dst_ring", \
@@ -1251,6 +1694,10 @@
 	CFG_INI_BOOL("dp_rx_flow_tag_enable", false, \
 		     "Enable/Disable DP Rx Flow Tag")
 
+#define CFG_DP_FSE3_TUPLE_ENABLE \
+	CFG_INI_BOOL("dp_fse_3_tuple_enable", false, \
+	"FSE 3 tuple search enable flag")
+
 #define CFG_DP_RX_FLOW_SEARCH_TABLE_PER_PDEV \
 	CFG_INI_BOOL("dp_rx_per_pdev_flow_search", false, \
 			"DP Rx Flow Search Table Is Per PDev")
@@ -1267,47 +1714,23 @@
 	CFG_INI_BOOL("dp_handle_invalid_decap_type_disable", false, \
 		     "Enable/Disable DP TLV out of order WAR")
 
-/*
- * <ini>
- * dp_rx_fisa_enable - Control Rx datapath FISA
- * @Min: 0
- * @Max: 1
- * @Default: 1
- *
- * This ini is used to enable DP Rx FISA feature
- *
- * Related: dp_rx_flow_search_table_size
- *
- * Supported Feature: STA,P2P and SAP IPA disabled terminating
- *
- * Usage: Internal
- *
- * </ini>
- */
-#define CFG_DP_RX_FISA_ENABLE \
-	CFG_INI_BOOL("dp_rx_fisa_enable", true, \
-		     "Enable/Disable DP Rx FISA")
+#define CFG_DP_TXMON_SW_PEER_FILTERING \
+	CFG_INI_BOOL("tx_litemon_sw_peer_filtering", false, \
+		     "Enable SW based tx monitor peer fitlering")
 
-/*
- * <ini>
- * dp_rx_fisa_lru_del_enable - Control Rx datapath FISA
- * @Min: 0
- * @Max: 1
- * @Default: 1
- *
- * This ini is used to enable DP Rx FISA lru deletion feature
- *
- * Related: dp_rx_fisa_enable
- *
- * Supported Feature: STA,P2P and SAP IPA disabled terminating
- *
- * Usage: Internal
- *
- * </ini>
- */
-#define CFG_DP_RX_FISA_LRU_DEL_ENABLE \
-	CFG_INI_BOOL("dp_rx_fisa_lru_del_enable", true, \
-		     "Enable/Disable DP Rx FISA LRU deletion")
+#define CFG_DP_TXMON_DISABLE_HW_FILTER \
+	CFG_INI_BOOL("tx_litemon_disable_hw_filter", false, \
+		     "Disable HW based tx monitor and enable sw fitlering")
+
+#define CFG_DP_POINTER_TIMER_THRESHOLD_RX \
+	CFG_INI_UINT("dp_rx_ptr_timer_threshold", \
+	0, 0xFFFF, 0, \
+	CFG_VALUE_OR_DEFAULT, "RX pointer update timer threshold")
+
+#define CFG_DP_POINTER_NUM_THRESHOLD_RX \
+	CFG_INI_UINT("dp_rx_ptr_num_threshold", \
+	0, 63, 0, \
+	CFG_VALUE_OR_DEFAULT, "RX pointer update entries number threshold")
 
 #define CFG_DP_RXDMA_MONITOR_RX_DROP_THRESHOLD \
 		CFG_INI_UINT("mon_drop_thresh", \
@@ -1315,6 +1738,20 @@
 		WLAN_CFG_RXDMA_MONITOR_RX_DROP_THRESH_SIZE_MAX, \
 		WLAN_CFG_RXDMA_MONITOR_RX_DROP_THRESH_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "RXDMA monitor rx drop threshold")
+
+#define CFG_DP_RX_MON_WQ_THRESHOLD \
+		CFG_INI_UINT("dp_rx_mon_wq_threshold", \
+		WLAN_CFG_RX_MON_WQ_THRESH_SIZE_MIN, \
+		WLAN_CFG_RX_MON_WQ_THRESH_SIZE_MAX, \
+		WLAN_CFG_RX_MON_WQ_THRESH_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP Rx monitor wq threshold")
+
+#define CFG_DP_RX_MON_WQ_DEPTH \
+		CFG_INI_UINT("dp_rx_mon_wq_depth", \
+		WLAN_CFG_RX_MON_WQ_DEPTH_SIZE_MIN, \
+		WLAN_CFG_RX_MON_WQ_DEPTH_SIZE_MAX, \
+		WLAN_CFG_RX_MON_WQ_DEPTH_SIZE, \
+		CFG_VALUE_OR_DEFAULT, "DP Rx monitor wq depth")
 
 #define CFG_DP_PKTLOG_BUFFER_SIZE \
 		CFG_INI_UINT("PktlogBufSize", \
@@ -1359,6 +1796,39 @@
 		CFG_INI_BOOL("peer_ext_stats", \
 		false, "Peer extended stats")
 
+#if (defined(QCA_PEER_EXT_STATS) && defined(WLAN_CONFIG_TX_DELAY))
+#define CFG_DP_STATS_MAX_WINDOW_SIZE \
+		CFG_INI_UINT("dp_stats_max_window", \
+		WLAN_CFG_STATS_MAX_WINDOW_MIN, \
+		WLAN_CFG_STATS_MAX_WINDOW_MAX, \
+		WLAN_CFG_STATS_MAX_WINDOW, \
+		CFG_VALUE_OR_DEFAULT, "DP Non-SAWF stats maximum window size")
+#define CFG_DP_STATS_MAX_WINDOW CFG(CFG_DP_STATS_MAX_WINDOW_SIZE)
+
+#define CFG_DP_STATS_MAX_PKT_PER_WINDOW_SIZE \
+		CFG_INI_UINT("dp_stats_max_packets_per_window", \
+		WLAN_CFG_STATS_MAX_PKT_PER_WINDOW_MIN, \
+		WLAN_CFG_STATS_MAX_PKT_PER_WINDOW_MAX, \
+		WLAN_CFG_STATS_MAX_PKT_PER_WINDOW, \
+		CFG_VALUE_OR_DEFAULT, \
+		"DP Non-SAWF stats maximum packets per window")
+#define CFG_DP_STATS_MAX_PKT_PER_WINDOW \
+		CFG(CFG_DP_STATS_MAX_PKT_PER_WINDOW_SIZE)
+#else
+#define CFG_DP_STATS_MAX_WINDOW
+#define CFG_DP_STATS_MAX_PKT_PER_WINDOW
+#endif
+
+#if defined QCA_ENHANCED_STATS_SUPPORT || defined DP_MLO_LINK_STATS_SUPPORT
+#define DEFAULT_PEER_LINK_STATS_VALUE true
+#else
+#define DEFAULT_PEER_LINK_STATS_VALUE false
+#endif /* QCA_ENHANCED_STATS_SUPPORT */
+
+#define CFG_DP_PEER_LINK_STATS \
+		CFG_INI_BOOL("peer_link_stats", \
+		DEFAULT_PEER_LINK_STATS_VALUE, "Peer Link stats")
+
 #define CFG_DP_PEER_JITTER_STATS \
 		CFG_INI_BOOL("peer_jitter_stats", \
 		false, "Peer Jitter stats")
@@ -1369,6 +1839,14 @@
 		WLAN_CFG_DP_NAPI_SCALE_FACTOR_MAX, \
 		WLAN_CFG_DP_NAPI_SCALE_FACTOR, \
 		CFG_VALUE_OR_DEFAULT, "NAPI scale factor for DP")
+
+#define CFG_DP_STATS_AVG_RATE_FILTER \
+		CFG_INI_UINT("dp_stats_avg_rate_filter_val", \
+		WLAN_CFG_DP_AVG_RATE_FILTER_MIN,\
+		WLAN_CFG_DP_AVG_RATE_FILTER_MAX, \
+		WLAN_CFG_DP_AVG_RATE_FILTER_DEFAULT, \
+		CFG_VALUE_OR_DEFAULT, \
+		"Average Rate filter for stats")
 
 /*
  * <ini>
@@ -1403,6 +1881,10 @@
 #define CFG_DP_RX_REFILL_BUFF_POOL_ENABLE \
 	CFG_INI_BOOL("dp_rx_refill_buff_pool", false, \
 		     "Enable/Disable DP RX refill buffer pool support")
+
+#define CFG_DP_BUFS_PAGE_FRAG_ALLOCS \
+	CFG_INI_BOOL("dp_bufs_page_frag_allocs", true, \
+		     "Enable/Disable forced DP page frage buffer allocations")
 
 #define CFG_DP_POLL_MODE_ENABLE \
 		CFG_INI_BOOL("dp_poll_mode_enable", false, \
@@ -1609,8 +2091,20 @@
 
 #ifdef WLAN_SUPPORT_PPEDS
 #define WLAN_CFG_NUM_PPEDS_TX_DESC_MIN 16
-#define WLAN_CFG_NUM_PPEDS_TX_DESC_MAX 0x8000
+#define WLAN_CFG_NUM_PPEDS_TX_DESC_MAX 0xFA00
 #define WLAN_CFG_NUM_PPEDS_TX_DESC 0x8000
+
+#define WLAN_CFG_NUM_PPEDS_TX_CMP_NAPI_MIN 8
+#define WLAN_CFG_NUM_PPEDS_TX_CMP_NAPI_MAX 256
+#define WLAN_CFG_NUM_PPEDS_TX_CMP_NAPI 64
+
+#define WLAN_CFG_PPEDS_TX_DESC_HOTLIST_LEN_MIN 0
+#define WLAN_CFG_PPEDS_TX_DESC_HOTLIST_LEN_MAX 0x2000
+#define WLAN_CFG_PPEDS_TX_DESC_HOTLIST_LEN 0x400
+
+#define WLAN_CFG_NUM_PPEDS_TX_DESC_BORROW_LIMIT_MIN 0
+#define WLAN_CFG_NUM_PPEDS_TX_DESC_BORROW_LIMIT_MAX 0x8000
+#define	WLAN_CFG_NUM_PPEDS_TX_DESC_BORROW_LIMIT 0x4000
 
 #define CFG_DP_PPEDS_TX_DESC \
 		CFG_INI_UINT("dp_ppeds_tx_desc", \
@@ -1619,8 +2113,29 @@
 		WLAN_CFG_NUM_PPEDS_TX_DESC, \
 		CFG_VALUE_OR_DEFAULT, "DP PPEDS Tx Descriptors")
 
-#define CFG_DP_PPE_ENABLE \
-	CFG_INI_BOOL("ppe_enable", false, \
+#define CFG_DP_PPEDS_TX_DESC_HOTLIST_LEN \
+		CFG_INI_UINT("dp_ppeds_tx_desc_hotlist_len", \
+		WLAN_CFG_PPEDS_TX_DESC_HOTLIST_LEN_MIN, \
+		WLAN_CFG_PPEDS_TX_DESC_HOTLIST_LEN_MAX, \
+		WLAN_CFG_PPEDS_TX_DESC_HOTLIST_LEN, \
+		CFG_VALUE_OR_DEFAULT, "DP PPEDS Tx Desc hotlist length")
+
+#define CFG_DP_PPEDS_TX_CMP_NAPI_BUDGET \
+		CFG_INI_UINT("dp_ppeds_tx_cmp_napi_budget", \
+		WLAN_CFG_NUM_PPEDS_TX_CMP_NAPI_MIN, \
+		WLAN_CFG_NUM_PPEDS_TX_CMP_NAPI_MAX, \
+		WLAN_CFG_NUM_PPEDS_TX_CMP_NAPI, \
+		CFG_VALUE_OR_DEFAULT, "DP PPEDS Tx Comp handler napi budget")
+
+#define CFG_DP_PPEDS_TX_DESC_BORROW_LIMIT \
+		CFG_INI_UINT("dp_ppeds_borrow_limit", \
+		WLAN_CFG_NUM_PPEDS_TX_DESC_BORROW_LIMIT_MIN, \
+		WLAN_CFG_NUM_PPEDS_TX_DESC_BORROW_LIMIT_MAX, \
+		WLAN_CFG_NUM_PPEDS_TX_DESC_BORROW_LIMIT, \
+		CFG_VALUE_OR_DEFAULT, "DP PPEDS Tx desc borrow limit")
+
+#define CFG_DP_PPEDS_ENABLE \
+	CFG_INI_BOOL("ppe_ds_enable", true, \
 	"DP ppe enable flag")
 
 #define CFG_DP_REO2PPE_RING \
@@ -1637,23 +2152,30 @@
 		WLAN_CFG_PPE2TCL_RING_SIZE, \
 		CFG_VALUE_OR_DEFAULT, "DP PPE2TCL rings")
 
-#define CFG_DP_PPE_RELEASE_RING \
-		CFG_INI_UINT("dp_ppe_release_ring", \
-		WLAN_CFG_PPE_RELEASE_RING_SIZE_MIN, \
-		WLAN_CFG_PPE_RELEASE_RING_SIZE_MAX, \
-		WLAN_CFG_PPE_RELEASE_RING_SIZE, \
-		CFG_VALUE_OR_DEFAULT, "DP PPE Release Ring")
+#define CFG_DP_PPEDS_WIFI_SOC_CFG \
+		CFG_INI_UINT("ppeds_wifi_soc_cfg", \
+		CFG_DP_PPEDS_WIFI_SOC_CFG_NONE, \
+		CFG_DP_PPEDS_WIFI_SOC_CFG_ALL, \
+		CFG_DP_PPEDS_WIFI_SOC_CFG_DEFAULT, \
+		CFG_VALUE_OR_DEFAULT, "PPEDS enable per WiFi SoC")
 
-#define CFG_DP_PPE_CONFIG \
+#define CFG_DP_PPEDS_CONFIG \
+		CFG(CFG_DP_PPEDS_TX_DESC_BORROW_LIMIT) \
+		CFG(CFG_DP_PPEDS_TX_CMP_NAPI_BUDGET) \
+		CFG(CFG_DP_PPEDS_TX_DESC_HOTLIST_LEN) \
 		CFG(CFG_DP_PPEDS_TX_DESC) \
-		CFG(CFG_DP_PPE_ENABLE) \
+		CFG(CFG_DP_PPEDS_ENABLE) \
 		CFG(CFG_DP_REO2PPE_RING) \
 		CFG(CFG_DP_PPE2TCL_RING) \
-		CFG(CFG_DP_PPE_RELEASE_RING)
+		CFG(CFG_DP_PPEDS_WIFI_SOC_CFG)
 #else
-#define CFG_DP_PPE_CONFIG
+#define CFG_DP_PPEDS_CONFIG
 #define WLAN_CFG_NUM_PPEDS_TX_DESC_MAX 0
 #endif
+
+#define WLAN_CFG_SPECIAL_MSK_MIN 0
+#define WLAN_CFG_SPECIAL_MSK_MAX 0xFFFFFFFF
+#define WLAN_CFG_SPECIAL_MSK 0xF
 
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
 /*
@@ -1748,12 +2270,135 @@
 	CFG_INI_BOOL("host_ast_db_enable", false, \
 	"Host AST entries database Enable/Disable")
 
+#ifdef DP_TX_PACKET_INSPECT_FOR_ILP
+/*
+ * <ini>
+ * TX packet inspect for ILP - Enable/Disable
+ *
+ * @Default: true
+ *
+ * This ini enable/disables TX packet inspection for ILP feature
+ *
+ * Usage: Internal
+ *
+ * </ini>
+ */
+#define CFG_TX_PKT_INSPECT_FOR_ILP \
+	CFG_INI_BOOL("tx_pkt_inspect_for_ilp", true, \
+	"TX packet inspect for ILP")
+#define CFG_TX_PKT_INSPECT_FOR_ILP_CFG CFG(CFG_TX_PKT_INSPECT_FOR_ILP)
+#else
+#define CFG_TX_PKT_INSPECT_FOR_ILP_CFG
+#endif
+
+#ifdef WLAN_SUPPORT_LAPB
+/*
+ * <ini>
+ * TX packet LAPB flow - Enable/Disable
+ *
+ * @Default: false
+ *
+ * This ini enable/disables TX packet LAPB flow
+ *
+ * Usage: Internal
+ *
+ * </ini>
+ */
+#define CFG_WLAN_SUPPORT_LAPB \
+	CFG_INI_BOOL("dp_enable_lapb", false, \
+	"Enable/Disable WLAN LAPB flow")
+#define CFG_WLAN_SUPPORT_LAPB_CFG CFG(CFG_WLAN_SUPPORT_LAPB)
+#else
+#define CFG_WLAN_SUPPORT_LAPB_CFG
+#endif
+
+/*
+ * <ini>
+ * special_frame_msk - frame mask to mark special frame type
+ * @Min: 0
+ * @Max: 0xFFFFFFFF
+ * @Default: 15
+ *
+ * This ini entry is used to set frame types to deliver to stack
+ * in error receive path
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_SPECIAL_FRAME_MSK \
+		CFG_INI_UINT("special_frame_msk", \
+		WLAN_CFG_SPECIAL_MSK_MIN, \
+		WLAN_CFG_SPECIAL_MSK_MAX, \
+		WLAN_CFG_SPECIAL_MSK, \
+		CFG_VALUE_OR_DEFAULT, "special frame to deliver to stack")
+
+#ifdef DP_UMAC_HW_RESET_SUPPORT
+#define CFG_DP_UMAC_RESET_BUFFER_WINDOW_MIN 100
+#define CFG_DP_UMAC_RESET_BUFFER_WINDOW_MAX 10000
+#define CFG_DP_UMAC_RESET_BUFFER_WINDOW_DEFAULT 1000
+
+#define CFG_DP_UMAC_RESET_BUFFER_WINDOW \
+	CFG_INI_UINT("umac_reset_buffer_window", \
+	CFG_DP_UMAC_RESET_BUFFER_WINDOW_MIN, \
+	CFG_DP_UMAC_RESET_BUFFER_WINDOW_MAX, \
+	CFG_DP_UMAC_RESET_BUFFER_WINDOW_DEFAULT, \
+	CFG_VALUE_OR_DEFAULT, \
+	"Buffer time to check if umac reset was in progress during this window, configured time is in milliseconds")
+#define CFG_DP_UMAC_RESET_BUFFER_WINDOW_CFG CFG(CFG_DP_UMAC_RESET_BUFFER_WINDOW)
+#else
+#define CFG_DP_UMAC_RESET_BUFFER_WINDOW_CFG
+#endif /* DP_UMAC_HW_RESET_SUPPORT */
+
+#ifdef FEATURE_AST
+#define CFG_DP_RESV_AST_IDX_MIN 0
+#define CFG_DP_RESV_AST_IDX_MAX 1024
+#define CFG_DP_RESV_AST_IDX_DEFAULT 0
+
+#define CFG_DP_RESV_AST_IDX \
+	CFG_INI_UINT("resv_ast_idx", \
+	CFG_DP_RESV_AST_IDX_MIN, \
+	CFG_DP_RESV_AST_IDX_MAX, \
+	CFG_DP_RESV_AST_IDX_DEFAULT, \
+	CFG_VALUE_OR_DEFAULT, \
+	"AST entry reserved for non WDS clients")
+#define CFG_DP_RESV_AST_IDX_CFG CFG(CFG_DP_RESV_AST_IDX)
+#else
+#define CFG_DP_RESV_AST_IDX_CFG
+#endif /* FEATURE_AST */
+
+#define CFG_DP_RXMON_MGMT_LINEARIZATION \
+	CFG_INI_BOOL("en_rxmon_mgmt_linearization", false, \
+		     "Enable/Disable RxMON mgmt frame linearization")
+
+#ifdef DP_FEATURE_RX_BUFFER_RECYCLE
+#define CFG_DP_RX_BUFFER_RECYCLE_ENABLE \
+	CFG_INI_BOOL("dp_rx_buffer_recycle", false, \
+		     "Enable/Disable DP RX buffer recycling using page pool API")
+#define CFG_DP_RX_BUFFER_RECYCLE CFG(CFG_DP_RX_BUFFER_RECYCLE_ENABLE)
+#else
+#define CFG_DP_RX_BUFFER_RECYCLE
+#endif
+
+#ifdef DP_FEATURE_TX_PAGE_POOL
+#define CFG_DP_TX_PAGE_POOL_ENABLE \
+	CFG_INI_BOOL("dp_tx_page_pool", false, \
+		     "Enable/Disable page pool usage for TX buffers")
+#define CFG_DP_TX_PAGE_POOL CFG(CFG_DP_TX_PAGE_POOL_ENABLE)
+#else
+#define CFG_DP_TX_PAGE_POOL
+#endif
+
 #define CFG_DP \
 		CFG(CFG_DP_HTT_PACKET_TYPE) \
 		CFG(CFG_DP_INT_BATCH_THRESHOLD_OTHER) \
+		CFG(CFG_DP_INT_BATCH_THRESHOLD_MON_DEST) \
+		CFG(CFG_DP_INT_BATCH_THRESHOLD_PPE2TCL) \
 		CFG(CFG_DP_INT_BATCH_THRESHOLD_RX) \
 		CFG(CFG_DP_INT_BATCH_THRESHOLD_TX) \
+		CFG(CFG_DP_INT_TIMER_THRESHOLD_PPE2TCL) \
 		CFG(CFG_DP_INT_TIMER_THRESHOLD_OTHER) \
+		CFG(CFG_DP_INT_TIMER_THRESHOLD_MON_DEST) \
 		CFG(CFG_DP_INT_TIMER_THRESHOLD_RX) \
 		CFG(CFG_DP_INT_TIMER_THRESHOLD_TX) \
 		CFG(CFG_DP_MAX_ALLOC_SIZE) \
@@ -1765,18 +2410,33 @@
 		CFG(CFG_DP_NSS_REO_DEST_RINGS) \
 		CFG(CFG_DP_NSS_TCL_DATA_RINGS) \
 		CFG(CFG_DP_TX_DESC) \
+		CFG(CFG_DP_TX_DESC_POOL_0) \
+		CFG(CFG_DP_TX_DESC_POOL_1) \
+		CFG(CFG_DP_TX_DESC_POOL_2) \
+		CFG(CFG_DP_TX_DESC_POOL_3) \
+		CFG(CFG_DP_TX_SPL_DESC) \
 		CFG(CFG_DP_TX_EXT_DESC) \
 		CFG(CFG_DP_TX_EXT_DESC_POOLS) \
 		CFG(CFG_DP_PDEV_RX_RING) \
 		CFG(CFG_DP_PDEV_TX_RING) \
 		CFG(CFG_DP_RX_DEFRAG_TIMEOUT) \
 		CFG(CFG_DP_TX_COMPL_RING_SIZE) \
+		CFG(CFG_DP_TX_COMPL_RING_SIZE_0) \
+		CFG(CFG_DP_TX_COMPL_RING_SIZE_1) \
+		CFG(CFG_DP_TX_COMPL_RING_SIZE_2) \
+		CFG(CFG_DP_TX_COMPL_RING_SIZE_3) \
 		CFG(CFG_DP_TX_RING_SIZE) \
+		CFG(CFG_DP_TX_RING_SIZE_0) \
+		CFG(CFG_DP_TX_RING_SIZE_1) \
+		CFG(CFG_DP_TX_RING_SIZE_2) \
+		CFG(CFG_DP_TX_RING_SIZE_3) \
 		CFG(CFG_DP_NSS_COMP_RING_SIZE) \
 		CFG(CFG_DP_PDEV_LMAC_RING) \
 		CFG(CFG_DP_TIME_CONTROL_BP) \
+		CFG(CFG_DP_QREF_CONTROL_SIZE) \
 		CFG(CFG_DP_BASE_HW_MAC_ID) \
 		CFG(CFG_DP_RX_HASH) \
+		CFG(CFG_DP_RX_RR) \
 		CFG(CFG_DP_TSO) \
 		CFG(CFG_DP_LRO) \
 		CFG(CFG_DP_SG) \
@@ -1794,20 +2454,29 @@
 		CFG(CFG_DP_WBM_RELEASE_RING) \
 		CFG(CFG_DP_TCL_CMD_CREDIT_RING) \
 		CFG(CFG_DP_TCL_STATUS_RING) \
+		CFG(CFG_DP_RXDMA_SCAN_RADIO_REFILL_RING) \
 		CFG(CFG_DP_REO_REINJECT_RING) \
 		CFG(CFG_DP_RX_RELEASE_RING) \
 		CFG(CFG_DP_REO_EXCEPTION_RING) \
 		CFG(CFG_DP_RX_DESTINATION_RING) \
+		CFG(CFG_DP_RX_DESTINATION_RING_0) \
+		CFG(CFG_DP_RX_DESTINATION_RING_1) \
+		CFG(CFG_DP_RX_DESTINATION_RING_2) \
+		CFG(CFG_DP_RX_DESTINATION_RING_3) \
 		CFG(CFG_DP_REO_CMD_RING) \
 		CFG(CFG_DP_REO_STATUS_RING) \
 		CFG(CFG_DP_RXDMA_BUF_RING) \
 		CFG(CFG_DP_RXDMA_REFILL_RING) \
+		CFG(CFG_DP_RXDMA_SCAN_RADIO_REFILL_LT_DISABLE) \
 		CFG(CFG_DP_RXDMA_REFILL_LT_DISABLE) \
 		CFG(CFG_DP_TX_DESC_LIMIT_0) \
 		CFG(CFG_DP_TX_DESC_LIMIT_1) \
 		CFG(CFG_DP_TX_DESC_LIMIT_2) \
 		CFG(CFG_DP_TX_DEVICE_LIMIT) \
+		CFG(CFG_DP_TX_SPL_DEVICE_LIMIT) \
 		CFG(CFG_DP_TX_SW_INTERNODE_QUEUE) \
+		CFG(CFG_DP_TX_DESC_GLOBAL_COUNT) \
+		CFG(CFG_DP_SPCL_TX_DESC_GLOBAL_COUNT) \
 		CFG(CFG_DP_RXDMA_MONITOR_BUF_RING) \
 		CFG(CFG_DP_RXDMA_MONITOR_DST_RING) \
 		CFG(CFG_DP_RXDMA_MONITOR_STATUS_RING) \
@@ -1825,18 +2494,21 @@
 		CFG(CFG_DP_RX_SW_DESC_NUM) \
 		CFG(CFG_DP_RX_FLOW_SEARCH_TABLE_SIZE) \
 		CFG(CFG_DP_RX_FLOW_TAG_ENABLE) \
+		CFG(CFG_DP_FSE3_TUPLE_ENABLE) \
 		CFG(CFG_DP_RX_FLOW_SEARCH_TABLE_PER_PDEV) \
 		CFG(CFG_DP_RX_MON_PROTOCOL_FLOW_TAG_ENABLE) \
 		CFG(CFG_DP_RXDMA_MONITOR_RX_DROP_THRESHOLD) \
 		CFG(CFG_DP_PKTLOG_BUFFER_SIZE) \
-		CFG(CFG_DP_RX_FISA_ENABLE) \
-		CFG(CFG_DP_RX_FISA_LRU_DEL_ENABLE) \
 		CFG(CFG_DP_FULL_MON_MODE) \
 		CFG(CFG_DP_REO_RINGS_MAP) \
 		CFG(CFG_DP_PEER_EXT_STATS) \
+		CFG_DP_STATS_MAX_WINDOW \
+		CFG_DP_STATS_MAX_PKT_PER_WINDOW \
 		CFG(CFG_DP_PEER_JITTER_STATS) \
+		CFG(CFG_DP_PEER_LINK_STATS) \
 		CFG(CFG_DP_RX_BUFF_POOL_ENABLE) \
 		CFG(CFG_DP_RX_REFILL_BUFF_POOL_ENABLE) \
+		CFG(CFG_DP_BUFS_PAGE_FRAG_ALLOCS) \
 		CFG(CFG_DP_RX_PENDING_HL_THRESHOLD) \
 		CFG(CFG_DP_RX_PENDING_LO_THRESHOLD) \
 		CFG(CFG_DP_LEGACY_MODE_CSUM_DISABLE) \
@@ -1851,11 +2523,12 @@
 		CFG(CFG_DP_HW_CC_ENABLE) \
 		CFG(CFG_DP_DELAY_MON_REPLENISH) \
 		CFG(CFG_DP_TX_MONITOR_BUF_RING) \
+		CFG(CFG_DP_TX_MONITOR_RING_FILL_LEVEL) \
 		CFG(CFG_DP_TX_MONITOR_DST_RING) \
 		CFG(CFG_DP_MPDU_RETRY_THRESHOLD_1) \
 		CFG(CFG_DP_MPDU_RETRY_THRESHOLD_2) \
 		CFG_DP_IPA_TX_RING_CFG \
-		CFG_DP_PPE_CONFIG \
+		CFG_DP_PPEDS_CONFIG \
 		CFG_DP_IPA_TX_ALT_RING_CFG \
 		CFG_DP_MLO_CONFIG \
 		CFG_DP_INI_SECTION_PARAMS \
@@ -1864,5 +2537,31 @@
 		CFG(CFG_DP_NAPI_SCALE_FACTOR) \
 		CFG(CFG_DP_HOST_AST_DB_ENABLE) \
 		CFG_DP_SAWF_STATS_CONFIG \
-		CFG(CFG_DP_HANDLE_INVALID_DECAP_TYPE_DISABLE)
+		CFG(CFG_DP_HANDLE_INVALID_DECAP_TYPE_DISABLE) \
+		CFG(CFG_DP_TXMON_SW_PEER_FILTERING) \
+		CFG(CFG_DP_TXMON_DISABLE_HW_FILTER) \
+		CFG_TX_PKT_INSPECT_FOR_ILP_CFG \
+		CFG(CFG_DP_POINTER_TIMER_THRESHOLD_RX) \
+		CFG(CFG_DP_POINTER_NUM_THRESHOLD_RX) \
+		CFG_DP_LOCAL_PKT_CAPTURE_CONFIG \
+		CFG(CFG_SPECIAL_FRAME_MSK) \
+		CFG_WLAN_SUPPORT_LAPB_CFG \
+		CFG(CFG_DP_SW2RXDMA_LINK_RING) \
+		CFG(CFG_DP_TX_CAPT_RADIO_0_RBM_ID) \
+		CFG(CFG_DP_TX_CAPT_RADIO_1_RBM_ID) \
+		CFG(CFG_DP_TX_CAPT_RADIO_2_RBM_ID) \
+		CFG(CFG_DP_TX_CAPT_RADIO_3_RBM_ID) \
+		CFG(CFG_DP_RX_MON_WQ_THRESHOLD) \
+		CFG(CFG_DP_RX_MON_WQ_DEPTH) \
+		CFG_DP_UMAC_RESET_BUFFER_WINDOW_CFG \
+		CFG(CFG_DP_RX_BUFFER_SIZE) \
+		CFG(CFG_DP_STATS_AVG_RATE_FILTER) \
+		CFG_DP_RESV_AST_IDX_CFG \
+		CFG_DP_SAWF_MCAST \
+		CFG_DP_SAWF_MSDUQ_RECLAIM \
+		CFG_DP_SAWF_RECLAIM_TIMER \
+		CFG_DP_SAWF_MSDUQ_TID_SKID \
+		CFG(CFG_DP_RXMON_MGMT_LINEARIZATION) \
+		CFG_DP_RX_BUFFER_RECYCLE \
+		CFG_DP_TX_PAGE_POOL
 #endif /* _CFG_DP_H_ */

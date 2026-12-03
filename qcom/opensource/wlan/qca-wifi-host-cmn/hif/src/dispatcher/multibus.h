@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2018, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -97,8 +97,12 @@ struct hif_bus_ops {
 	int (*hif_disable_grp_irqs)(struct hif_softc *scn);
 #ifdef FEATURE_IRQ_AFFINITY
 	void (*hif_set_grp_intr_affinity)(struct hif_softc *scn,
-					  uint32_t grp_intr_bitmask, bool perf);
+					  uint32_t grp_intr_bitmask,
+					  uint32_t cpumask, bool perf);
 #endif
+	void (*hif_affinity_mgr_set_affinity)(struct hif_softc *scn);
+	QDF_STATUS (*hif_bus_get_device_handle)(struct hif_softc *hif_ctx,
+						void **handle);
 };
 
 #ifdef HIF_SNOC
@@ -188,6 +192,7 @@ int hif_ahb_get_context_size(void);
 #else
 /**
  * hif_initialize_ahb_ops() - dummy for when ahb not supported
+ * @bus_ops: hif_bus_ops table pointer to initialize
  *
  * Return: QDF_STATUS_E_NOSUPPORT
  */
@@ -214,6 +219,7 @@ int hif_sdio_get_context_size(void);
 #else
 /**
  * hif_initialize_sdio_ops() - dummy for when sdio not supported
+ * @hif_sc: hif context
  *
  * Return: QDF_STATUS_E_NOSUPPORT
  */
@@ -260,7 +266,7 @@ static inline int hif_usb_get_context_size(void)
 
 /**
  * hif_config_irq_affinity() - Set IRQ affinity for WLAN IRQs
- * @hif_sc - hif context
+ * @hif_sc: hif context
  *
  * Set IRQ affinity hint for WLAN IRQs in order to affine to
  * gold cores.
@@ -271,8 +277,8 @@ void hif_config_irq_affinity(struct hif_softc *hif_sc);
 
 /**
  * hif_config_irq_by_ceid() - register irq by CE id
- * @hif_sc - hif context
- * @ce_id - Copy Engine id for which the irq need to be configured
+ * @hif_sc: hif context
+ * @ce_id: Copy Engine id for which the irq need to be configured
  *
  * Return: 0 on success, negative value on error.
  */

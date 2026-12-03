@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -31,11 +31,10 @@
 
 #ifdef FEATURE_VDEV_OPS_WAKELOCK
 /**
- *  struct wlan_vdev_wakelock - vdev wake lock sub structure
+ *  struct psoc_mlme_wakelock - psoc wake lock sub structure
  *  @start_wakelock: wakelock for vdev start
  *  @stop_wakelock: wakelock for vdev stop
  *  @delete_wakelock: wakelock for vdev delete
- *  @wmi_cmd_rsp_runtime_lock: run time lock
  *  @prevent_runtime_lock: run time lock
  *  @roam_sync_runtime_lock: roam sync runtime lock
  *  @is_link_up: flag to check link status
@@ -44,7 +43,6 @@ struct psoc_mlme_wakelock {
 	qdf_wake_lock_t start_wakelock;
 	qdf_wake_lock_t stop_wakelock;
 	qdf_wake_lock_t delete_wakelock;
-	qdf_runtime_lock_t wmi_cmd_rsp_runtime_lock;
 	qdf_runtime_lock_t prevent_runtime_lock;
 	qdf_runtime_lock_t roam_sync_runtime_lock;
 	bool is_link_up;
@@ -60,9 +58,8 @@ enum wakelock_mode {
 #ifdef FEATURE_VDEV_OPS_WAKELOCK
 
 /**
- * target_if_wake_lock_init() - API to initialize
-				wakelocks:start,
-				stop and delete.
+ * target_if_wake_lock_init() - API to initialize wakelocks:
+ *                              start, stop and delete.
  * @psoc: pointer to psoc
  *
  * This also initialize the runtime lock
@@ -72,8 +69,8 @@ enum wakelock_mode {
 void target_if_wake_lock_init(struct wlan_objmgr_psoc *psoc);
 
 /**
- * target_if_wake_lock_deinit() - API to destroy
-			wakelocks:start, stop and delete.
+ * target_if_wake_lock_deinit() - API to destroy wakelocks:
+ *                                start, stop and delete.
  * @psoc: pointer to psoc
  *
  * This also destroy the runtime lock
@@ -83,9 +80,9 @@ void target_if_wake_lock_init(struct wlan_objmgr_psoc *psoc);
 void target_if_wake_lock_deinit(struct wlan_objmgr_psoc *psoc);
 
 /**
- * target_if_start_wake_lock_timeout_acquire() - acquire the
-					vdev start wakelock
+ * target_if_wake_lock_timeout_acquire() - acquire the start wakelock
  * @psoc: pointer to psoc
+ * @mode: wakelock mode
  *
  * This also acquires the target_if runtime pm lock.
  *
@@ -94,9 +91,9 @@ void target_if_wake_lock_deinit(struct wlan_objmgr_psoc *psoc);
 QDF_STATUS target_if_wake_lock_timeout_acquire(struct wlan_objmgr_psoc *psoc,
 					       enum wakelock_mode mode);
 /**
- * target_if_start_wake_lock_timeout_release() - release the
-						start wakelock
+ * target_if_wake_lock_timeout_release() - release the start wakelock
  * @psoc: pointer to psoc
+ * @mode: wakelock mode
  *
  * This also release the target_if runtime pm lock.
  *
@@ -107,7 +104,7 @@ QDF_STATUS target_if_wake_lock_timeout_release(struct wlan_objmgr_psoc *psoc,
 
 /**
  * target_if_vdev_start_link_handler() - check for SAP mode and DFS freq
-						to handle link up/down
+ *						to handle link up/down
  * @vdev: pointer to vdev
  * @is_restart: flag to check if it is vdev restart
  *

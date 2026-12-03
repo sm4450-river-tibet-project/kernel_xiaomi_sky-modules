@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -220,6 +220,13 @@ typedef struct tLimPreAuthNode {
 	 */
 	struct lim_assoc_data assoc_req;
 	bool is_mlo_ie_present;
+#ifdef WLAN_FEATURE_11BE_MLO
+	tSirMacAddr peer_mld;
+#endif
+	/* This structure is to maintain the peer specific fils information
+	 * like anonce, snonce , tk etc.
+	 */
+	struct pe_fils_session *fils_info;
 } tLimPreAuthNode, *tpLimPreAuthNode;
 
 /* Pre-authentication table definition */
@@ -357,15 +364,22 @@ typedef struct sLimChannelSwitchInfo {
 	uint8_t ch_center_freq_seg1;
 	uint8_t sec_ch_offset;
 	enum phy_ch_width ch_width;
+#ifdef WLAN_FEATURE_11BE
+	uint16_t puncture_bitmap;
+#endif
 	int8_t switchCount;
 	uint32_t switchTimeoutValue;
 	uint8_t switchMode;
+
+	uint8_t legacy_sec_ch_offset;
+	uint8_t legacy_ccfs0;
+	uint8_t legacy_ccfs1;
+	enum phy_ch_width legacy_ch_width;
 } tLimChannelSwitchInfo, *tpLimChannelSwitchInfo;
 
 typedef struct sLimOperatingModeInfo {
 	uint8_t present;
-	uint8_t chanWidth:2;
-	uint8_t reserved:2;
+	uint8_t chanWidth:4;
 	uint8_t rxNSS:3;
 	uint8_t rxNSSType:1;
 } tLimOperatingModeInfo, *tpLimOperatingModeInfo;

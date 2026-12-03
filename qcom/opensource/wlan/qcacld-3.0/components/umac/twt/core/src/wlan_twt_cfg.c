@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -21,12 +21,14 @@
 #include <cfg_twt.h>
 #include "wlan_twt_cfg.h"
 #include "twt/core/src/wlan_twt_priv.h"
+#include "wlan_mlme_twt_ucfg_api.h"
 
 QDF_STATUS wlan_twt_cfg_init(struct wlan_objmgr_psoc *psoc)
 {
 	struct twt_psoc_priv_obj *twt_psoc;
 	psoc_twt_ext_cfg_params_t *twt_cfg;
 	uint32_t bcast_conf;
+	uint32_t rtwt_conf;
 
 	if (!psoc) {
 		twt_err("null psoc");
@@ -42,10 +44,13 @@ QDF_STATUS wlan_twt_cfg_init(struct wlan_objmgr_psoc *psoc)
 
 	twt_cfg = &twt_psoc->cfg_params;
 	bcast_conf = cfg_get(psoc, CFG_BCAST_TWT_REQ_RESP);
+	rtwt_conf = cfg_get(psoc, CFG_RTWT_REQ_RESP);
+
 
 	twt_cfg->enable_twt = cfg_get(psoc, CFG_ENABLE_TWT);
 	twt_cfg->twt_requestor = cfg_get(psoc, CFG_TWT_REQUESTOR);
 	twt_cfg->twt_responder = cfg_get(psoc, CFG_TWT_RESPONDER);
+	twt_cfg->twt_responder_orig = cfg_get(psoc, CFG_TWT_RESPONDER);
 	twt_cfg->twt_congestion_timeout =
 				cfg_get(psoc, CFG_TWT_CONGESTION_TIMEOUT);
 	twt_cfg->bcast_requestor_enabled = CFG_TWT_GET_BCAST_REQ(bcast_conf);
@@ -55,9 +60,11 @@ QDF_STATUS wlan_twt_cfg_init(struct wlan_objmgr_psoc *psoc)
 	twt_cfg->is_twt_enabled_in_11n = cfg_get(psoc, CFG_TWT_ENABLE_IN_11N);
 	twt_cfg->req_flag = false;
 	twt_cfg->res_flag = false;
+	twt_cfg->rtwt_requestor_enabled = CFG_GET_RTWT_REQ(rtwt_conf);
+	twt_cfg->rtwt_responder_enabled = CFG_GET_RTWT_RES(rtwt_conf);
 
-	twt_debug("req: %d resp: %d", twt_cfg->twt_requestor,
-		  twt_cfg->twt_responder);
+	twt_debug("req: %d resp: %d bcast_resp:%d", twt_cfg->twt_requestor,
+		  twt_cfg->twt_responder, twt_cfg->bcast_responder_enabled);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -110,6 +117,7 @@ QDF_STATUS wlan_twt_cfg_update(struct wlan_objmgr_psoc *psoc)
 					(enable_twt && twt_cfg->twt_requestor));
 	twt_cfg->twt_responder = QDF_MIN(tgt_caps->twt_responder,
 					(enable_twt && twt_cfg->twt_responder));
+	twt_cfg->twt_responder_orig = twt_cfg->twt_responder;
 	twt_cfg->bcast_requestor_enabled =
 			QDF_MIN((tgt_caps->twt_bcast_req_support ||
 				tgt_caps->legacy_bcast_twt_support),
@@ -120,10 +128,17 @@ QDF_STATUS wlan_twt_cfg_update(struct wlan_objmgr_psoc *psoc)
 				tgt_caps->legacy_bcast_twt_support),
 				(enable_twt &&
 					twt_cfg->bcast_responder_enabled));
-	twt_debug("req: %d resp: %d bcast_req: %d bcast_resp: %d",
+	/*
+	 * flexible twt support is et when  twt enabled and HE cap
+	 * is also having flexible twt support
+	 */
+	twt_cfg->flex_twt_sched = enable_twt &&
+				  ucfg_mlme_is_flexible_twt_enabled(psoc);
+	twt_debug("req: %d resp: %d bcast_req: %d bcast_resp: %d flex_twt %d",
 		  twt_cfg->twt_requestor, twt_cfg->twt_responder,
 		  twt_cfg->bcast_requestor_enabled,
-		  twt_cfg->bcast_responder_enabled);
+		  twt_cfg->bcast_responder_enabled,
+		  twt_cfg->flex_twt_sched);
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -155,6 +170,24 @@ wlan_twt_cfg_get_responder(struct wlan_objmgr_psoc *psoc, bool *val)
 	}
 
 	*val = twt_psoc_obj->cfg_params.twt_responder;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+wlan_twt_cfg_reset_responder(struct wlan_objmgr_psoc *psoc)
+{
+	struct twt_psoc_priv_obj *twt_psoc_obj;
+
+	twt_psoc_obj = wlan_twt_psoc_get_comp_private_obj(psoc);
+	if (!twt_psoc_obj) {
+		twt_psoc_obj->cfg_params.twt_responder  =
+					cfg_default(CFG_TWT_RESPONDER);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	twt_psoc_obj->cfg_params.twt_responder =
+			twt_psoc_obj->cfg_params.twt_responder_orig;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -344,6 +377,44 @@ wlan_twt_cfg_get_bcast_responder(struct wlan_objmgr_psoc *psoc, bool *val)
 }
 
 QDF_STATUS
+wlan_twt_cfg_get_rtwt_requestor(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	struct twt_psoc_priv_obj *twt_psoc_obj;
+
+	twt_psoc_obj = wlan_twt_psoc_get_comp_private_obj(psoc);
+	if (!twt_psoc_obj) {
+		uint32_t rtwt_req_res;
+
+		rtwt_req_res = cfg_default(CFG_RTWT_REQ_RESP);
+		*val = CFG_GET_RTWT_REQ(rtwt_req_res);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	*val = twt_psoc_obj->cfg_params.rtwt_requestor_enabled;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+wlan_twt_cfg_get_rtwt_responder(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	struct twt_psoc_priv_obj *twt_psoc_obj;
+
+	twt_psoc_obj = wlan_twt_psoc_get_comp_private_obj(psoc);
+	if (!twt_psoc_obj) {
+		uint32_t rtwt_req_res;
+
+		rtwt_req_res = cfg_default(CFG_RTWT_REQ_RESP);
+		*val = CFG_GET_RTWT_RES(rtwt_req_res);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	*val = twt_psoc_obj->cfg_params.rtwt_responder_enabled;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
 wlan_twt_cfg_get_support_in_11n_mode(struct wlan_objmgr_psoc *psoc,
 				     bool *val)
 {
@@ -367,4 +438,44 @@ wlan_twt_cfg_get_support_in_11n_mode(struct wlan_objmgr_psoc *psoc,
 		       (enable_twt && twt_cfg->twt_requestor && *val));
 
 	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+wlan_twt_get_restricted_support(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	struct twt_psoc_priv_obj *twt_psoc_obj;
+	psoc_twt_ext_cfg_params_t *twt_cfg;
+	struct twt_tgt_caps *tgt_caps;
+	bool enable_twt;
+
+	twt_psoc_obj = wlan_twt_psoc_get_comp_private_obj(psoc);
+	if (!twt_psoc_obj) {
+		*val = cfg_default(CFG_RTWT_REQ_RESP);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	twt_cfg = &twt_psoc_obj->cfg_params;
+	tgt_caps = &twt_psoc_obj->twt_caps;
+	enable_twt = twt_cfg->enable_twt;
+
+	*val = QDF_MIN(tgt_caps->twt_bcast_req_support &&
+		       tgt_caps->restricted_twt_support,
+		       twt_cfg->bcast_requestor_enabled &&
+		       twt_cfg->rtwt_requestor_enabled &&
+		       enable_twt);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+bool
+wlan_twt_get_pmo_allowed(struct wlan_objmgr_psoc *psoc)
+{
+	struct twt_psoc_priv_obj *twt_psoc_obj;
+
+	twt_psoc_obj = wlan_twt_psoc_get_comp_private_obj(psoc);
+
+	if (!twt_psoc_obj || twt_psoc_obj->twt_pmo_disabled)
+		return false;
+
+	return true;
 }

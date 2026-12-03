@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -119,16 +119,6 @@ fail:
 	return QDF_STATUS_E_FAILURE;
 }
 
-void dp_rx_mon_hdr_length_set(uint32_t *msg_word,
-			      struct htt_rx_ring_tlv_filter *tlv_filter)
-{
-	if (!msg_word || !tlv_filter)
-		return;
-
-	HTT_RX_RING_SELECTION_CFG_RX_HDR_LEN_SET(*msg_word,
-						 tlv_filter->rx_hdr_length);
-}
-
 void dp_rx_mon_packet_length_set(uint32_t *msg_word,
 				 struct htt_rx_ring_tlv_filter *tlv_filter)
 {
@@ -151,6 +141,11 @@ void dp_rx_mon_enable_set(uint32_t *msg_word,
 
 	HTT_RX_RING_SELECTION_CFG_RX_MON_GLOBAL_EN_SET(*msg_word,
 						       tlv_filter->enable);
+	HTT_RX_RING_SELECTION_CFG_PACKET_TYPE_ENABLE_DATA_SET(*msg_word,
+							      (tlv_filter->enable_fp_packet ||
+							      tlv_filter->enable_md_packet ||
+							      tlv_filter->enable_mo_packet ||
+							      tlv_filter->enable_fpmo_packet));
 }
 
 void dp_rx_mon_enable_mpdu_logging(uint32_t *msg_word,
@@ -176,24 +171,754 @@ void dp_rx_mon_enable_mpdu_logging(uint32_t *msg_word,
 }
 
 void
-dp_rx_mon_word_mask_subscribe(uint32_t *msg_word,
-				  struct htt_rx_ring_tlv_filter *tlv_filter)
+dp_rx_mon_word_mask_subscribe(struct dp_soc *soc,
+			      uint32_t *msg_word, int pdev_id,
+			      struct htt_rx_ring_tlv_filter *tlv_filter)
 {
+	struct dp_pdev *pdev;
+	struct dp_mon_pdev *mon_pdev;
 
-#ifdef QCA_MONITOR_2_0_SUPPORT_WAR /* Yet to get FW support */
-	HTT_RX_RING_SELECTION_CFG_RX_MPDU_END_WORD_MASK_SET(*msg_word,
-			tlv_filter->rx_mpdu_end_wmask);
-#endif
+	if (!msg_word || !tlv_filter)
+		return;
+
+	if (!tlv_filter->enable)
+		return;
+
+	pdev = soc->pdev_list[pdev_id];
+	mon_pdev = pdev->monitor_pdev;
+
+	if (mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_DISABLED)
+		return;
+
+	HTT_RX_RING_SELECTION_CFG_WORD_MASK_COMPACTION_ENABLE_SET(*msg_word, 1);
+
+	/* word 14 */
+	msg_word += 3;
+	*msg_word = 0;
+
+	HTT_RX_RING_SELECTION_CFG_RX_MPDU_START_WORD_MASK_SET(
+				*msg_word,
+				RX_MON_MPDU_START_WMASK);
+
+	HTT_RX_RING_SELECTION_CFG_RX_MPDU_END_WORD_MASK_SET(
+				*msg_word,
+				RX_MON_MPDU_END_WMASK);
+
 	/* word 15 */
 	msg_word++;
+	*msg_word = 0;
+	HTT_RX_RING_SELECTION_CFG_RX_MSDU_END_WORD_MASK_SET(
+				*msg_word,
+				RX_MON_MSDU_END_WMASK);
 
 	/* word 16 */
 	msg_word++;
+	/* word 17 */
+	msg_word++;
+	*msg_word = 0;
+	HTT_RX_RING_SELECTION_CFG_RX_MPDU_START_WORD_MASK_V2_SET(
+				*msg_word,
+				RX_MON_MPDU_START_WMASK_V2);
+
+	HTT_RX_RING_SELECTION_CFG_RX_MPDU_END_WORD_MASK_V2_SET(
+				*msg_word,
+				RX_MON_MPDU_END_WMASK_V2);
+
+	/* word 18 */
+	msg_word++;
+	*msg_word = 0;
+	HTT_RX_RING_SELECTION_CFG_RX_MSDU_END_WORD_MASK_V2_SET(
+				*msg_word,
+				RX_MON_MSDU_END_WMASK);
+	/* word 19 */
+	msg_word++;
+	*msg_word = 0;
+	HTT_RX_RING_SELECTION_CFG_RX_PPDU_END_USR_STATS_WORD_MASK_V2_SET(
+				*msg_word,
+				RX_MON_PPDU_END_USR_STATS_WMASK);
+}
+
+void
+dp_rx_mon_pkt_tlv_offset_subscribe(uint32_t *msg_word,
+				   struct htt_rx_ring_tlv_filter *tlv_filter)
+{
+	if (!msg_word || !tlv_filter)
+		return;
+
+	/* word 16 */
 	*msg_word = 0;
 	if (tlv_filter->rx_pkt_tlv_offset) {
 		HTT_RX_RING_SELECTION_CFG_ENABLE_RX_PKT_TLV_OFFSET_SET(*msg_word, 1);
 		HTT_RX_RING_SELECTION_CFG_RX_PKT_TLV_OFFSET_SET(*msg_word,
 								tlv_filter->rx_pkt_tlv_offset);
+	}
+
+}
+
+void
+dp_rx_mon_config_packet_type_subtype(uint32_t *msg_word,
+		struct htt_rx_ring_tlv_filter *htt_tlv_filter,
+		uint32_t htt_ring_id)
+{
+	if (!msg_word || !htt_tlv_filter)
+		return;
+
+	if (htt_ring_id == HTT_RX_MON_MON2HOST_DEST_RING) {
+		if (htt_tlv_filter->enable_fp_packet) {
+			/* TYPE: MGMT */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0000,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0001,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0010,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0011,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0100,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0101,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 0110,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_TIM_ADVT) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0, FP,
+					MGMT, 0111,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_7) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 1000,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_BEACON) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FP, MGMT, 1001,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_ATIM) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_md_packet) {
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0000,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0001,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0010,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0011,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0100,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0101,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 0110,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_TIM_ADVT) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0, MD,
+					MGMT, 0111,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_7) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 1000,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_BEACON) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MD, MGMT, 1001,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_ATIM) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_mo_packet) {
+			/* TYPE: MGMT */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0000,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0001,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0010,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0011,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0100,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0101,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 0110,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_TIM_ADVT) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0, MO,
+					MGMT, 0111,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_7) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 1000,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_BEACON) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					MO, MGMT, 1001,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_ATIM) ? 1 : 0);
+		}
+
+		/* word 23 */
+		msg_word++;
+		*msg_word = 0;
+
+		if (htt_tlv_filter->enable_fp_packet) {
+			/* TYPE: MGMT */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FP, MGMT, 1010,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_DISASSOC) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FP, MGMT, 1011,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_AUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FP, MGMT, 1100,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_DEAUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FP, MGMT, 1101,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_ACTION) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FP, MGMT, 1110,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_ACT_NO_ACK) ? 1 : 0);
+			/* reserved*/
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1, FP,
+					MGMT, 1111,
+					(htt_tlv_filter->fp_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_15) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_md_packet) {
+			/* TYPE: MGMT */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MD, MGMT, 1010,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_DISASSOC) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MD, MGMT, 1011,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_AUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MD, MGMT, 1100,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_DEAUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MD, MGMT, 1101,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_ACTION) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MD, MGMT, 1110,
+					(htt_tlv_filter->md_packet_mgmt_filter &
+					 FILTER_MGMT_ACT_NO_ACK) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_mo_packet) {
+			/* TYPE: MGMT */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MO, MGMT, 1010,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_DISASSOC) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MO, MGMT, 1011,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_AUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MO, MGMT, 1100,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_DEAUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MO, MGMT, 1101,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_ACTION) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					MO, MGMT, 1110,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_ACT_NO_ACK) ? 1 : 0);
+			/* reserved*/
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1, MO,
+					MGMT, 1111,
+					(htt_tlv_filter->mo_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_15) ? 1 : 0);
+		}
+
+		/* word 24 */
+		msg_word++;
+		*msg_word = 0;
+
+		if (htt_tlv_filter->enable_fp_packet) {
+			/* TYPE: CTRL */
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0000,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_1) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0001,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_2) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0010,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_TRIGGER) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0011,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_4) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0100,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_BF_REP_POLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0101,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_VHT_NDP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0110,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_FRAME_EXT) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 0111,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_CTRLWRAP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 1000,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_BA_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, FP,
+					CTRL, 1001,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_BA) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_md_packet) {
+			/* TYPE: CTRL */
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0000,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_1) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0001,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_2) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0010,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_TRIGGER) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0011,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_4) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0100,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_BF_REP_POLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0101,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_VHT_NDP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0110,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_FRAME_EXT) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 0111,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_CTRLWRAP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 1000,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_BA_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MD,
+					CTRL, 1001,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_BA) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_mo_packet) {
+			/* TYPE: CTRL */
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0000,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_1) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0001,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_2) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0010,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_TRIGGER) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0011,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_4) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0100,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_BF_REP_POLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0101,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_VHT_NDP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0110,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_FRAME_EXT) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 0111,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_CTRLWRAP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 1000,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_BA_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG2, MO,
+					CTRL, 1001,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_BA) ? 1 : 0);
+		}
+
+		/* word 25 */
+		msg_word++;
+		*msg_word = 0;
+		if (htt_tlv_filter->enable_fp_packet) {
+			/* TYPE: CTRL */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					CTRL, 1010,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_PSPOLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					CTRL, 1011,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_RTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					CTRL, 1100,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_CTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					CTRL, 1101,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_ACK) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					CTRL, 1110,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					CTRL, 1111,
+					(htt_tlv_filter->fp_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND_CFACK) ? 1 : 0);
+			/* TYPE: DATA */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					DATA, MCAST,
+					(htt_tlv_filter->fp_packet_data_filter &
+					 FILTER_DATA_MCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					DATA, UCAST,
+					(htt_tlv_filter->fp_packet_data_filter &
+					 FILTER_DATA_UCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, FP,
+					DATA, NULL,
+					(htt_tlv_filter->fp_packet_data_filter &
+					 FILTER_DATA_NULL) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_md_packet) {
+			/* TYPE: CTRL */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					CTRL, 1010,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_PSPOLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					CTRL, 1011,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_RTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					CTRL, 1100,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_CTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					CTRL, 1101,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_ACK) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					CTRL, 1110,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					CTRL, 1111,
+					(htt_tlv_filter->md_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND_CFACK) ? 1 : 0);
+			/* TYPE: DATA */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					DATA, MCAST,
+					(htt_tlv_filter->md_packet_data_filter &
+					 FILTER_DATA_MCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					DATA, UCAST,
+					(htt_tlv_filter->md_packet_data_filter &
+					 FILTER_DATA_UCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MD,
+					DATA, NULL,
+					(htt_tlv_filter->md_packet_data_filter &
+					 FILTER_DATA_NULL) ? 1 : 0);
+		}
+
+		if (htt_tlv_filter->enable_mo_packet) {
+			/* TYPE: CTRL */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					CTRL, 1010,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_PSPOLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					CTRL, 1011,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_RTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					CTRL, 1100,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_CTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					CTRL, 1101,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_ACK) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					CTRL, 1110,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					CTRL, 1111,
+					(htt_tlv_filter->mo_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND_CFACK) ? 1 : 0);
+			/* TYPE: DATA */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					DATA, MCAST,
+					(htt_tlv_filter->mo_packet_data_filter &
+					 FILTER_DATA_MCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					DATA, UCAST,
+					(htt_tlv_filter->mo_packet_data_filter &
+					 FILTER_DATA_UCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG3, MO,
+					DATA, NULL,
+					(htt_tlv_filter->mo_packet_data_filter &
+					 FILTER_DATA_NULL) ? 1 : 0);
+		}
+		/* word 26 */
+		msg_word++;
+		*msg_word = 0;
+
+		if (htt_tlv_filter->enable_fpmo_packet) {
+			/* TYPE: MGMT */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0000,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0001,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_ASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0010,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0011,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_REASSOC_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0100,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0101,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_PROBE_RES) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0110,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_TIM_ADVT) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 0111,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_7) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1000,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_BEACON) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1001,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_ATIM) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1010,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_DISASSOC) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1011,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_AUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1100,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_DEAUTH) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1101,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_ACTION) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1110,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_ACT_NO_ACK) ? 1 : 0);
+			/* reserved*/
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, MGMT, 1111,
+					(htt_tlv_filter->fpmo_packet_mgmt_filter &
+					 FILTER_MGMT_RESERVED_15) ? 1 : 0);
+
+			/* TYPE: CTRL */
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0000,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_1) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0001,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_2) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0010,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_TRIGGER) ? 1 : 0);
+			/* reserved */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0011,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_RESERVED_4) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0100,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_BF_REP_POLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0101,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_VHT_NDP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0110,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_FRAME_EXT) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 0111,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_CTRLWRAP) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1000,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_BA_REQ) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1001,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_BA) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1010,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_PSPOLL) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1011,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_RTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1100,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_CTS) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1101,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_ACK) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1110,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG0,
+					FPMO, CTRL, 1111,
+					(htt_tlv_filter->fpmo_packet_ctrl_filter &
+					 FILTER_CTRL_CFEND_CFACK) ? 1 : 0);
+
+			/* word 27 */
+			msg_word++;
+			*msg_word = 0;
+
+			/* TYPE: DATA */
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FPMO, DATA, MCAST,
+					(htt_tlv_filter->fpmo_packet_data_filter &
+					 FILTER_DATA_MCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FPMO, DATA, UCAST,
+					(htt_tlv_filter->fpmo_packet_data_filter &
+					 FILTER_DATA_UCAST) ? 1 : 0);
+			htt_rx_ring_pkt_enable_subtype_set(*msg_word, FLAG1,
+					FPMO, DATA, NULL,
+					(htt_tlv_filter->fpmo_packet_data_filter &
+					 FILTER_DATA_NULL) ? 1 : 0);
+
+		} else {
+			/* word 27 */
+			msg_word++;
+			*msg_word = 0;
+		}
 	}
 }
 
@@ -201,7 +926,6 @@ void
 dp_rx_mon_enable_fpmo(uint32_t *msg_word,
 		      struct htt_rx_ring_tlv_filter *tlv_filter)
 {
-#ifdef FW_SUPPORT_NOT_YET
 	if (!msg_word || !tlv_filter)
 		return;
 
@@ -343,7 +1067,7 @@ dp_rx_mon_enable_fpmo(uint32_t *msg_word,
 			(tlv_filter->fpmo_ctrl_filter &
 			FILTER_CTRL_CFEND_CFACK) ? 1 : 0);
 
-		/* word 18 */
+		/* word 21 */
 		msg_word++;
 		*msg_word = 0;
 
@@ -362,17 +1086,17 @@ dp_rx_mon_enable_fpmo(uint32_t *msg_word,
 			FILTER_DATA_NULL) ? 1 : 0);
 
 	} else {
-		/* clear word 18 if fpmo is disabled
-		 * word 17 is already cleared by caller
+		/* clear word 21 if fpmo is disabled
+		 * word 20 is already cleared by caller
 		 */
 
-		/* word 18 */
+		/* word 21 */
 		msg_word++;
 		*msg_word = 0;
 	}
-#endif
 }
 
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
 static void
 htt_tx_tlv_filter_mask_set_in0(uint32_t *msg_word,
 			       struct htt_tx_ring_tlv_filter *htt_tlv_filter)
@@ -945,7 +1669,9 @@ htt_tx_tlv_filter_mask_set_in3(uint32_t *msg_word,
 							 MACTX_PRE_PHY_DESC,
 							 tlv->mactx_pre_phy_desc);
 }
+#endif
 
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
 /*
  * dp_htt_h2t_send_complete_free_netbuf() - Free completed buffer
  * @soc:	SOC handl
@@ -968,28 +1694,30 @@ dp_htt_h2t_send_complete_free_netbuf(
  * @hal_ring_type:	SRNG ring type
  * @ring_buf_size:	SRNG buffer size
  * @htt_tlv_filter:	Rx SRNG TLV and filter setting
+ * @tx_cap_custom_classify: flag for custom packet capture mode
  * Return: 0 on success; error code on failure
  */
+static
 int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 			hal_ring_handle_t hal_ring_hdl,
 			int hal_ring_type, int ring_buf_size,
-			struct htt_tx_ring_tlv_filter *htt_tlv_filter)
+			struct htt_tx_ring_tlv_filter *htt_tlv_filter,
+			uint8_t tx_cap_custom_classify)
 {
 	struct htt_soc *soc = (struct htt_soc *)htt_soc;
 	struct dp_htt_htc_pkt *pkt;
 	qdf_nbuf_t htt_msg;
 	uint32_t *msg_word;
 	struct hal_srng_params srng_params;
-	uint32_t htt_ring_type, htt_ring_id;
+	uint32_t htt_ring_id;
 	uint8_t *htt_logger_bufp;
 	int target_pdev_id;
 	QDF_STATUS status;
 
-	htt_msg = qdf_nbuf_alloc(soc->osdev,
-				 HTT_MSG_BUF_SIZE(HTT_TX_MONITOR_CFG_SZ),
-
-	/* reserve room for the HTC header */
-	HTC_HEADER_LEN + HTC_HDR_ALIGNMENT_PADDING, 4, TRUE);
+	htt_msg = qdf_nbuf_alloc_no_recycler(
+			HTT_MSG_BUF_SIZE(HTT_TX_MONITOR_CFG_SZ),
+			/* reserve room for the HTC header */
+			HTC_HEADER_LEN + HTC_HDR_ALIGNMENT_PADDING, 4);
 	if (!htt_msg)
 		goto fail0;
 
@@ -998,11 +1726,9 @@ int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 	switch (hal_ring_type) {
 	case TX_MONITOR_BUF:
 		htt_ring_id = HTT_TX_MON_HOST2MON_BUF_RING;
-		htt_ring_type = HTT_SW_TO_HW_RING;
 		break;
 	case TX_MONITOR_DST:
 		htt_ring_id = HTT_TX_MON_MON2HOST_DEST_RING;
-		htt_ring_type = HTT_HW_TO_SW_RING;
 		break;
 	default:
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
@@ -1034,11 +1760,17 @@ int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 	HTT_H2T_MSG_TYPE_SET(*msg_word, HTT_H2T_MSG_TYPE_TX_MONITOR_CFG);
 
 	/*
-	 * pdev_id is indexed from 0 whereas mac_id is indexed from 1
-	 * SW_TO_SW and SW_TO_HW rings are unaffected by this
+	 * Set target_pdev_id to 0 if pdev_id is -1 for all MACs,
+	 * If pdev_id is indexed from 0 whereas mac_id is indexed from 1,
+	 * SW_TO_SW and SW_TO_HW rings are unaffected by this.
 	 */
-	target_pdev_id =
-	dp_get_target_pdev_id_for_host_pdev_id(soc->dp_soc, pdev_id);
+	if (pdev_id == HOST_PDEV_ID_ALL_MACS)
+		target_pdev_id = 0;
+	else
+		target_pdev_id =
+			dp_get_target_pdev_id_for_host_pdev_id(soc->dp_soc,
+							       pdev_id);
+	dp_info("pdev id %d, target_pdev_id %d", pdev_id, target_pdev_id);
 
 	HTT_TX_MONITOR_CFG_PDEV_ID_SET(*msg_word,
 				       target_pdev_id);
@@ -1050,6 +1782,9 @@ int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 
 	HTT_TX_MONITOR_CFG_TX_MON_GLOBAL_EN_SET(*msg_word,
 						htt_tlv_filter->enable);
+
+	if (tx_cap_custom_classify)
+		HTT_TX_MONITOR_CFG_MAC_ADDR_FILTER_EN_SET(*msg_word, 1);
 
 	/* word 1 */
 	msg_word++;
@@ -1063,11 +1798,11 @@ int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 
 	if (htt_tlv_filter->ctrl_filter)
 		htt_tx_ring_pkt_type_set(*msg_word, ENABLE_FLAGS,
-					 CTRL, 2);
+					 CTRL, 1);
 
 	if (htt_tlv_filter->data_filter)
 		htt_tx_ring_pkt_type_set(*msg_word, ENABLE_FLAGS,
-					 DATA, 4);
+					 DATA, 1);
 
 	if (htt_tlv_filter->mgmt_dma_length)
 		HTT_TX_MONITOR_CFG_CONFIG_LENGTH_MGMT_SET(*msg_word,
@@ -1128,6 +1863,10 @@ int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 
 	if (htt_tlv_filter->data_msdu_end)
 		HTT_TX_MONITOR_CFG_FILTER_IN_TX_MSDU_END_DATA_SET(*msg_word, 1);
+
+	if (htt_tlv_filter->compaction_enable)
+		HTT_TX_MONITOR_CFG_WORD_MASK_COMPACTION_ENABLE_SET(*msg_word,
+								   1);
 
 	/* word 3 */
 	msg_word++;
@@ -1210,6 +1949,38 @@ int htt_h2t_tx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 	HTT_TX_MONITOR_CFG_DMA_MPDU_DATA_SET(*msg_word,
 					     htt_tlv_filter->data_mpdu_log);
 
+	/* word 10 */
+	msg_word++;
+	*msg_word = 0;
+
+	if (htt_tlv_filter->wmask.tx_queue_ext)
+		HTT_TX_MONITOR_CFG_TX_QUEUE_EXT_V2_WORD_MASK_SET(*msg_word,
+				htt_tlv_filter->wmask.tx_queue_ext);
+
+	if (htt_tlv_filter->wmask.tx_peer_entry)
+		HTT_TX_MONITOR_CFG_TX_PEER_ENTRY_V2_WORD_MASK_SET(*msg_word,
+				htt_tlv_filter->wmask.tx_peer_entry);
+
+	/* word 11 */
+	msg_word++;
+	*msg_word = 0;
+
+	if (htt_tlv_filter->wmask.tx_fes_status_end)
+		HTT_TX_MONITOR_CFG_FES_STATUS_END_WORD_MASK_SET(*msg_word,
+				htt_tlv_filter->wmask.tx_fes_status_end);
+
+	if (htt_tlv_filter->wmask.response_end_status)
+		HTT_TX_MONITOR_CFG_RESPONSE_END_STATUS_WORD_MASK_SET(*msg_word,
+				htt_tlv_filter->wmask.response_end_status);
+
+	/* word 12 */
+	msg_word++;
+	*msg_word = 0;
+
+	if (htt_tlv_filter->wmask.tx_fes_status_prot)
+		HTT_TX_MONITOR_CFG_FES_STATUS_PROT_WORD_MASK_SET(*msg_word,
+				htt_tlv_filter->wmask.tx_fes_status_prot);
+
 	pkt = htt_htc_pkt_alloc(soc);
 	if (!pkt)
 		goto fail1;
@@ -1241,6 +2012,7 @@ fail1:
 fail0:
 	return QDF_STATUS_E_FAILURE;
 }
+#endif
 
 #ifdef QCA_ENHANCED_STATS_SUPPORT
 void dp_mon_filter_setup_enhanced_stats_2_0(struct dp_pdev *pdev)
@@ -1313,7 +2085,8 @@ dp_mon_filter_reset_undecoded_metadata_capture_2_0(struct dp_pdev *pdev)
 }
 #endif
 
-void dp_tx_mon_filter_set_downstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
+static void dp_tx_mon_filter_set_downstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
 {
 	filter->dtlvs.tx_fes_setup = 1;
 	filter->dtlvs.pcu_ppdu_setup_init = 1;
@@ -1322,7 +2095,8 @@ void dp_tx_mon_filter_set_downstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
 	filter->dtlvs.fw2s_mon = 1;
 }
 
-void dp_tx_mon_filter_set_upstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
+static void
+dp_tx_mon_filter_set_upstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
 {
 	filter->utlvs.tx_fes_status_end = 1;
 	filter->utlvs.rx_response_required_info = 1;
@@ -1332,6 +2106,7 @@ void dp_tx_mon_filter_set_upstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
 	filter->utlvs.tx_fes_status_prot = 1;
 	filter->utlvs.tx_fes_status_start_ppdu = 1;
 	filter->utlvs.tx_fes_status_user_ppdu = 1;
+	filter->utlvs.tx_fes_status_ack_or_ba = 1;
 	filter->utlvs.coex_tx_status = 1;
 	filter->utlvs.rx_frame_bitmap_ack = 1;
 	filter->utlvs.rx_frame_1k_bitmap_ack = 1;
@@ -1347,32 +2122,29 @@ void dp_tx_mon_filter_set_upstream_tlvs(struct htt_tx_ring_tlv_filter *filter)
 	filter->utlvs.mactx_phy_desc = 1;
 	filter->utlvs.mactx_user_desc_cmn = 1;
 	filter->utlvs.mactx_user_desc_per_usr = 1;
+
+	/* enable u_sig and eht flag */
+	filter->utlvs.u_sig_eht_su_mu = 1;
+	filter->utlvs.u_sig_eht_su = 1;
+	filter->utlvs.u_sig_eht_tb = 1;
+	filter->utlvs.eht_sig_usr_su = 1;
+	filter->utlvs.eht_sig_usr_mu_mimo = 1;
+	filter->utlvs.eht_sig_usr_ofdma = 1;
 }
 
-void dp_tx_mon_filter_set_word_mask(struct htt_tx_ring_tlv_filter *filter)
-{
-	filter->wmask.tx_fes_setup = 1;
-	filter->wmask.tx_peer_entry = 1;
-	filter->wmask.tx_queue_ext = 1;
-	filter->wmask.tx_msdu_start = 1;
-	filter->wmask.tx_mpdu_start = 1;
-	filter->wmask.pcu_ppdu_setup_init = 1;
-	filter->wmask.rxpcu_user_setup = 1;
-}
-
-void dp_tx_mon_filter_set_all(struct dp_mon_pdev_be *mon_pdev_be,
-			      struct htt_tx_ring_tlv_filter *filter)
+static void
+dp_tx_mon_filter_set_all(struct dp_mon_pdev_be *mon_pdev_be,
+			 struct htt_tx_ring_tlv_filter *filter)
 {
 	qdf_mem_zero(&filter->dtlvs,
-		     sizeof(struct dp_tx_mon_downstream_tlv_config));
-	qdf_mem_zero(&filter->dtlvs,
-		     sizeof(struct dp_tx_mon_upstream_tlv_config));
+		     sizeof(filter->dtlvs));
+	qdf_mem_zero(&filter->utlvs,
+		     sizeof(filter->utlvs));
 	qdf_mem_zero(&filter->wmask,
-		     sizeof(struct dp_tx_mon_upstream_tlv_config));
+		     sizeof(filter->wmask));
 
 	dp_tx_mon_filter_set_downstream_tlvs(filter);
 	dp_tx_mon_filter_set_upstream_tlvs(filter);
-	dp_tx_mon_filter_set_word_mask(filter);
 
 	filter->mgmt_filter = 0x1;
 	filter->data_filter = 0x1;
@@ -1397,6 +2169,47 @@ void dp_tx_mon_filter_set_all(struct dp_mon_pdev_be *mon_pdev_be,
 	filter->mgmt_dma_length = mon_pdev_be->tx_mon_filter_length;
 	filter->ctrl_dma_length = mon_pdev_be->tx_mon_filter_length;
 	filter->data_dma_length = mon_pdev_be->tx_mon_filter_length;
+}
+
+static
+void dp_tx_mon_filter_set_word_mask(struct dp_pdev *pdev,
+				    struct htt_tx_ring_tlv_filter *filter)
+{
+	hal_txmon_word_mask_config_t word_mask = {0};
+	bool status = false;
+
+	status = hal_txmon_get_word_mask(pdev->soc->hal_soc, &word_mask);
+
+	if (status) {
+		filter->wmask.pcu_ppdu_setup_init =
+			word_mask.pcu_ppdu_setup_init;
+		filter->wmask.tx_peer_entry = word_mask.tx_peer_entry;
+		filter->wmask.tx_queue_ext = word_mask.tx_queue_ext;
+		filter->wmask.tx_fes_status_end = word_mask.tx_fes_status_end;
+		filter->wmask.response_end_status =
+			word_mask.response_end_status;
+		filter->wmask.tx_fes_status_prot = word_mask.tx_fes_status_prot;
+		filter->wmask.tx_fes_setup = word_mask.tx_fes_setup;
+		filter->wmask.tx_msdu_start = word_mask.tx_msdu_start;
+		filter->wmask.tx_mpdu_start = word_mask.tx_mpdu_start;
+		filter->wmask.rxpcu_user_setup = word_mask.rxpcu_user_setup;
+
+		filter->compaction_enable = word_mask.compaction_enable;
+	} else {
+		filter->wmask.pcu_ppdu_setup_init = 0xFFFFFFFF;
+		filter->wmask.tx_peer_entry = 0xFFFF;
+		filter->wmask.tx_queue_ext = 0xFFFF;
+		filter->wmask.tx_fes_status_end = 0xFFFF;
+		filter->wmask.response_end_status = 0xFFFF;
+		filter->wmask.tx_fes_status_prot = 0xFFFF;
+		filter->wmask.tx_fes_setup = 0xFF;
+		filter->wmask.tx_msdu_start = 0xFF;
+		filter->wmask.tx_mpdu_start = 0xFF;
+		filter->wmask.rxpcu_user_setup = 0xFF;
+
+		/* compaction is disable */
+		filter->compaction_enable = 0;
+	}
 }
 
 void dp_mon_filter_setup_tx_mon_mode_2_0(struct dp_pdev *pdev)
@@ -1430,6 +2243,7 @@ void dp_mon_filter_setup_tx_mon_mode_2_0(struct dp_pdev *pdev)
 
 	filter.tx_valid = !!mon_pdev_be->tx_mon_mode;
 	dp_tx_mon_filter_set_all(mon_pdev_be, &filter.tx_tlv_filter);
+	dp_tx_mon_filter_set_word_mask(pdev, &filter.tx_tlv_filter);
 	dp_mon_filter_show_tx_filter_be(mode, &filter);
 	mon_pdev_be->filter_be[mode][srng_type] = filter;
 }
@@ -1461,11 +2275,9 @@ void dp_mon_filter_reset_tx_mon_mode_2_0(struct dp_pdev *pdev)
 	mon_pdev_be = dp_get_be_mon_pdev_from_dp_mon_pdev(mon_pdev);
 	mon_soc = soc->monitor_soc;
 	mon_soc_be = dp_get_be_mon_soc_from_dp_mon_soc(mon_soc);
-	mon_soc_be->tx_mon_ring_fill_level = DP_MON_RING_FILL_LEVEL_DEFAULT;
-	mon_soc_be->rx_mon_ring_fill_level = DP_MON_RING_FILL_LEVEL_DEFAULT;
-
 	mon_pdev_be->filter_be[mode][srng_type] = filter;
 }
+#endif
 
 static void dp_mon_filter_set_mon_2_0(struct dp_mon_pdev *mon_pdev,
 				      struct dp_mon_filter *filter)
@@ -1497,6 +2309,16 @@ static void dp_mon_filter_set_mon_2_0(struct dp_mon_pdev *mon_pdev,
 	filter->tlv_filter.mo_data_filter = mon_pdev->mo_data_filter;
 	filter->tlv_filter.enable_md = 0;
 	filter->tlv_filter.enable_fpmo = 0;
+	filter->tlv_filter.enable_fp_packet =
+		(mon_pdev->mon_filter_mode & MON_FILTER_PASS) ? 1 : 0;
+	filter->tlv_filter.enable_mo_packet =
+		(mon_pdev->mon_filter_mode & MON_FILTER_OTHER) ? 1 : 0;
+	filter->tlv_filter.fp_packet_mgmt_filter = mon_pdev->fp_mgmt_filter;
+	filter->tlv_filter.fp_packet_ctrl_filter = mon_pdev->fp_ctrl_filter;
+	filter->tlv_filter.fp_packet_data_filter = mon_pdev->fp_data_filter;
+	filter->tlv_filter.mo_packet_mgmt_filter = mon_pdev->mo_mgmt_filter;
+	filter->tlv_filter.mo_packet_ctrl_filter = mon_pdev->mo_ctrl_filter;
+	filter->tlv_filter.mo_packet_data_filter = mon_pdev->mo_data_filter;
 	filter->tlv_filter.offset_valid = false;
 	filter->tlv_filter.mgmt_dma_length = DEFAULT_DMA_LENGTH;
 	filter->tlv_filter.data_dma_length = DEFAULT_DMA_LENGTH;
@@ -1507,12 +2329,15 @@ static void dp_mon_filter_set_mon_2_0(struct dp_mon_pdev *mon_pdev,
 	filter->tlv_filter.ctrl_mpdu_log = DP_MON_MSDU_LOGGING;
 	filter->tlv_filter.data_mpdu_log = DP_MON_MSDU_LOGGING;
 
-
 	if (mon_pdev->mon_filter_mode & MON_FILTER_OTHER) {
 		filter->tlv_filter.enable_mo = 1;
 		filter->tlv_filter.mo_mgmt_filter = FILTER_MGMT_ALL;
 		filter->tlv_filter.mo_ctrl_filter = FILTER_CTRL_ALL;
 		filter->tlv_filter.mo_data_filter = FILTER_DATA_ALL;
+		filter->tlv_filter.enable_mo_packet = 1;
+		filter->tlv_filter.mo_packet_mgmt_filter = FILTER_MGMT_ALL;
+		filter->tlv_filter.mo_packet_ctrl_filter = FILTER_CTRL_ALL;
+		filter->tlv_filter.mo_packet_data_filter = FILTER_DATA_ALL;
 	} else {
 		filter->tlv_filter.enable_mo = 0;
 	}
@@ -1601,6 +2426,7 @@ static void dp_rx_mon_filter_show_filter(struct dp_mon_filter_be *filter)
 	struct htt_rx_ring_tlv_filter *rx_tlv_filter =
 		&filter->rx_tlv_filter.tlv_filter;
 
+	DP_MON_FILTER_PRINT("Enable: %d", rx_tlv_filter->enable);
 	DP_MON_FILTER_PRINT("mpdu_start: %d", rx_tlv_filter->mpdu_start);
 	DP_MON_FILTER_PRINT("msdu_start: %d", rx_tlv_filter->msdu_start);
 	DP_MON_FILTER_PRINT("packet: %d", rx_tlv_filter->packet);
@@ -1673,8 +2499,37 @@ static void dp_rx_mon_filter_show_filter(struct dp_mon_filter_be *filter)
 			    rx_tlv_filter->data_dma_length);
 	DP_MON_FILTER_PRINT("ctrl_dma_length: 0x%x",
 			    rx_tlv_filter->ctrl_dma_length);
+	DP_MON_FILTER_PRINT("enable_fp_packet: %d", rx_tlv_filter->enable_fp_packet);
+	DP_MON_FILTER_PRINT("enable_md_packet: %d", rx_tlv_filter->enable_md_packet);
+	DP_MON_FILTER_PRINT("enable_mo_packet: %d", rx_tlv_filter->enable_mo_packet);
+	DP_MON_FILTER_PRINT("enable_fpmo_packet: %d", rx_tlv_filter->enable_fpmo_packet);
+	DP_MON_FILTER_PRINT("fp_packet_mgmt_filter: 0x%x",
+			    rx_tlv_filter->fp_packet_mgmt_filter);
+	DP_MON_FILTER_PRINT("mo_packet_mgmt_filter: 0x%x",
+			    rx_tlv_filter->mo_packet_mgmt_filter);
+	DP_MON_FILTER_PRINT("fp_packet_ctrl_filter: 0x%x",
+			    rx_tlv_filter->fp_packet_ctrl_filter);
+	DP_MON_FILTER_PRINT("mo_packet_ctrl_filter: 0x%x",
+			    rx_tlv_filter->mo_packet_ctrl_filter);
+	DP_MON_FILTER_PRINT("fp_packet_data_filter: 0x%x",
+			    rx_tlv_filter->fp_packet_data_filter);
+	DP_MON_FILTER_PRINT("mo_packet_data_filter: 0x%x",
+			    rx_tlv_filter->mo_packet_data_filter);
+	DP_MON_FILTER_PRINT("md_packetdata_filter: 0x%x",
+			    rx_tlv_filter->md_packet_data_filter);
+	DP_MON_FILTER_PRINT("md_packet_mgmt_filter: 0x%x",
+			    rx_tlv_filter->md_packet_mgmt_filter);
+	DP_MON_FILTER_PRINT("md_packet_ctrl_filter: 0x%x",
+			    rx_tlv_filter->md_packet_ctrl_filter);
+	DP_MON_FILTER_PRINT("fpmo_packet_data_filter: 0x%x",
+			    rx_tlv_filter->fpmo_packet_data_filter);
+	DP_MON_FILTER_PRINT("fpmo_packet_mgmt_filter: 0x%x",
+			    rx_tlv_filter->fpmo_packet_mgmt_filter);
+	DP_MON_FILTER_PRINT("fpmo_packet_ctrl_filter: 0x%x",
+			    rx_tlv_filter->fpmo_packet_ctrl_filter);
 }
 
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
 static void dp_tx_mon_filter_show_filter(struct dp_mon_filter_be *filter)
 {
 	struct htt_tx_ring_tlv_filter *tlv_filter = &filter->tx_tlv_filter;
@@ -1928,6 +2783,18 @@ static void dp_tx_mon_filter_show_filter(struct dp_mon_filter_be *filter)
 			    tlv_filter->wmask.rxpcu_user_setup);
 }
 
+void dp_mon_filter_show_tx_filter_be(enum dp_mon_filter_mode mode,
+				     struct dp_mon_filter_be *filter)
+{
+	DP_MON_FILTER_PRINT("TX MON RING TLV FILTER CONFIG:");
+	DP_MON_FILTER_PRINT("[Mode %d]: Valid: %d", mode, filter->tx_valid);
+
+	if (filter->tx_valid)
+		dp_tx_mon_filter_show_filter(filter);
+}
+
+#endif
+
 void dp_mon_filter_show_rx_filter_be(enum dp_mon_filter_mode mode,
 				     struct dp_mon_filter_be *filter)
 {
@@ -1937,16 +2804,6 @@ void dp_mon_filter_show_rx_filter_be(enum dp_mon_filter_mode mode,
 
 	if (filter->rx_tlv_filter.valid)
 		dp_rx_mon_filter_show_filter(filter);
-}
-
-void dp_mon_filter_show_tx_filter_be(enum dp_mon_filter_mode mode,
-				     struct dp_mon_filter_be *filter)
-{
-	dp_mon_filter_err("TX MON RING TLV FILTER CONFIG:");
-	dp_mon_filter_err("[Mode %d]: Valid: %d", mode, filter->tx_valid);
-
-	if (filter->tx_valid)
-		dp_tx_mon_filter_show_filter(filter);
 }
 
 #ifdef WDI_EVENT_ENABLE
@@ -2081,6 +2938,8 @@ dp_mon_filter_set_reset_rx_pkt_log_cbf_dest_2_0(struct dp_pdev_be *pdev_be,
 	struct dp_mon_pdev *mon_pdev = pdev_be->pdev.monitor_pdev;
 	struct dp_mon_pdev_be *mon_pdev_be =
 			dp_get_be_mon_pdev_from_dp_mon_pdev(mon_pdev);
+	struct htt_rx_ring_tlv_filter *rx_tlv_filter =
+		&filter->rx_tlv_filter.tlv_filter;
 
 	srng_type = ((soc->wlan_cfg_ctx->rxdma1_enable) ?
 		     DP_MON_FILTER_SRNG_TYPE_RXDMA_MON_BUF :
@@ -2091,6 +2950,7 @@ dp_mon_filter_set_reset_rx_pkt_log_cbf_dest_2_0(struct dp_pdev_be *pdev_be,
 		dp_mon_filter_set_cbf_cmn(&pdev_be->pdev,
 					  &filter->rx_tlv_filter);
 
+		rx_tlv_filter->attention = 0;
 		dp_mon_filter_show_rx_filter_be(mode, filter);
 		mon_pdev_be->filter_be[mode][srng_type] = *filter;
 	} else /* reset the filter */
@@ -2107,7 +2967,6 @@ dp_mon_filter_set_reset_rx_pkt_log_cbf_dest_2_0(struct dp_pdev_be *pdev,
 void dp_mon_filter_setup_rx_pkt_log_cbf_2_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter_be filter = {0};
-	struct dp_soc *soc;
 	enum dp_mon_filter_mode mode = DP_MON_FILTER_PKT_LOG_CBF_MODE;
 	enum dp_mon_filter_srng_type srng_type =
 		DP_MON_FILTER_SRNG_TYPE_RXMON_DEST;
@@ -2117,12 +2976,6 @@ void dp_mon_filter_setup_rx_pkt_log_cbf_2_0(struct dp_pdev *pdev)
 
 	if (!pdev) {
 		dp_mon_filter_err("pdev Context is null");
-		return;
-	}
-
-	soc = pdev->soc;
-	if (!soc) {
-		dp_mon_filter_err("Soc Context is null");
 		return;
 	}
 
@@ -2155,7 +3008,6 @@ void dp_mon_filter_setup_rx_pkt_log_cbf_2_0(struct dp_pdev *pdev)
 void dp_mon_filter_reset_rx_pktlog_cbf_2_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter_be filter = {0};
-	struct dp_soc *soc;
 	enum dp_mon_filter_mode mode = DP_MON_FILTER_PKT_LOG_CBF_MODE;
 	enum dp_mon_filter_srng_type srng_type =
 		DP_MON_FILTER_SRNG_TYPE_RXDMA_BUF;
@@ -2166,12 +3018,6 @@ void dp_mon_filter_reset_rx_pktlog_cbf_2_0(struct dp_pdev *pdev)
 	if (!pdev) {
 		QDF_TRACE(QDF_MODULE_ID_MON_FILTER, QDF_TRACE_LEVEL_ERROR,
 			  FL("pdev Context is null"));
-		return;
-	}
-
-	soc = pdev->soc;
-	if (!soc) {
-		dp_mon_filter_err("Soc Context is null");
 		return;
 	}
 
@@ -2194,6 +3040,8 @@ void dp_mon_filter_reset_rx_pktlog_cbf_2_0(struct dp_pdev *pdev)
 	mon_pdev_be->filter_be[mode][srng_type] = filter;
 }
 
+#if defined(BE_PKTLOG_SUPPORT) && \
+defined(WLAN_PKT_CAPTURE_TX_2_0)
 void dp_mon_filter_setup_pktlog_hybrid_2_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter_be filter = {0};
@@ -2235,6 +3083,29 @@ void dp_mon_filter_setup_pktlog_hybrid_2_0(struct dp_pdev *pdev)
 	tlv_filter->utlvs.received_response_info_p2 = 1;
 	tlv_filter->utlvs.response_end_status = 1;
 
+	tlv_filter->mgmt_filter = 0x1;
+	tlv_filter->data_filter = 0x1;
+	tlv_filter->ctrl_filter = 0x1;
+
+	tlv_filter->mgmt_mpdu_end = 1;
+	tlv_filter->mgmt_msdu_end = 1;
+	tlv_filter->mgmt_msdu_start = 1;
+	tlv_filter->mgmt_mpdu_start = 1;
+	tlv_filter->ctrl_mpdu_end = 1;
+	tlv_filter->ctrl_msdu_end = 1;
+	tlv_filter->ctrl_msdu_start = 1;
+	tlv_filter->ctrl_mpdu_start = 1;
+	tlv_filter->data_mpdu_end = 1;
+	tlv_filter->data_msdu_end = 1;
+	tlv_filter->data_msdu_start = 1;
+	tlv_filter->data_mpdu_start = 1;
+	tlv_filter->mgmt_mpdu_log = 1;
+	tlv_filter->ctrl_mpdu_log = 1;
+	tlv_filter->data_mpdu_log = 1;
+
+	tlv_filter->mgmt_dma_length = mon_pdev_be->tx_mon_filter_length;
+	tlv_filter->ctrl_dma_length = mon_pdev_be->tx_mon_filter_length;
+	tlv_filter->data_dma_length = mon_pdev_be->tx_mon_filter_length;
 	dp_mon_filter_show_tx_filter_be(mode, &filter);
 	mon_pdev_be->filter_be[mode][srng_type] = filter;
 }
@@ -2263,6 +3134,7 @@ void dp_mon_filter_reset_pktlog_hybrid_2_0(struct dp_pdev *pdev)
 
 	mon_pdev_be->filter_be[mode][srng_type] = filter;
 }
+#endif
 #endif /* WDI_EVENT_ENABLE */
 
 /**
@@ -2270,7 +3142,7 @@ void dp_mon_filter_reset_pktlog_hybrid_2_0(struct dp_pdev *pdev)
  * @soc: DP soc handle
  * @pdev: DP pdev handle
  * @srng_type: The srng type for which filter will be set
- * @tlv_filter: tlv filter
+ * @filter: tlv filter
  */
 static void
 dp_rx_mon_filter_h2t_setup(struct dp_soc *soc, struct dp_pdev *pdev,
@@ -2455,22 +3327,6 @@ dp_rx_mon_filter_h2t_setup(struct dp_soc *soc, struct dp_pdev *pdev,
 				src_tlv_filter->data_mpdu_log;
 
 		/*
-		 * set mpdu start wmask
-		 */
-		if (src_tlv_filter->rx_mpdu_start_wmask &&
-		    !tlv_filter->rx_mpdu_start_wmask)
-			tlv_filter->rx_mpdu_start_wmask =
-				src_tlv_filter->rx_mpdu_start_wmask;
-
-		/*
-		 * set msdu end wmask
-		 */
-		if (src_tlv_filter->rx_msdu_end_wmask &&
-		    !tlv_filter->rx_msdu_end_wmask)
-			tlv_filter->rx_msdu_end_wmask =
-				src_tlv_filter->rx_msdu_end_wmask;
-
-		/*
 		 * set hdr tlv length
 		 */
 		if (src_tlv_filter->rx_hdr_length &&
@@ -2498,10 +3354,136 @@ dp_rx_mon_filter_h2t_setup(struct dp_soc *soc, struct dp_pdev *pdev,
 				src_tlv_filter->fpmo_ctrl_filter;
 		}
 
+		/*
+		 * Set the filter management packet filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_FP_PACKET_MGMT);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_FP_PACKET_MGMT);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_FP_PACKET_MGMT, dst_filter);
+
+		/*
+		 * Set the monitor other management packet filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_MO_PACKET_MGMT);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_MO_PACKET_MGMT);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_MO_PACKET_MGMT, dst_filter);
+
+		/*
+		 * Set the filter pass control packet filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_FP_PACKET_CTRL);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_FP_PACKET_CTRL);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_FP_PACKET_CTRL, dst_filter);
+
+		/*
+		 * Set the monitor other control packet filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_MO_PACKET_CTRL);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_MO_PACKET_CTRL);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_MO_PACKET_CTRL, dst_filter);
+
+		/*
+		 * Set the filter pass data packet filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_FP_PACKET_DATA);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter,
+					       FILTER_FP_PACKET_DATA);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_FP_PACKET_DATA, dst_filter);
+
+		/*
+		 * Set the monitor other data filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_MO_PACKET_DATA);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_MO_PACKET_DATA);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_MO_PACKET_DATA, dst_filter);
+
+		/*
+		 * Set the monitor direct data filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_MD_PACKET_DATA);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter,
+					       FILTER_MD_PACKET_DATA);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter,
+				  FILTER_MD_PACKET_DATA, dst_filter);
+
+		/*
+		 * Set the monitor direct management filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_MD_PACKET_MGMT);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_MD_PACKET_MGMT);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_MD_PACKET_MGMT, dst_filter);
+
+		/*
+		 * Set the monitor direct management filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_MD_PACKET_CTRL);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_MD_PACKET_CTRL);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_MD_PACKET_CTRL, dst_filter);
+
+		/*
+		 * Set the monitor direct data filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_FPMO_PACKET_DATA);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter,
+					       FILTER_FPMO_PACKET_DATA);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter,
+				  FILTER_FPMO_PACKET_DATA, dst_filter);
+
+		/*
+		 * Set the monitor direct management filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_FPMO_PACKET_MGMT);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_FPMO_PACKET_MGMT);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_FPMO_PACKET_MGMT, dst_filter);
+
+		/*
+		 * Set the monitor direct management filter.
+		 */
+		src_filter =
+			DP_MON_FILTER_GET(&mon_filter->rx_tlv_filter.tlv_filter,
+					  FILTER_FPMO_PACKET_CTRL);
+		dst_filter = DP_MON_FILTER_GET(tlv_filter, FILTER_FPMO_PACKET_CTRL);
+		dst_filter |= src_filter;
+		DP_MON_FILTER_SET(tlv_filter, FILTER_FPMO_PACKET_CTRL, dst_filter);
+
 		dp_mon_filter_show_rx_filter_be(current_mode, mon_filter);
 	}
 }
 
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
 static
 void dp_tx_mon_downstream_tlv_set(struct htt_tx_ring_tlv_filter *dst_filter,
 				  struct htt_tx_ring_tlv_filter *src_filter)
@@ -2736,20 +3718,28 @@ static
 void dp_tx_mon_wordmask_config_set(struct htt_tx_ring_tlv_filter *dst_filter,
 				   struct htt_tx_ring_tlv_filter *src_filter)
 {
-	dst_filter->wmask.tx_fes_setup |=
-		src_filter->wmask.tx_fes_setup;
+	dst_filter->wmask.pcu_ppdu_setup_init |=
+		src_filter->wmask.pcu_ppdu_setup_init;
 	dst_filter->wmask.tx_peer_entry |=
 		src_filter->wmask.tx_peer_entry;
 	dst_filter->wmask.tx_queue_ext |=
 		src_filter->wmask.tx_queue_ext;
+	dst_filter->wmask.tx_fes_status_end |=
+		src_filter->wmask.tx_fes_status_end;
+	dst_filter->wmask.response_end_status |=
+		src_filter->wmask.response_end_status;
+	dst_filter->wmask.tx_fes_status_prot |=
+		src_filter->wmask.tx_fes_status_prot;
+	dst_filter->wmask.tx_fes_setup |=
+		src_filter->wmask.tx_fes_setup;
 	dst_filter->wmask.tx_msdu_start |=
 		src_filter->wmask.tx_msdu_start;
 	dst_filter->wmask.tx_mpdu_start |=
 		src_filter->wmask.tx_mpdu_start;
-	dst_filter->wmask.pcu_ppdu_setup_init |=
-		src_filter->wmask.pcu_ppdu_setup_init;
 	dst_filter->wmask.rxpcu_user_setup |=
 		src_filter->wmask.rxpcu_user_setup;
+	dst_filter->compaction_enable |=
+		src_filter->compaction_enable;
 }
 
 /**
@@ -2757,7 +3747,7 @@ void dp_tx_mon_wordmask_config_set(struct htt_tx_ring_tlv_filter *dst_filter,
  * @soc: DP soc handle
  * @pdev: DP pdev handle
  * @srng_type: The srng type for which filter will be set
- * @tlv_filter: tlv filter
+ * @filter: tlv filter
  */
 static
 void dp_tx_mon_filter_h2t_setup(struct dp_soc *soc, struct dp_pdev *pdev,
@@ -2824,35 +3814,37 @@ dp_tx_mon_ht2_ring_cfg(struct dp_soc *soc,
 		       enum dp_mon_filter_srng_type srng_type,
 		       struct htt_tx_ring_tlv_filter *tlv_filter)
 {
-	int mac_id;
+	int pdev_id;
+	int hal_ring_type, ring_buf_size;
+	hal_ring_handle_t hal_ring_hdl;
 	int max_mac_rings = wlan_cfg_get_num_mac_rings(pdev->wlan_cfg_ctx);
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct dp_mon_soc *mon_soc = soc->monitor_soc;
 	struct dp_mon_soc_be *mon_soc_be = dp_get_be_mon_soc_from_dp_mon_soc(mon_soc);
+	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
+	struct dp_mon_pdev_be *mon_pdev_be =
+				dp_get_be_mon_pdev_from_dp_mon_pdev(mon_pdev);
+	struct dp_pdev_tx_monitor_be *tx_mon_be = NULL;
+	uint8_t tx_cap_custom_classify = 0;
+
+	tx_mon_be = dp_mon_pdev_get_tx_mon(mon_pdev_be, 0);
+	if (tx_mon_be->mode == TX_MON_BE_PKT_CAP_CUSTOM)
+		tx_cap_custom_classify = 1;
 
 	dp_mon_filter_info("%pK: srng type %d Max_mac_rings %d ",
 			   soc, srng_type, max_mac_rings);
 
-	for (mac_id = 0; mac_id < max_mac_rings; mac_id++) {
-		int mac_for_pdev =
-			dp_get_mac_id_for_pdev(mac_id, pdev->pdev_id);
-		int lmac_id = dp_get_lmac_id_for_pdev_id(soc, mac_id, pdev->pdev_id);
-		int hal_ring_type, ring_buf_size;
-		hal_ring_handle_t hal_ring_hdl;
+	pdev_id = HOST_PDEV_ID_ALL_MACS;
+	hal_ring_hdl =
+		mon_soc_be->tx_mon_dst_ring[0].hal_srng;
+	hal_ring_type = TX_MONITOR_DST;
+	ring_buf_size = 2048;
 
-		hal_ring_hdl =
-			mon_soc_be->tx_mon_dst_ring[lmac_id].hal_srng;
-		hal_ring_type = TX_MONITOR_DST;
-		ring_buf_size = 2048;
-
-		status = htt_h2t_tx_ring_cfg(soc->htt_handle, mac_for_pdev,
-					     hal_ring_hdl, hal_ring_type,
-					     ring_buf_size,
-					     tlv_filter);
-		if (status != QDF_STATUS_SUCCESS)
-			return status;
-	}
-
+	status = htt_h2t_tx_ring_cfg(soc->htt_handle, pdev_id,
+				     hal_ring_hdl, hal_ring_type,
+				     ring_buf_size,
+				     tlv_filter,
+				     tx_cap_custom_classify);
 	return status;
 }
 
@@ -2880,6 +3872,7 @@ QDF_STATUS dp_tx_mon_filter_update_2_0(struct dp_pdev *pdev)
 
 	return QDF_STATUS_SUCCESS;
 }
+#endif
 
 QDF_STATUS dp_rx_mon_filter_update_2_0(struct dp_pdev *pdev)
 {
@@ -2943,6 +3936,10 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 	if (!config)
 		return;
 
+	mgmt_len = config->rx_config.len[WLAN_FC0_TYPE_MGMT];
+	ctrl_len = config->rx_config.len[WLAN_FC0_TYPE_CTRL];
+	data_len = config->rx_config.len[WLAN_FC0_TYPE_DATA];
+
 	rx_tlv_filter = &filter.rx_tlv_filter;
 	rx_tlv_filter->valid = true;
 	/* configure fp filters if enabled */
@@ -2961,6 +3958,26 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 		    (config->rx_config.data_filter[DP_MON_FRM_FILTER_MODE_FP] ==
 		     CDP_LITE_MON_FILTER_ALL))
 			config->fp_type_subtype_filter_all = true;
+
+		if ((rx_tlv_filter->tlv_filter.fp_mgmt_filter) &&
+		    (mgmt_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.fp_packet_mgmt_filter =
+					rx_tlv_filter->tlv_filter.fp_mgmt_filter;
+
+		if ((rx_tlv_filter->tlv_filter.fp_ctrl_filter) &&
+		    (ctrl_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.fp_packet_ctrl_filter =
+					rx_tlv_filter->tlv_filter.fp_ctrl_filter;
+
+		if ((rx_tlv_filter->tlv_filter.fp_data_filter) &&
+		    (data_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.fp_packet_data_filter =
+					rx_tlv_filter->tlv_filter.fp_data_filter;
+
+		if (rx_tlv_filter->tlv_filter.fp_packet_mgmt_filter ||
+		    rx_tlv_filter->tlv_filter.fp_packet_ctrl_filter ||
+		    rx_tlv_filter->tlv_filter.fp_packet_data_filter)
+			rx_tlv_filter->tlv_filter.enable_fp_packet = 1;
 	}
 
 	/* configure md filters if enabled */
@@ -2972,10 +3989,32 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 			config->rx_config.ctrl_filter[DP_MON_FRM_FILTER_MODE_MD];
 		rx_tlv_filter->tlv_filter.md_data_filter =
 			config->rx_config.data_filter[DP_MON_FRM_FILTER_MODE_MD];
+
+		if ((rx_tlv_filter->tlv_filter.md_mgmt_filter) &&
+		    (mgmt_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.md_packet_mgmt_filter =
+					rx_tlv_filter->tlv_filter.md_mgmt_filter;
+
+		if ((rx_tlv_filter->tlv_filter.md_ctrl_filter) &&
+		    (ctrl_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.md_packet_ctrl_filter =
+					rx_tlv_filter->tlv_filter.md_ctrl_filter;
+
+		if ((rx_tlv_filter->tlv_filter.md_data_filter) &&
+		    (data_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.md_packet_data_filter =
+					rx_tlv_filter->tlv_filter.md_data_filter;
+
+		if (rx_tlv_filter->tlv_filter.md_packet_mgmt_filter ||
+		    rx_tlv_filter->tlv_filter.md_packet_ctrl_filter ||
+		    rx_tlv_filter->tlv_filter.md_packet_data_filter)
+			rx_tlv_filter->tlv_filter.enable_md_packet = 1;
 	}
 
 	/* configure mo filters if enabled */
-	if (config->rx_config.mo_enabled) {
+	if (config->rx_config.mo_enabled ||
+	    (config->rx_config.fp_enabled &&
+	     rx_tlv_filter->tlv_filter.fp_ctrl_filter)) {
 		rx_tlv_filter->tlv_filter.enable_mo = 1;
 		rx_tlv_filter->tlv_filter.mo_mgmt_filter =
 			config->rx_config.mgmt_filter[DP_MON_FRM_FILTER_MODE_MO];
@@ -2983,6 +4022,30 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 			config->rx_config.ctrl_filter[DP_MON_FRM_FILTER_MODE_MO];
 		rx_tlv_filter->tlv_filter.mo_data_filter =
 			config->rx_config.data_filter[DP_MON_FRM_FILTER_MODE_MO];
+
+		if (rx_tlv_filter->tlv_filter.fp_ctrl_filter)
+			rx_tlv_filter->tlv_filter.mo_ctrl_filter |=
+				rx_tlv_filter->tlv_filter.fp_ctrl_filter;
+
+		if ((rx_tlv_filter->tlv_filter.mo_mgmt_filter) &&
+		    (mgmt_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.mo_packet_mgmt_filter =
+					rx_tlv_filter->tlv_filter.mo_mgmt_filter;
+
+		if ((rx_tlv_filter->tlv_filter.mo_ctrl_filter) &&
+		    (ctrl_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.mo_packet_ctrl_filter =
+					rx_tlv_filter->tlv_filter.mo_ctrl_filter;
+
+		if ((rx_tlv_filter->tlv_filter.mo_data_filter) &&
+		    (data_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.mo_packet_data_filter =
+					rx_tlv_filter->tlv_filter.mo_data_filter;
+
+		if (rx_tlv_filter->tlv_filter.mo_packet_mgmt_filter ||
+		    rx_tlv_filter->tlv_filter.mo_packet_ctrl_filter ||
+		    rx_tlv_filter->tlv_filter.mo_packet_data_filter)
+			rx_tlv_filter->tlv_filter.enable_mo_packet = 1;
 	}
 
 	/* configure fpmo filters if enabled */
@@ -2994,11 +4057,28 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 			config->rx_config.ctrl_filter[DP_MON_FRM_FILTER_MODE_FP_MO];
 		rx_tlv_filter->tlv_filter.fpmo_data_filter =
 			config->rx_config.data_filter[DP_MON_FRM_FILTER_MODE_FP_MO];
+
+		if ((rx_tlv_filter->tlv_filter.fpmo_mgmt_filter) &&
+		    (mgmt_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.fpmo_packet_mgmt_filter =
+					rx_tlv_filter->tlv_filter.fpmo_mgmt_filter;
+
+		if ((rx_tlv_filter->tlv_filter.fpmo_ctrl_filter) &&
+		    (ctrl_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.fpmo_packet_ctrl_filter =
+					rx_tlv_filter->tlv_filter.fpmo_ctrl_filter;
+
+		if ((rx_tlv_filter->tlv_filter.fpmo_data_filter) &&
+		    (data_len == CDP_LITE_MON_LEN_FULL))
+			rx_tlv_filter->tlv_filter.fpmo_packet_data_filter =
+					rx_tlv_filter->tlv_filter.fpmo_data_filter;
+
+		if (rx_tlv_filter->tlv_filter.fpmo_packet_mgmt_filter ||
+		    rx_tlv_filter->tlv_filter.fpmo_packet_ctrl_filter ||
+		    rx_tlv_filter->tlv_filter.fpmo_packet_data_filter)
+			rx_tlv_filter->tlv_filter.enable_fpmo_packet = 1;
 	}
 
-	mgmt_len = config->rx_config.len[WLAN_FC0_TYPE_MGMT];
-	ctrl_len = config->rx_config.len[WLAN_FC0_TYPE_CTRL];
-	data_len = config->rx_config.len[WLAN_FC0_TYPE_DATA];
 	/* if full len is configured for any of the types, subscribe
 	 * for full dma length else set it to min dma length(fw sets
 	 * full length by default) to avoid unnecessary dma since we
@@ -3040,7 +4120,7 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 	}
 
 	rx_tlv_filter->tlv_filter.packet_header = 1;
-	/* set rx hdr tlv len, default len is 128B */
+	/* set rx hdr tlv len, default len is 64B */
 	max_custom_len = dp_lite_mon_get_max_custom_len(mgmt_len, ctrl_len,
 							data_len);
 	if (max_custom_len == CDP_LITE_MON_LEN_64B)
@@ -3052,6 +4132,9 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 	else if (max_custom_len == CDP_LITE_MON_LEN_256B)
 		rx_tlv_filter->tlv_filter.rx_hdr_length =
 						RX_HDR_DMA_LENGTH_256B;
+	else
+		rx_tlv_filter->tlv_filter.rx_hdr_length =
+						RX_HDR_DMA_LENGTH_64B;
 
 	if ((config->rx_config.level == CDP_LITE_MON_LEVEL_MSDU) ||
 	    dp_lite_mon_is_full_len_configured(mgmt_len, ctrl_len, data_len)) {
@@ -3073,6 +4156,7 @@ dp_mon_filter_setup_rx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 	be_mon_pdev->filter_be[filter_mode][srng_type] = filter;
 }
 
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
 uint8_t tx_lite_mon_set_len(uint16_t len)
 {
 	switch (len) {
@@ -3106,18 +4190,34 @@ dp_mon_filter_reset_tx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 	if (!config)
 		return;
 	config->subtype_filtering = false;
-
+	config->sw_peer_filtering = false;
+	config->disable_hw_filter = false;
 }
 
 void
-dp_mon_filter_setup_tx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
+dp_mon_filter_setup_tx_lite_mon(struct dp_pdev *pdev)
 {
+	struct dp_mon_pdev *mon_pdev = NULL;
+	struct dp_mon_pdev_be *be_mon_pdev = NULL;
 	struct dp_mon_filter_be filter = {0};
 	enum dp_mon_filter_mode mode = DP_MON_FILTER_LITE_MON_MODE;
 	enum dp_mon_filter_srng_type srng_type =
 				DP_MON_FILTER_SRNG_TYPE_TXMON_DEST;
 	struct htt_tx_ring_tlv_filter *tx_tlv_filter = &filter.tx_tlv_filter;
 	struct dp_lite_mon_tx_config *config = NULL;
+
+	if (!pdev) {
+		dp_mon_filter_err("Pdev context is null");
+		return;
+	}
+
+	mon_pdev = pdev->monitor_pdev;
+	if (!mon_pdev) {
+		dp_mon_filter_err("Monitor pdev context is null");
+		return;
+	}
+
+	be_mon_pdev = dp_get_be_mon_pdev_from_dp_mon_pdev(mon_pdev);
 
 	config = be_mon_pdev->lite_mon_tx_config;
 	if (!config)
@@ -3136,7 +4236,7 @@ dp_mon_filter_setup_tx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 
 	dp_tx_mon_filter_set_downstream_tlvs(tx_tlv_filter);
 	dp_tx_mon_filter_set_upstream_tlvs(tx_tlv_filter);
-	dp_tx_mon_filter_set_word_mask(tx_tlv_filter);
+	dp_tx_mon_filter_set_word_mask(pdev, tx_tlv_filter);
 
 	/* configure mgmt filters */
 	if (config->tx_config.mgmt_filter[DP_MON_FRM_FILTER_MODE_FP]) {
@@ -3182,6 +4282,7 @@ dp_mon_filter_setup_tx_lite_mon(struct dp_mon_pdev_be *be_mon_pdev)
 	dp_mon_filter_show_tx_filter_be(mode, &filter);
 	be_mon_pdev->filter_be[mode][srng_type] = filter;
 }
+#endif /* WLAN_PKT_CAPTURE_TX_2_0 */
 #endif /* QCA_SUPPORT_LITE_MONITOR */
 
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
@@ -3207,9 +4308,11 @@ static void dp_cfr_filter_2_0(struct cdp_soc_t *soc_hdl,
 	struct dp_pdev *pdev = NULL;
 	struct htt_rx_ring_tlv_filter *htt_tlv_filter;
 	struct dp_mon_pdev *mon_pdev;
+	struct dp_mon_mac *mon_mac;
 	struct dp_mon_filter_be filter = {0};
 	enum dp_mon_filter_srng_type srng_type =
 		DP_MON_FILTER_SRNG_TYPE_RXMON_DEST;
+	uint8_t mac_id = 0;
 
 	pdev = dp_get_pdev_from_soc_pdev_id_wifi3(soc, pdev_id);
 	if (!pdev) {
@@ -3218,9 +4321,13 @@ static void dp_cfr_filter_2_0(struct cdp_soc_t *soc_hdl,
 	}
 
 	mon_pdev = pdev->monitor_pdev;
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
 
-	if (mon_pdev->mvdev) {
-		dp_mon_info("No action is needed since mon mode is enabled\n");
+	if (mon_mac->mvdev) {
+		if (enable && cfr_enable_monitor_mode)
+			pdev->cfr_rcc_mode = true;
+		else
+			pdev->cfr_rcc_mode = false;
 		return;
 	}
 
@@ -3267,6 +4374,110 @@ static void dp_cfr_filter_2_0(struct cdp_soc_t *soc_hdl,
 
 void dp_cfr_filter_register_2_0(struct cdp_ops *ops)
 {
-	ops->cfr_ops->txrx_cfr_filter = dp_cfr_filter_2_0;
+	ops->mon_ops->txrx_cfr_filter = dp_cfr_filter_2_0;
 }
+
+#ifdef FEATURE_ML_LOCAL_PKT_CAPTURE
+/**
+ * dp_tx_mon_be_mode_set() - Set TX monitor mode
+ * @mon_pdev_be: monitor pdev object
+ * @mode: TX monitor mode
+ *
+ * Return: None
+ */
+static inline void dp_tx_mon_be_mode_set(struct dp_mon_pdev_be *mon_pdev_be,
+					 enum dp_tx_monitor_mode mode)
+{
+	struct dp_pdev_tx_monitor_be *tx_mon_be;
+	uint8_t mac_id = 0;
+
+	for (mac_id = 0; mac_id < MAX_NUM_LMAC_HW; mac_id++) {
+		tx_mon_be = dp_mon_pdev_get_tx_mon(mon_pdev_be, mac_id);
+		tx_mon_be->mode = mode;
+	}
+}
+#else
+static inline void dp_tx_mon_be_mode_set(struct dp_mon_pdev_be *mon_pdev_be,
+					 enum dp_tx_monitor_mode mode)
+{
+	struct dp_pdev_tx_monitor_be *tx_mon_be;
+
+	tx_mon_be = &mon_pdev_be->tx_monitor_be;
+	tx_mon_be->mode = TX_MON_BE_FULL_CAPTURE;
+}
+#endif
+
+#if defined(WLAN_FEATURE_LOCAL_PKT_CAPTURE) && \
+defined(WLAN_PKT_CAPTURE_TX_2_0)
+void dp_mon_filter_setup_local_pkt_capture_tx(struct dp_pdev *pdev)
+{
+	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
+	enum dp_mon_filter_mode mode = DP_MON_FILTER_MONITOR_MODE;
+	enum dp_mon_filter_srng_type srng_type =
+				DP_MON_FILTER_SRNG_TYPE_TXMON_DEST;
+	struct dp_mon_pdev_be *mon_pdev_be = NULL;
+	struct dp_mon_filter_be filter = {0};
+	struct htt_tx_ring_tlv_filter *tx_tlv_filter = &filter.tx_tlv_filter;
+
+	mon_pdev_be = dp_get_be_mon_pdev_from_dp_mon_pdev(mon_pdev);
+	dp_tx_mon_be_mode_set(mon_pdev_be, TX_MON_BE_FULL_CAPTURE);
+	mon_pdev_be->tx_mon_mode = 1;
+	mon_pdev_be->tx_mon_filter_length = DMA_LENGTH_256B;
+
+	filter.tx_valid = true;
+	tx_tlv_filter->enable = 1;
+	dp_tx_mon_filter_set_downstream_tlvs(tx_tlv_filter);
+	dp_tx_mon_filter_set_upstream_tlvs(tx_tlv_filter);
+	dp_tx_mon_filter_set_word_mask(pdev, tx_tlv_filter);
+
+	if (mon_pdev->fp_mgmt_filter) {
+		tx_tlv_filter->mgmt_filter = FILTER_MGMT_ALL;
+		tx_tlv_filter->mgmt_mpdu_end = 1;
+		tx_tlv_filter->mgmt_msdu_end = 1;
+		tx_tlv_filter->mgmt_msdu_start = 1;
+		tx_tlv_filter->mgmt_mpdu_start = 1;
+		tx_tlv_filter->mgmt_mpdu_log = 1;
+		tx_tlv_filter->mgmt_dma_length = DMA_LENGTH_256B;
+	}
+
+	if (mon_pdev->fp_ctrl_filter) {
+		tx_tlv_filter->ctrl_filter = FILTER_CTRL_ALL;
+		tx_tlv_filter->ctrl_mpdu_end = 1;
+		tx_tlv_filter->ctrl_msdu_end = 1;
+		tx_tlv_filter->ctrl_msdu_start = 1;
+		tx_tlv_filter->ctrl_mpdu_start = 1;
+		tx_tlv_filter->ctrl_mpdu_log = 1;
+		tx_tlv_filter->ctrl_dma_length = DMA_LENGTH_256B;
+	}
+
+	if (mon_pdev->fp_data_filter) {
+		tx_tlv_filter->data_filter = FILTER_DATA_ALL;
+		tx_tlv_filter->data_mpdu_end = 1;
+		tx_tlv_filter->data_msdu_end = 1;
+		tx_tlv_filter->data_msdu_start = 1;
+		tx_tlv_filter->data_mpdu_start = 1;
+		tx_tlv_filter->data_mpdu_log = 1;
+		tx_tlv_filter->data_dma_length = DMA_LENGTH_256B;
+	}
+
+	dp_mon_filter_show_tx_filter_be(mode, &filter);
+	mon_pdev_be->filter_be[mode][srng_type] = filter;
+}
+
+void dp_mon_filter_reset_local_pkt_capture_tx(struct dp_pdev *pdev)
+{
+	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
+	enum dp_mon_filter_mode mode = DP_MON_FILTER_MONITOR_MODE;
+	struct dp_mon_filter_be filter = {0};
+	enum dp_mon_filter_srng_type srng_type =
+				DP_MON_FILTER_SRNG_TYPE_TXMON_DEST;
+	struct dp_mon_pdev_be *mon_pdev_be = NULL;
+
+	mon_pdev_be = dp_get_be_mon_pdev_from_dp_mon_pdev(mon_pdev);
+	dp_tx_mon_be_mode_set(mon_pdev_be, TX_MON_BE_DISABLE);
+	mon_pdev_be->tx_mon_mode = 0;
+	filter.tx_valid = true;
+	mon_pdev_be->filter_be[mode][srng_type] = filter;
+}
+#endif /* WLAN_FEATURE_LOCAL_PKT_CAPTURE && WLAN_PKT_CAPTURE_TX_2_0 */
 #endif

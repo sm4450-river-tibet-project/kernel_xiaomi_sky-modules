@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2019, 2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -70,7 +70,7 @@ enum {
 /* The following would span more than one octet
  * when 160MHz BW defined for VHT
  * Also it's important to maintain the ordering of this enum
- * else it would break other rate adapation functions
+ * else it would break other rate adaptation functions
  */
 
 enum DP_CMN_RATECODE_PREAM_TYPE {
@@ -6537,6 +6537,9 @@ dp_getrateindex(uint32_t gi, uint16_t mcs, uint8_t nss, uint8_t preamble,
 	/* For error case, where idx exceeds boundary limit */
 	*ratecode = 0;
 	mod = dp_getmodulation(preamble, bw, punc_bw);
+	if (mod >= DP_CMN_MOD_IEEE80211_T_MAX_PHY)
+		goto done;
+
 	rc = mcs;
 
 	/* get the base of corresponding rate table  entry */
@@ -6607,6 +6610,9 @@ dp_getrateindex(uint32_t gi, uint16_t mcs, uint8_t nss, uint8_t preamble,
 	/* For error case, where idx exceeds boundary limit */
 	*ratecode = 0;
 	mod = dp_getmodulation(preamble, bw, punc_bw);
+	if (mod >= DP_CMN_MOD_IEEE80211_T_MAX_PHY)
+		goto done;
+
 	rc = mcs;
 
 	/* get the base of corresponding rate table  entry */
@@ -7001,7 +7007,7 @@ qdf_export_symbol(dp_get_supported_rates);
  */
 int dp_get_kbps_to_mcs(int kbps_rate, int shortgi, int htflag)
 {
-	int i = 0, nss = 0, num_mcs = 0;
+	int i = 0, nss = 0, num_mcs = NUM_LEGACY_MCS;
 	int start_index = -1, end_index = -1;
 	int ratekbpssgi = 0, ratekbps = 0;
 
@@ -7011,21 +7017,14 @@ int dp_get_kbps_to_mcs(int kbps_rate, int shortgi, int htflag)
 	switch (htflag) {
 	/* 11b CCK Rates */
 	case DP_11B_CCK_RATE:
-		start_index = CCK_RATE_TABLE_INDEX;
-		end_index = CCK_RATE_TABLE_END_INDEX;
-		break;
-
+		fallthrough;
 	/* 11a OFDM Rates */
 	case DP_11A_OFDM_RATE:
-		start_index = OFDM_RATE_TABLE_INDEX;
-		end_index = OFDMA_RATE_TABLE_END_INDEX;
-		break;
-
+		fallthrough;
 	/* 11g CCK/OFDM Rates */
 	case DP_11G_CCK_OFDM_RATE:
-		start_index = CCK_RATE_TABLE_INDEX;
-		end_index = OFDMA_RATE_TABLE_END_INDEX;
-		break;
+	/* These rates dont have corresponding MCS, hence return 0 */
+		return 0;
 
 	/* HT rates only */
 	case DP_HT_RATE:
@@ -7151,7 +7150,7 @@ int dp_get_kbps_to_mcs(int kbps_rate, int shortgi, int htflag)
 int dp_get_kbps_to_mcs(int kbps_rate, int shortgi, int htflag,
 		       int nss, int ch_width);
 {
-	int i = 0, num_mcs = 0;
+	int i = 0, num_mcs = NUM_LEGACY_MCS;
 	int start_index = -1, end_index = -1;
 	int ratekbpssgi = 0, ratekbps = 0;
 

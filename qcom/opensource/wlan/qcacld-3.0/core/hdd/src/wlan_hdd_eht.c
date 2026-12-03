@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -16,7 +16,7 @@
  */
 
 /**
- * DOC : wlan_hdd_eht.c
+ * DOC: wlan_hdd_eht.c
  *
  * WLAN Host Device Driver file for 802.11be (Extremely High Throughput)
  * support.
@@ -46,50 +46,66 @@
 void hdd_update_tgt_eht_cap(struct hdd_context *hdd_ctx,
 			    struct wma_tgt_cfg *cfg)
 {
-	tDot11fIEeht_cap eht_cap_ini = {0};
-
+	sme_update_tgt_eht_cap(hdd_ctx->mac_handle, cfg);
 	ucfg_mlme_update_tgt_eht_cap(hdd_ctx->psoc, cfg);
-	sme_update_tgt_eht_cap(hdd_ctx->mac_handle, cfg, &eht_cap_ini);
 }
 
+/*
+ * Typical 802.11 Multi-Link element
+ * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ * | Elem ID | Elem Len |Elem ID Extn | MLink Ctrl | Common Info | Link Info |
+ * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *      1          1           1           2        Variable Len  Variable Len
+ */
 void wlan_hdd_get_mlo_link_id(struct hdd_beacon_data *beacon,
 			      uint8_t *link_id, uint8_t *num_link)
 {
-	const uint8_t *ie;
-	uint8_t len;
+	const uint8_t *mlie, *cmn_info_ie, *link_info_ie;
+	uint8_t total_len, cmn_info_len, link_info_len;
 	uint8_t link_len;
-	*num_link = 0;
 
-	ie = wlan_get_ext_ie_ptr_from_ext_id(MLO_IE_OUI_TYPE, MLO_IE_OUI_SIZE,
-					     beacon->tail, beacon->tail_len);
-	if (ie) {
-		hdd_debug("find a mlo ie in beacon data");
+	mlie = wlan_get_ext_ie_ptr_from_ext_id(MLO_IE_OUI_TYPE, MLO_IE_OUI_SIZE,
+					       beacon->tail, beacon->tail_len);
+	if (mlie) {
+		hdd_debug("ML IE found in beacon data");
 		*num_link = 1;
-		ie++; /* WLAN_MAC_EID_EXT */
-		len = *ie++; /* length */
-		ie++; /* MLO_IE_OUI_TYPE */
-		len--;
-		ie++; /* Multi-Link Control field 2octets */
-		ie++;
-		len--;
-		len--;
-		ie++; /* Common Info Length */
-		len--;
-		ie += QDF_MAC_ADDR_SIZE; /* mld mac addr */
-		len -= QDF_MAC_ADDR_SIZE;
-		*link_id = *ie++; /* link id */
-		len--;
-		while (len > 0) {
-			ie++; /* sub element ID */
-			len--;
-			link_len = *ie++; /* length of sub element ID */
-			len--;
-			ie += link_len;
-			len -= link_len;
+
+		mlie++; /* WLAN_MAC_EID_EXT */
+		total_len = *mlie++; /* length */
+
+		cmn_info_ie = mlie + 3;
+		cmn_info_len = *cmn_info_ie;
+
+		/* 802.11 Common info sub-element in Multi-link element
+		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+		 * |Cmn info Len |MLD MAC| Link ID | .....
+		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+		 *        1          6        0/1
+		 */
+
+		*link_id = *(cmn_info_ie + 1 + QDF_MAC_ADDR_SIZE);
+
+		/* Length of link info equal total length minus below:
+		 * 1-Byte Extn Ele ID
+		 * 2-Byte Multi link control
+		 * Length of Common info sub-element
+		 */
+
+		link_info_ie = cmn_info_ie + cmn_info_len;
+		link_info_len = total_len - cmn_info_len - 3;
+		while (link_info_len > 0) {
+			link_info_ie++;
+			link_info_len--;
+			/* length of sub element ID */
+			link_len = *link_info_ie++;
+			link_info_len--;
+			link_info_ie += link_len;
+			link_info_len -= link_len;
 			(*num_link)++;
 		}
 	} else {
-		hdd_debug("there is no mlo ie in beacon data");
+		*num_link = 0;
+		hdd_debug("ML IE not found in beacon data");
 	}
 }
 
@@ -112,6 +128,8 @@ hdd_update_wiphy_eht_caps_6ghz(struct hdd_context *hdd_ctx,
 		   hdd_ctx->wiphy->bands[HDD_NL80211_BAND_6GHZ];
 	uint8_t *phy_info =
 		    hdd_ctx->iftype_data_6g->eht_cap.eht_cap_elem.phy_cap_info;
+	struct ieee80211_sband_iftype_data *iftype_sta;
+	struct ieee80211_sband_iftype_data *iftype_ap;
 
 	if (!band_6g || !phy_info) {
 		hdd_debug("6ghz not supported in wiphy");
@@ -120,14 +138,18 @@ hdd_update_wiphy_eht_caps_6ghz(struct hdd_context *hdd_ctx,
 
 	hdd_ctx->iftype_data_6g->types_mask =
 		(BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_AP));
-	band_6g->n_iftype_data = 1;
+	band_6g->n_iftype_data = EHT_OPMODE_SUPPORTED;
 	band_6g->iftype_data = hdd_ctx->iftype_data_6g;
+	iftype_sta = hdd_ctx->iftype_data_6g;
+	iftype_ap = hdd_ctx->iftype_data_6g + 1;
+
 
 	hdd_ctx->iftype_data_6g->eht_cap.has_eht = eht_cap.present;
 	if (hdd_ctx->iftype_data_6g->eht_cap.has_eht &&
 	    !hdd_ctx->iftype_data_6g->he_cap.has_he) {
 		hdd_debug("6 GHz HE caps not present");
 		hdd_ctx->iftype_data_6g->eht_cap.has_eht = false;
+		band_6g->n_iftype_data = 1;
 		return;
 	}
 
@@ -139,25 +161,13 @@ hdd_update_wiphy_eht_caps_6ghz(struct hdd_context *hdd_ctx,
 
 	if (eht_cap.su_beamformee)
 		phy_info[0] |= IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMEE;
-}
 
-#ifdef CFG80211_RU_PUNCT_SUPPORT
-static void hdd_update_wiphy_punct_support(struct hdd_context *hdd_ctx)
-{
-	/*
-	 * ru_punct_supp_bw is the minimum BW of puncture.
-	 * If it is set to 80, then 160 and 320 puncture bandwidth will also be
-	 * supported in this case.
-	 * If it is set to 320, then only 320 puncture bandwidth is supported.
-	 */
-	hdd_ctx->wiphy->ru_punct_supp_bw = NL80211_RU_PUNCT_SUPP_BW_80;
-	hdd_debug("ru_punct_supp_bw: %d", hdd_ctx->wiphy->ru_punct_supp_bw);
+	qdf_mem_copy(iftype_ap, hdd_ctx->iftype_data_6g,
+		     sizeof(struct ieee80211_supported_band));
+
+	iftype_sta->types_mask = BIT(NL80211_IFTYPE_STATION);
+	iftype_ap->types_mask = BIT(NL80211_IFTYPE_AP);
 }
-#else
-static void hdd_update_wiphy_punct_support(struct hdd_context *hdd_ctx)
-{
-}
-#endif
 
 void hdd_update_wiphy_eht_cap(struct hdd_context *hdd_ctx)
 {
@@ -172,6 +182,8 @@ void hdd_update_wiphy_eht_cap(struct hdd_context *hdd_ctx)
 	uint8_t *phy_info_2g =
 		    hdd_ctx->iftype_data_2g->eht_cap.eht_cap_elem.phy_cap_info;
 	bool eht_capab;
+	struct ieee80211_sband_iftype_data *iftype_sta;
+	struct ieee80211_sband_iftype_data *iftype_ap;
 
 	hdd_enter();
 
@@ -183,13 +195,12 @@ void hdd_update_wiphy_eht_cap(struct hdd_context *hdd_ctx)
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 
-	if (eht_cap_cfg.present)
-		hdd_update_wiphy_punct_support(hdd_ctx);
-
 	if (band_2g) {
+		iftype_sta = hdd_ctx->iftype_data_2g;
+		iftype_ap = hdd_ctx->iftype_data_2g + 1;
 		hdd_ctx->iftype_data_2g->types_mask =
 			(BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_AP));
-		band_2g->n_iftype_data = 1;
+		band_2g->n_iftype_data = EHT_OPMODE_SUPPORTED;
 		band_2g->iftype_data = hdd_ctx->iftype_data_2g;
 
 		hdd_ctx->iftype_data_2g->eht_cap.has_eht = eht_cap_cfg.present;
@@ -197,6 +208,7 @@ void hdd_update_wiphy_eht_cap(struct hdd_context *hdd_ctx)
 		    !hdd_ctx->iftype_data_2g->he_cap.has_he) {
 			hdd_debug("2.4 GHz HE caps not present");
 			hdd_ctx->iftype_data_2g->eht_cap.has_eht = false;
+			band_2g->n_iftype_data = 1;
 			goto band_5ghz;
 		}
 
@@ -205,13 +217,21 @@ void hdd_update_wiphy_eht_cap(struct hdd_context *hdd_ctx)
 
 		if (eht_cap_cfg.su_beamformee)
 			phy_info_2g[0] |= IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMEE;
+
+		qdf_mem_copy(iftype_ap, hdd_ctx->iftype_data_2g,
+			     sizeof(struct ieee80211_supported_band));
+
+		iftype_sta->types_mask = BIT(NL80211_IFTYPE_STATION);
+		iftype_ap->types_mask = BIT(NL80211_IFTYPE_AP);
 	}
 
 band_5ghz:
 	if (band_5g) {
+		iftype_sta = hdd_ctx->iftype_data_5g;
+		iftype_ap = hdd_ctx->iftype_data_5g + 1;
 		hdd_ctx->iftype_data_5g->types_mask =
 			(BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_AP));
-		band_5g->n_iftype_data = 1;
+		band_5g->n_iftype_data = EHT_OPMODE_SUPPORTED;
 		band_5g->iftype_data = hdd_ctx->iftype_data_5g;
 
 		hdd_ctx->iftype_data_5g->eht_cap.has_eht = eht_cap_cfg.present;
@@ -219,6 +239,7 @@ band_5ghz:
 		    !hdd_ctx->iftype_data_5g->he_cap.has_he) {
 			hdd_debug("5 GHz HE caps not present");
 			hdd_ctx->iftype_data_5g->eht_cap.has_eht = false;
+			band_5g->n_iftype_data = 1;
 			goto band_6ghz;
 		}
 
@@ -227,6 +248,12 @@ band_5ghz:
 
 		if (eht_cap_cfg.su_beamformee)
 			phy_info_5g[0] |= IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMEE;
+
+		qdf_mem_copy(iftype_ap, hdd_ctx->iftype_data_5g,
+			     sizeof(struct ieee80211_supported_band));
+
+		iftype_sta->types_mask = BIT(NL80211_IFTYPE_STATION);
+		iftype_ap->types_mask = BIT(NL80211_IFTYPE_AP);
 	}
 
 band_6ghz:
@@ -242,7 +269,7 @@ int hdd_set_11be_rate_code(struct hdd_adapter *adapter, uint16_t rate_code)
 	struct sap_config *sap_config = NULL;
 
 	if (adapter->device_mode == QDF_SAP_MODE)
-		sap_config = &adapter->session.ap.sap_config;
+		sap_config = &adapter->deflink->session.ap.sap_config;
 
 	if (!sap_config) {
 		if (!sme_is_feature_supported_by_fw(DOT11BE)) {
@@ -268,8 +295,8 @@ int hdd_set_11be_rate_code(struct hdd_adapter *adapter, uint16_t rate_code)
 	hdd_debug("SET_11BE_RATE rate_code %d rix %d preamble %x nss %d",
 		  rate_code, rix, preamble, nss);
 
-	ret = wma_cli_set_command(adapter->vdev_id,
-				  WMI_VDEV_PARAM_FIXED_RATE,
+	ret = wma_cli_set_command(adapter->deflink->vdev_id,
+				  wmi_vdev_param_fixed_rate,
 				  rate_code, VDEV_CMD);
 
 	return ret;
@@ -327,7 +354,6 @@ void wlan_hdd_fill_os_eht_rateflags(struct rate_info *os_rate,
 	}
 }
 
-#ifdef FEATURE_RX_LINKSPEED_ROAM_TRIGGER
 void
 wlan_hdd_refill_os_eht_rateflags(struct rate_info *os_rate, uint8_t preamble)
 {
@@ -343,5 +369,4 @@ wlan_hdd_refill_os_eht_bw(struct rate_info *os_rate, enum rx_tlv_bw bw)
 	else
 		os_rate->bw = RATE_INFO_BW_20; /* Invalid bw: set 20M */
 }
-#endif
 #endif

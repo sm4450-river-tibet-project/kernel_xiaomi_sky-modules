@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,7 +18,7 @@
  */
 
 /**
- * wlan_hdd_tsf.c - WLAN Host Device Driver tsf related implementation
+ * DOC: wlan_hdd_tsf.c - WLAN Host Device Driver tsf related implementation
  */
 
 #include "osif_sync.h"
@@ -28,6 +28,8 @@
 #include "wlan_fwol_ucfg_api.h"
 #include <qca_vendor.h>
 #include <linux/errqueue.h>
+#include "wlan_hdd_ll_lt_sap.h"
+
 #if defined(WLAN_FEATURE_TSF_PLUS_EXT_GPIO_IRQ) || \
 	defined(WLAN_FEATURE_TSF_PLUS_EXT_GPIO_SYNC) || \
 	defined(WLAN_FEATURE_TSF_ACCURACY)
@@ -35,7 +37,7 @@
 #endif
 
 #include "ol_txrx_api.h"
-#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+#ifdef WLAN_FEATURE_TSF_AUTO_REPORT
 #include <cdp_txrx_ctrl.h>
 #endif
 
@@ -94,9 +96,8 @@ struct hdd_tsf_report {
 
 /**
  * enum hdd_tsf_op_result - result of tsf operation
- *
- * HDD_TSF_OP_SUCC:  succeed
- * HDD_TSF_OP_FAIL:  fail
+ * @HDD_TSF_OP_SUCC:  succeed
+ * @HDD_TSF_OP_FAIL:  fail
  */
 enum hdd_tsf_op_result {
 	HDD_TSF_OP_SUCC,
@@ -112,13 +113,13 @@ enum hdd_tsf_op_result {
 static inline void hdd_set_th_sync_status(struct hdd_adapter *adapter,
 					  bool initialized)
 {
-	qdf_atomic_set(&adapter->tsf_sync_ready_flag,
+	qdf_atomic_set(&adapter->tsf.tsf_sync_ready_flag,
 		       (initialized ? 1 : 0));
 }
 
 static inline bool hdd_get_th_sync_status(struct hdd_adapter *adapter)
 {
-	return qdf_atomic_read(&adapter->tsf_sync_ready_flag) != 0;
+	return qdf_atomic_read(&adapter->tsf.tsf_sync_ready_flag) != 0;
 }
 
 #else
@@ -131,21 +132,21 @@ static inline bool hdd_get_th_sync_status(struct hdd_adapter *adapter)
 static
 enum hdd_tsf_get_state hdd_tsf_check_conn_state(struct hdd_adapter *adapter)
 {
+	enum QDF_OPMODE mode;
 	enum hdd_tsf_get_state ret = TSF_RETURN;
 
-	if (adapter->device_mode == QDF_STA_MODE ||
-			adapter->device_mode == QDF_P2P_CLIENT_MODE) {
-		if (!hdd_cm_is_vdev_associated(adapter)) {
-			hdd_err("failed to cap tsf, not connect with ap");
-			ret = TSF_STA_NOT_CONNECTED_NO_TSF;
-		}
-	} else if ((adapter->device_mode == QDF_SAP_MODE ||
-				adapter->device_mode == QDF_P2P_GO_MODE) &&
-			!(test_bit(SOFTAP_BSS_STARTED,
-					&adapter->event_flags))) {
+	mode = adapter->device_mode;
+
+	if (!test_bit(SOFTAP_BSS_STARTED, &adapter->deflink->link_flags) &&
+	    (mode == QDF_SAP_MODE || mode == QDF_P2P_GO_MODE)) {
 		hdd_err("Soft AP / P2p GO not beaconing");
 		ret = TSF_SAP_NOT_STARTED_NO_TSF;
+	} else if (!hdd_cm_is_vdev_associated(adapter->deflink) &&
+		   (mode == QDF_STA_MODE || mode == QDF_P2P_CLIENT_MODE)) {
+		hdd_err("failed to cap tsf, not connect with ap");
+		ret = TSF_STA_NOT_CONNECTED_NO_TSF;
 	}
+
 	return ret;
 }
 
@@ -164,7 +165,7 @@ static bool hdd_tsf_is_initialized(struct hdd_adapter *adapter)
 		return false;
 	}
 
-	if (!qdf_atomic_read(&hddctx->tsf_ready_flag) ||
+	if (!qdf_atomic_read(&hddctx->tsf.tsf_ready_flag) ||
 	    !hdd_get_th_sync_status(adapter)) {
 		hdd_err("TSF is not initialized");
 		return false;
@@ -210,9 +211,9 @@ static int hdd_tsf_reset_gpio(struct hdd_adapter *adapter)
 {
 	int ret;
 
-	ret = wma_cli_set_command((int)adapter->vdev_id,
+	ret = wma_cli_set_command((int)adapter->deflink->vdev_id,
 				  (int)GEN_PARAM_RESET_TSF_GPIO,
-				  adapter->vdev_id,
+				  adapter->deflink->vdev_id,
 				  GEN_CMD);
 
 	if (ret != 0) {
@@ -319,6 +320,17 @@ bool hdd_tsf_is_tsf64_tx_set(struct hdd_context *hdd)
 		return false;
 }
 
+bool hdd_tsf_is_time_sync_enabled_cfg(struct hdd_context *hdd_ctx)
+{
+	uint32_t tsf_ptp_options;
+
+	if (hdd_ctx && QDF_IS_STATUS_SUCCESS(
+	    ucfg_fwol_get_tsf_ptp_options(hdd_ctx->psoc, &tsf_ptp_options)))
+		return tsf_ptp_options & CFG_SET_TSF_PTP_SYNC_PERIOD;
+	else
+		return false;
+}
+
 static bool hdd_is_tsf_sync_enabled(struct hdd_context *hdd)
 {
 	bool is_tsf_sync_enable;
@@ -332,7 +344,7 @@ static bool hdd_is_tsf_sync_enabled(struct hdd_context *hdd)
 
 void hdd_update_dynamic_tsf_sync(struct hdd_adapter *adapter)
 {
-	adapter->enable_dynamic_tsf_sync =
+	adapter->tsf.enable_dynamic_tsf_sync =
 			hdd_is_tsf_sync_enabled(adapter->hdd_ctx);
 }
 #else
@@ -359,16 +371,16 @@ static uint32_t
 hdd_wlan_retry_tsf_cap(struct hdd_adapter *adapter)
 {
 	struct hdd_context *hddctx;
-	int count = adapter->continuous_cap_retry_count;
+	int count = adapter->tsf.continuous_cap_retry_count;
 
 	hddctx = WLAN_HDD_GET_CTX(adapter);
 	if (count == MAX_CONTINUOUS_RETRY_CNT) {
 		hdd_debug("Max retry count reached");
 		return 0;
 	}
-	qdf_atomic_set(&hddctx->cap_tsf_flag, 0);
+	qdf_atomic_set(&hddctx->tsf.cap_tsf_flag, 0);
 	count++;
-	adapter->continuous_cap_retry_count = count;
+	adapter->tsf.continuous_cap_retry_count = count;
 	return (count * WLAN_HDD_CAPTURE_TSF_REQ_TIMEOUT_MS);
 }
 
@@ -376,14 +388,14 @@ static void
 hdd_wlan_restart_tsf_cap(struct hdd_adapter *adapter)
 {
 	struct hdd_context *hddctx;
-	int count = adapter->continuous_cap_retry_count;
+	int count = adapter->tsf.continuous_cap_retry_count;
 
 	hddctx = WLAN_HDD_GET_CTX(adapter);
 	if (count == MAX_CONTINUOUS_RETRY_CNT) {
 		hdd_debug("Restart TSF CAP");
-		qdf_atomic_set(&hddctx->cap_tsf_flag, 0);
-		adapter->continuous_cap_retry_count = 0;
-		qdf_mc_timer_start(&adapter->host_target_sync_timer,
+		qdf_atomic_set(&hddctx->tsf.cap_tsf_flag, 0);
+		adapter->tsf.continuous_cap_retry_count = 0;
+		qdf_mc_timer_start(&adapter->tsf.host_target_sync_timer,
 				   WLAN_HDD_CAPTURE_TSF_INIT_INTERVAL_MS);
 	}
 }
@@ -431,39 +443,38 @@ void hdd_tsf_ext_gpio_sync_work(void *data)
 	usleep_range(50, 100);
 	gpio_set_value(tsf_sync_gpio_pin, OUTPUT_LOW);
 
-	status = wma_cli_set_command((int)adapter->vdev_id,
+	status = wma_cli_set_command((int)adapter->deflink->vdev_id,
 				     (int)GEN_PARAM_CAPTURE_TSF,
-				     adapter->vdev_id, GEN_CMD);
+				     adapter->deflink->vdev_id, GEN_CMD);
 	if (status != QDF_STATUS_SUCCESS) {
 		hdd_err("cap tsf fail");
-		qdf_mc_timer_stop(&adapter->host_capture_req_timer);
-		qdf_mc_timer_destroy(&adapter->host_capture_req_timer);
+		qdf_mc_timer_stop(&adapter->tsf.host_capture_req_timer);
 	}
 }
 
 static void
 hdd_tsf_gpio_sync_work_init(struct hdd_adapter *adapter)
 {
-	qdf_create_work(0, &adapter->gpio_tsf_sync_work,
+	qdf_create_work(0, &adapter->tsf.gpio_tsf_sync_work,
 			hdd_tsf_ext_gpio_sync_work, adapter);
 }
 
 static void
 hdd_tsf_gpio_sync_work_deinit(struct hdd_adapter *adapter)
 {
-	qdf_destroy_work(0, &adapter->gpio_tsf_sync_work);
+	qdf_destroy_work(0, &adapter->tsf.gpio_tsf_sync_work);
 }
 
 static void
 hdd_tsf_stop_ext_gpio_sync(struct hdd_adapter *adapter)
 {
-	qdf_cancel_work(&adapter->gpio_tsf_sync_work);
+	qdf_cancel_work(&adapter->tsf.gpio_tsf_sync_work);
 }
 
 static void
 hdd_tsf_start_ext_gpio_sync(struct hdd_adapter *adapter)
 {
-	qdf_sched_work(0, &adapter->gpio_tsf_sync_work);
+	qdf_sched_work(0, &adapter->tsf.gpio_tsf_sync_work);
 }
 
 static bool hdd_tsf_cap_sync_send(struct hdd_adapter *adapter)
@@ -550,16 +561,15 @@ hdd_capture_tsf_internal_via_wmi(struct hdd_adapter *adapter, uint32_t *buf,
 	int ret;
 	struct hdd_context *hddctx = adapter->hdd_ctx;
 
-	ret = wma_cli_set_command((int)adapter->vdev_id,
+	ret = wma_cli_set_command((int)adapter->deflink->vdev_id,
 				  (int)GEN_PARAM_CAPTURE_TSF,
-				  adapter->vdev_id, GEN_CMD);
+				  adapter->deflink->vdev_id, GEN_CMD);
 	if (ret != QDF_STATUS_SUCCESS) {
 		hdd_err("cap tsf fail");
 		buf[0] = TSF_CAPTURE_FAIL;
-		hddctx->cap_tsf_context = NULL;
-		qdf_atomic_set(&hddctx->cap_tsf_flag, 0);
-		qdf_mc_timer_stop(&adapter->host_capture_req_timer);
-		qdf_mc_timer_destroy(&adapter->host_capture_req_timer);
+		hddctx->tsf.cap_tsf_context = NULL;
+		qdf_atomic_set(&hddctx->tsf.cap_tsf_flag, 0);
+		qdf_mc_timer_stop(&adapter->tsf.host_capture_req_timer);
 	}
 	return HDD_TSF_OP_SUCC;
 }
@@ -580,22 +590,20 @@ static inline void wlan_hdd_tsf_reg_update_details(struct hdd_adapter *adapter,
 
 static inline int hdd_tsf_reg_is_details_valid(struct hdd_adapter *adapter)
 {
-	return qdf_atomic_read(&adapter->tsf_details_valid);
+	return qdf_atomic_read(&adapter->tsf.tsf_details_valid);
 }
 
 static inline void
 wlan_hdd_tsf_reg_update_details(struct hdd_adapter *adapter, struct stsf *ptsf)
 {
-	if (!qdf_atomic_read(&adapter->tsf_details_valid)) {
-		if (ptsf->tsf_id_valid) {
-			adapter->tsf_id = ptsf->tsf_id;
-			adapter->tsf_mac_id = ptsf->mac_id;
-			qdf_atomic_set(&adapter->tsf_details_valid, 1);
-		}
+	if (ptsf->tsf_id_valid) {
+		adapter->tsf.tsf_id = ptsf->tsf_id;
+		adapter->tsf.tsf_mac_id = ptsf->mac_id;
+		qdf_atomic_set(&adapter->tsf.tsf_details_valid, 1);
 	}
-	hdd_info("tsf_id %u tsf_id_valid %u mac_id %u mac_id_valid %u",
-		 ptsf->tsf_id, ptsf->tsf_id_valid, ptsf->mac_id,
-		 ptsf->mac_id_valid);
+	hdd_debug("vdev_id %u tsf_id %u tsf_id_valid %u mac_id %u",
+		  adapter->deflink->vdev_id, ptsf->tsf_id, ptsf->tsf_id_valid,
+		  ptsf->mac_id);
 }
 
 static inline
@@ -632,7 +640,7 @@ static enum hdd_tsf_op_result
 wlan_hdd_tsf_reg_process_report(struct hdd_adapter *adapter,
 				struct hdd_tsf_report *tsf_report)
 {
-	QDF_STATUS status;
+	struct hdd_vdev_tsf *tsf;
 	QDF_TIMER_STATE capture_req_timer_status;
 	qdf_mc_timer_t *capture_timer;
 
@@ -646,9 +654,10 @@ wlan_hdd_tsf_reg_process_report(struct hdd_adapter *adapter,
 		return HDD_TSF_OP_FAIL;
 	}
 
-	hdd_info("device_mode is %d", adapter->device_mode);
+	hdd_debug("device_mode is %d", adapter->device_mode);
 
-	capture_timer = &adapter->host_capture_req_timer;
+	tsf = &adapter->tsf;
+	capture_timer = &tsf->host_capture_req_timer;
 	capture_req_timer_status =
 		qdf_mc_timer_get_current_state(capture_timer);
 	if (capture_req_timer_status == QDF_TIMER_STATE_UNUSED) {
@@ -657,17 +666,14 @@ wlan_hdd_tsf_reg_process_report(struct hdd_adapter *adapter,
 	}
 
 	qdf_mc_timer_stop(capture_timer);
-	status = qdf_mc_timer_destroy(capture_timer);
-	if (status != QDF_STATUS_SUCCESS)
-		hdd_warn("destroy cap req timer fail, ret: %d", status);
-
-	adapter->cur_target_time = tsf_report->tsf;
-	adapter->cur_tsf_sync_soc_time = tsf_report->tsf_sync_soc_time *
+	tsf->cur_target_time = tsf_report->tsf;
+	tsf->cur_tsf_sync_soc_time = tsf_report->tsf_sync_soc_time *
 						NSEC_PER_USEC;
 
 	qdf_event_set(&tsf_sync_get_completion_evt);
-	hdd_update_tsf(adapter, adapter->cur_target_time);
-	hdd_info("vdev id=%u, tsf=%llu", adapter->vdev_id, tsf_report->tsf);
+	hdd_update_tsf(adapter, tsf->cur_target_time);
+	hdd_debug("vdev id=%u, tsf=%llu", adapter->deflink->vdev_id,
+		  tsf_report->tsf);
 	return HDD_TSF_OP_SUCC;
 }
 
@@ -683,9 +689,9 @@ hdd_capture_tsf_internal_via_reg(struct hdd_adapter *adapter, uint32_t *buf,
 	}
 
 	qdf_mem_zero(&tsf_report, sizeof(tsf_report));
-	tsf_report.vdev_id = adapter->vdev_id;
-	tsf_report.tsf_id = adapter->tsf_id;
-	tsf_report.mac_id = adapter->tsf_mac_id;
+	tsf_report.vdev_id = adapter->deflink->vdev_id;
+	tsf_report.tsf_id = adapter->tsf.tsf_id;
+	tsf_report.mac_id = adapter->tsf.tsf_mac_id;
 
 	if (wlan_hdd_tsf_reg_get(adapter, &tsf_report)) {
 		hdd_warn("Unable to get tsf report");
@@ -699,7 +705,7 @@ static inline
 enum hdd_tsf_op_result _hdd_capture_tsf_internal(struct hdd_adapter *adapter,
 						 uint32_t *buf, int len)
 {
-	if (!qdf_atomic_read(&adapter->tsf_details_valid))
+	if (!qdf_atomic_read(&adapter->tsf.tsf_details_valid))
 		return hdd_capture_tsf_internal_via_wmi(adapter, buf, len);
 	else
 		return hdd_capture_tsf_internal_via_reg(adapter, buf, len);
@@ -742,24 +748,21 @@ static enum hdd_tsf_op_result hdd_capture_tsf_internal(
 	if (buf[0] != TSF_RETURN)
 		return HDD_TSF_OP_SUCC;
 
-	if (qdf_atomic_inc_return(&hddctx->cap_tsf_flag) > 1) {
+	if (qdf_atomic_inc_return(&hddctx->tsf.cap_tsf_flag) > 1) {
 		hdd_err("current in capture state");
 		buf[0] = TSF_CURRENT_IN_CAP_STATE;
 		return HDD_TSF_OP_SUCC;
 	}
 
 	/* record adapter for cap_tsf_irq_handler  */
-	hddctx->cap_tsf_context = adapter;
+	hddctx->tsf.cap_tsf_context = adapter;
 
-	hdd_info("+ioctl issue cap tsf cmd");
-	cap_timer = &adapter->host_capture_req_timer;
-	qdf_mc_timer_init(cap_timer, QDF_TIMER_TYPE_SW,
-			  hdd_capture_req_timer_expired_handler,
-			  (void *)adapter);
+	hdd_debug("+ioctl issue cap tsf cmd");
+	cap_timer = &adapter->tsf.host_capture_req_timer;
 	qdf_mc_timer_start(cap_timer, WLAN_HDD_CAPTURE_TSF_REQ_TIMEOUT_MS);
 
 	/* Reset TSF value for new capture */
-	adapter->cur_target_time = 0;
+	adapter->tsf.cur_target_time = 0;
 
 	buf[0] = TSF_RETURN;
 
@@ -767,7 +770,7 @@ static enum hdd_tsf_op_result hdd_capture_tsf_internal(
 		return HDD_TSF_OP_SUCC;
 
 	ret = _hdd_capture_tsf_internal(adapter, buf, len);
-	hdd_info("-ioctl return cap tsf cmd");
+	hdd_debug("-ioctl return cap tsf cmd");
 
 	return ret;
 }
@@ -799,21 +802,21 @@ static enum hdd_tsf_op_result hdd_indicate_tsf_internal(
 	if (tsf_op_resp->status != TSF_RETURN)
 		return HDD_TSF_OP_SUCC;
 
-	if (adapter->cur_target_time == 0) {
+	if (adapter->tsf.cur_target_time == 0) {
 		hdd_info("TSF value not received");
 		tsf_op_resp->status = TSF_NOT_RETURNED_BY_FW;
 		return HDD_TSF_OP_SUCC;
 	}
 
 	tsf_op_resp->status = TSF_RETURN;
-	tsf_op_resp->time = adapter->cur_target_time;
-	tsf_op_resp->soc_time = adapter->cur_tsf_sync_soc_time;
+	tsf_op_resp->time = adapter->tsf.cur_target_time;
+	tsf_op_resp->soc_time = adapter->tsf.cur_tsf_sync_soc_time;
 
-	if (!qdf_atomic_read(&hddctx->cap_tsf_flag)) {
-		hdd_info("old: status=%u, tsf_time=%llu, tsf_soc_time=%llu",
-			 tsf_op_resp->status,
-			 tsf_op_resp->time,
-			 tsf_op_resp->soc_time);
+	if (!qdf_atomic_read(&hddctx->tsf.cap_tsf_flag)) {
+		hdd_debug("old: status=%u, tsf_time=%llu, tsf_soc_time=%llu",
+			  tsf_op_resp->status,
+			  tsf_op_resp->time,
+			  tsf_op_resp->soc_time);
 		return HDD_TSF_OP_SUCC;
 	}
 
@@ -823,12 +826,12 @@ static enum hdd_tsf_op_result hdd_indicate_tsf_internal(
 		tsf_op_resp->status = TSF_RESET_GPIO_FAIL;
 		return HDD_TSF_OP_SUCC;
 	}
-	hddctx->cap_tsf_context = NULL;
-	qdf_atomic_set(&hddctx->cap_tsf_flag, 0);
-	hdd_info("get tsf cmd,status=%u, tsf_time=%llu, tsf_soc_time=%llu",
-		 tsf_op_resp->status,
-							tsf_op_resp->time,
-							tsf_op_resp->soc_time);
+	hddctx->tsf.cap_tsf_context = NULL;
+	qdf_atomic_set(&hddctx->tsf.cap_tsf_flag, 0);
+	hdd_debug("get tsf cmd,status=%u, tsf_time=%llu, tsf_soc_time=%llu",
+		  tsf_op_resp->status,
+		  tsf_op_resp->time,
+		  tsf_op_resp->soc_time);
 
 	return HDD_TSF_OP_SUCC;
 }
@@ -852,12 +855,10 @@ static enum hdd_tsf_op_result hdd_indicate_tsf_internal(
 #define CAP_TSF_TIMER_FIX_SEC 1
 
 /**
- * TS_STATUS - timestamp status
- *
- * HDD_TS_STATUS_WAITING:  one of the stamp-pair
- *    is not updated
- * HDD_TS_STATUS_READY:  valid tstamp-pair
- * HDD_TS_STATUS_INVALID: invalid tstamp-pair
+ * enum hdd_ts_status - timestamp status
+ * @HDD_TS_STATUS_WAITING:  one of the stamp-pair is not updated
+ * @HDD_TS_STATUS_READY:  valid tstamp-pair
+ * @HDD_TS_STATUS_INVALID: invalid tstamp-pair
  */
 enum hdd_ts_status {
 	HDD_TS_STATUS_WAITING,
@@ -876,7 +877,7 @@ enum hdd_tsf_op_result __hdd_start_tsf_sync(struct hdd_adapter *adapter)
 	}
 
 	hdd_tsf_gpio_sync_work_init(adapter);
-	ret = qdf_mc_timer_start(&adapter->host_target_sync_timer,
+	ret = qdf_mc_timer_start(&adapter->tsf.host_target_sync_timer,
 				 WLAN_HDD_CAPTURE_TSF_INIT_INTERVAL_MS);
 	if (ret != QDF_STATUS_SUCCESS && ret != QDF_STATUS_E_ALREADY) {
 		hdd_err("Failed to start timer, ret: %d", ret);
@@ -898,15 +899,22 @@ enum hdd_tsf_op_result __hdd_stop_tsf_sync(struct hdd_adapter *adapter)
 	}
 
 	if (!hdd_get_th_sync_status(adapter)) {
-		hdd_err("Host Target sync has not initialized");
+		hdd_debug("Host Target sync has not initialized");
 		return HDD_TSF_OP_SUCC;
 	}
 
-	ret = qdf_mc_timer_stop(&adapter->host_target_sync_timer);
+	ret = qdf_mc_timer_stop(&adapter->tsf.host_target_sync_timer);
 	if (ret != QDF_STATUS_SUCCESS) {
-		hdd_err("Failed to stop timer, ret: %d", ret);
+		hdd_err("Failed to stop target timer, ret: %d", ret);
 		return HDD_TSF_OP_FAIL;
 	}
+
+	ret = qdf_mc_timer_stop(&adapter->tsf.host_capture_req_timer);
+	if (ret != QDF_STATUS_SUCCESS) {
+		hdd_err("Failed to stop capture timer, ret: %d", ret);
+		return HDD_TSF_OP_FAIL;
+	}
+
 	hdd_tsf_stop_ext_gpio_sync(adapter);
 	hdd_tsf_gpio_sync_work_deinit(adapter);
 	return HDD_TSF_OP_SUCC;
@@ -914,12 +922,14 @@ enum hdd_tsf_op_result __hdd_stop_tsf_sync(struct hdd_adapter *adapter)
 
 static inline void hdd_reset_timestamps(struct hdd_adapter *adapter)
 {
-	qdf_spin_lock_bh(&adapter->host_target_sync_lock);
-	adapter->cur_host_time = 0;
-	adapter->cur_target_time = 0;
-	adapter->last_host_time = 0;
-	adapter->last_target_time = 0;
-	qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+	struct hdd_vdev_tsf *tsf = &adapter->tsf;
+
+	qdf_spin_lock_bh(&tsf->host_target_sync_lock);
+	tsf->cur_host_time = 0;
+	tsf->cur_target_time = 0;
+	tsf->last_host_time = 0;
+	tsf->last_target_time = 0;
+	qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 }
 
 /**
@@ -979,10 +989,10 @@ enum hdd_ts_status hdd_check_timestamp_status(
 	delta_ns = ((delta_target_time > delta_sync_time) ?
 			(delta_target_time - delta_sync_time) :
 			(delta_sync_time - delta_target_time));
-	hdd_warn("timestamps deviation - delta: %llu ns", delta_ns);
+	hdd_debug("timestamps deviation - delta: %llu ns", delta_ns);
 	/* the deviation should be smaller than a threshold */
 	if (!force_sync && delta_ns > MAX_ALLOWED_DEVIATION_NS) {
-		hdd_warn("Invalid timestamps - delta: %llu ns", delta_ns);
+		hdd_debug("Invalid timestamps - delta: %llu ns", delta_ns);
 		return HDD_TS_STATUS_INVALID;
 	}
 	return HDD_TS_STATUS_READY;
@@ -996,7 +1006,7 @@ static inline bool hdd_tsf_is_in_cap(struct hdd_adapter *adapter)
 	if (!hddctx)
 		return false;
 
-	return qdf_atomic_read(&hddctx->cap_tsf_flag) > 0;
+	return qdf_atomic_read(&hddctx->tsf.cap_tsf_flag) > 0;
 }
 
 /* define 64bit plus/minus to deal with overflow */
@@ -1044,24 +1054,26 @@ static inline int32_t hdd_get_hosttime_from_targettime(
 	struct hdd_adapter *adapter, uint64_t target_time,
 	uint64_t *host_time)
 {
+	struct hdd_vdev_tsf *tsf;
 	int32_t ret = -EINVAL;
 	int64_t delta32_target;
 	bool in_cap_state;
 	int64_t normal_interval_target;
 
 	in_cap_state = hdd_tsf_is_in_cap(adapter);
+	tsf = &adapter->tsf;
 
 	/*
 	 * To avoid check the lock when it's not capturing tsf
 	 * (the tstamp-pair won't be changed)
 	 */
 	if (in_cap_state)
-		qdf_spin_lock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_lock_bh(&tsf->host_target_sync_lock);
 
 	hdd_wlan_restart_tsf_cap(adapter);
 	/* at present, target_time is only 32bit in fact */
 	delta32_target = (int64_t)((target_time & U32_MAX) -
-			(adapter->last_target_time & U32_MAX));
+			(tsf->last_target_time & U32_MAX));
 
 	normal_interval_target = WLAN_HDD_CAPTURE_TSF_INTERVAL_SEC *
 		qdf_do_div(NSEC_PER_SEC, HOST_TO_TARGET_TIME_RATIO);
@@ -1073,12 +1085,12 @@ static inline int32_t hdd_get_hosttime_from_targettime(
 			(OVERFLOW_INDICATOR32 - normal_interval_target))
 		delta32_target -= OVERFLOW_INDICATOR32;
 
-	ret = hdd_64bit_plus(adapter->last_host_time,
+	ret = hdd_64bit_plus(tsf->last_host_time,
 			     HOST_TO_TARGET_TIME_RATIO * delta32_target,
 			     host_time);
 
 	if (in_cap_state)
-		qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	return ret;
 }
@@ -1087,31 +1099,33 @@ static inline int32_t hdd_get_targettime_from_hosttime(
 	struct hdd_adapter *adapter, uint64_t host_time,
 	uint64_t *target_time)
 {
+	struct hdd_vdev_tsf *tsf;
 	int32_t ret = -EINVAL;
 	bool in_cap_state;
 
 	if (!adapter || host_time == 0)
 		return ret;
 
+	tsf = &adapter->tsf;
 	in_cap_state = hdd_tsf_is_in_cap(adapter);
 	if (in_cap_state)
-		qdf_spin_lock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_lock_bh(&tsf->host_target_sync_lock);
 
-	if (host_time < adapter->last_host_time)
-		ret = hdd_uint64_minus(adapter->last_target_time,
-				       qdf_do_div(adapter->last_host_time -
+	if (host_time < tsf->last_host_time)
+		ret = hdd_uint64_minus(tsf->last_target_time,
+				       qdf_do_div(tsf->last_host_time -
 						  host_time,
 						  HOST_TO_TARGET_TIME_RATIO),
 				       target_time);
 	else
-		ret = hdd_uint64_plus(adapter->last_target_time,
+		ret = hdd_uint64_plus(tsf->last_target_time,
 				      qdf_do_div(host_time -
-						 adapter->last_host_time,
+						 tsf->last_host_time,
 						 HOST_TO_TARGET_TIME_RATIO),
 				      target_time);
 
 	if (in_cap_state)
-		qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	return ret;
 }
@@ -1135,41 +1149,43 @@ static inline int32_t hdd_get_soctime_from_tsf64time(
 	struct hdd_adapter *adapter, uint64_t tsf64_time,
 	uint64_t *soc_time)
 {
+	struct hdd_vdev_tsf *tsf;
 	int32_t ret = -EINVAL;
 	uint64_t delta64_tsf64time;
 	uint64_t delta64_soctime;
 	bool in_cap_state;
 
 	in_cap_state = hdd_tsf_is_in_cap(adapter);
+	tsf = &adapter->tsf;
 
 	/*
 	 * To avoid check the lock when it's not capturing tsf
 	 * (the tstamp-pair won't be changed)
 	 */
 	if (in_cap_state)
-		qdf_spin_lock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_lock_bh(&tsf->host_target_sync_lock);
 
 	/* at present, target_time is 64bit (g_tsf64), us*/
-	if (tsf64_time > adapter->last_target_global_tsf_time) {
+	if (tsf64_time > tsf->last_target_global_tsf_time) {
 		delta64_tsf64time = tsf64_time -
-				    adapter->last_target_global_tsf_time;
+				    tsf->last_target_global_tsf_time;
 		delta64_soctime = delta64_tsf64time * NSEC_PER_USEC;
 
 		/* soc_time (ns)*/
-		ret = hdd_uint64_plus(adapter->last_tsf_sync_soc_time,
+		ret = hdd_uint64_plus(tsf->last_tsf_sync_soc_time,
 				      delta64_soctime, soc_time);
 	} else {
-		delta64_tsf64time = adapter->last_target_global_tsf_time -
+		delta64_tsf64time = tsf->last_target_global_tsf_time -
 				    tsf64_time;
 		delta64_soctime = delta64_tsf64time * NSEC_PER_USEC;
 
 		/* soc_time (ns)*/
-		ret = hdd_uint64_minus(adapter->last_tsf_sync_soc_time,
+		ret = hdd_uint64_minus(tsf->last_tsf_sync_soc_time,
 				       delta64_soctime, soc_time);
 	}
 
 	if (in_cap_state)
-		qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	return ret;
 }
@@ -1190,34 +1206,36 @@ static inline int32_t
 hdd_get_tsftime_from_qtime(struct hdd_adapter *adapter, uint64_t qtime,
 			   uint64_t *tsf_time)
 {
+	struct hdd_vdev_tsf *tsf;
 	int32_t ret = -EINVAL;
 	uint64_t delta64_tsf64time, tsf_sync_qtime;
 	bool in_cap_state;
 
 	in_cap_state = hdd_tsf_is_in_cap(adapter);
+	tsf = &adapter->tsf;
 
 	/*
 	 * To avoid check the lock when it's not capturing tsf
 	 * (the tstamp-pair won't be changed)
 	 */
 	if (in_cap_state)
-		qdf_spin_lock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_lock_bh(&tsf->host_target_sync_lock);
 
-	tsf_sync_qtime = adapter->last_tsf_sync_soc_time;
+	tsf_sync_qtime = tsf->last_tsf_sync_soc_time;
 	tsf_sync_qtime = qdf_do_div(tsf_sync_qtime, NSEC_PER_USEC);
 
 	if (qtime > tsf_sync_qtime) {
 		delta64_tsf64time = qtime - tsf_sync_qtime;
-		ret = hdd_uint64_plus(adapter->last_target_time,
+		ret = hdd_uint64_plus(tsf->last_target_time,
 				      delta64_tsf64time, tsf_time);
 	} else {
 		delta64_tsf64time = tsf_sync_qtime - qtime;
-		ret = hdd_uint64_minus(adapter->last_target_time,
+		ret = hdd_uint64_minus(tsf->last_target_time,
 				       delta64_tsf64time, tsf_time);
 	}
 
 	if (in_cap_state)
-		qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+		qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	return ret;
 }
@@ -1284,8 +1302,8 @@ hdd_get_tsf_accuracy_context(struct hdd_adapter *adapter)
 		return NULL;
 	}
 
-	if (hddctx->tsf_accuracy_context &&
-	    hddctx->tsf_accuracy_context != adapter)
+	if (hddctx->tsf.tsf_accuracy_context &&
+	    hddctx->tsf.tsf_accuracy_context != adapter)
 		return NULL;
 
 	status = ucfg_fwol_get_tsf_accuracy_configs(hddctx->psoc, &configs);
@@ -1332,6 +1350,7 @@ static enum qdf_hrtimer_restart_status
 hdd_tsf_gpio_timer_expired_handler(qdf_hrtimer_data_t *arg)
 {
 	struct hdd_adapter *adapter;
+	struct hdd_vdev_tsf *tsf;
 	struct wlan_fwol_tsf_accuracy_configs *configs;
 	qdf_ktime_t cur_qtime, spin_until, next_ktime;
 	uint64_t qtime;
@@ -1340,8 +1359,12 @@ hdd_tsf_gpio_timer_expired_handler(qdf_hrtimer_data_t *arg)
 	uint32_t remaining_time_us;
 	uint32_t delta_interval_us;
 
-	adapter = container_of(arg, struct hdd_adapter,
+	tsf = qdf_container_of(arg, struct hdd_vdev_tsf,
 			       host_trigger_gpio_timer);
+	if (!tsf)
+		return QDF_HRTIMER_NORESTART;
+
+	adapter = qdf_container_of(tsf, struct hdd_adapter, tsf);
 
 	configs = hdd_get_tsf_accuracy_context(adapter);
 	if (!configs)
@@ -1408,7 +1431,8 @@ skip:
 		next_ktime = configs->pulse_interval_ms;
 	}
 end:
-	qdf_hrtimer_add_expires(&adapter->host_trigger_gpio_timer, next_ktime);
+	qdf_hrtimer_add_expires(&adapter->tsf.host_trigger_gpio_timer,
+				next_ktime);
 
 	return QDF_HRTIMER_RESTART;
 }
@@ -1437,7 +1461,7 @@ static void hdd_tsf_setup_gpio_toggle(struct hdd_adapter *adapter)
 	if (!configs)
 		return;
 
-	gtimer = &adapter->host_trigger_gpio_timer;
+	gtimer = &adapter->tsf.host_trigger_gpio_timer;
 
 	/* Get current System and TSF mapping */
 	cur_ktime = qdf_ktime_get();
@@ -1494,7 +1518,7 @@ static void hdd_tsf_regular_gpio_pulse_init(struct hdd_adapter *adapter)
 	if (!configs)
 		goto fail;
 
-	qdf_hrtimer_init(&adapter->host_trigger_gpio_timer,
+	qdf_hrtimer_init(&adapter->tsf.host_trigger_gpio_timer,
 			 hdd_tsf_gpio_timer_expired_handler,
 			 QDF_CLOCK_MONOTONIC, QDF_HRTIMER_MODE_ABS,
 			 QDF_CONTEXT_HARDWARE);
@@ -1515,7 +1539,7 @@ static void hdd_tsf_regular_gpio_pulse_init(struct hdd_adapter *adapter)
 			goto fail_free_gpio;
 	}
 
-	hddctx->tsf_accuracy_context = adapter;
+	hddctx->tsf.tsf_accuracy_context = adapter;
 	hdd_debug("TSF_Accuracy: Feature initialization success");
 	return;
 
@@ -1545,14 +1569,14 @@ static void hdd_tsf_regular_gpio_pulse_deinit(struct hdd_adapter *adapter)
 		return;
 	}
 
-	if (hddctx->tsf_accuracy_context != adapter)
+	if (hddctx->tsf.tsf_accuracy_context != adapter)
 		return;
 
 	configs = hdd_get_tsf_accuracy_context(adapter);
 	if (!configs)
 		return;
 
-	qdf_hrtimer_cancel(&adapter->host_trigger_gpio_timer);
+	qdf_hrtimer_cancel(&adapter->tsf.host_trigger_gpio_timer);
 
 	if (configs->periodic_pulse_gpio != TSF_GPIO_PIN_INVALID)
 		gpio_free(configs->periodic_pulse_gpio);
@@ -1561,7 +1585,7 @@ static void hdd_tsf_regular_gpio_pulse_deinit(struct hdd_adapter *adapter)
 		gpio_free(configs->sync_gpio);
 	}
 
-	hddctx->tsf_accuracy_context = NULL;
+	hddctx->tsf.tsf_accuracy_context = NULL;
 }
 #else
 static void hdd_tsf_setup_gpio_toggle(struct hdd_adapter *adapter)
@@ -1597,7 +1621,7 @@ static irqreturn_t hdd_tsf_captured_irq_handler(int irq, void *arg)
 	hdd_ctx = (struct hdd_context *)arg;
 	host_time = hdd_get_monotonic_host_time(hdd_ctx);
 
-	adapter = hdd_ctx->cap_tsf_context;
+	adapter = hdd_ctx->tsf.cap_tsf_context;
 	if (!adapter)
 		return IRQ_HANDLED;
 
@@ -1610,8 +1634,8 @@ static irqreturn_t hdd_tsf_captured_irq_handler(int irq, void *arg)
 	if (adapter->dev)
 		name = adapter->dev->name;
 
-	hdd_info("irq: %d - iface: %s - host_time: %llu",
-		 irq, (!name ? "none" : name), host_time);
+	hdd_debug("irq: %d - iface: %s - host_time: %llu",
+		  irq, (!name ? "none" : name), host_time);
 
 	return IRQ_HANDLED;
 }
@@ -1622,6 +1646,7 @@ void hdd_capture_req_timer_expired_handler(void *arg)
 {
 	struct hdd_adapter *adapter;
 	struct hdd_context *hdd_ctx;
+	struct hdd_vdev_tsf *tsf;
 	QDF_TIMER_STATE capture_req_timer_status;
 	qdf_mc_timer_t *sync_timer;
 	int interval;
@@ -1636,27 +1661,25 @@ void hdd_capture_req_timer_expired_handler(void *arg)
 		hdd_warn("invalid hdd context");
 		return;
 	}
-
+	tsf = &adapter->tsf;
 	if (!hdd_tsf_is_initialized(adapter)) {
-		qdf_mc_timer_destroy(&adapter->host_capture_req_timer);
 		hdd_warn("tsf not init");
 		return;
 	}
 
-	qdf_spin_lock_bh(&adapter->host_target_sync_lock);
-	adapter->cur_host_time = 0;
-	adapter->cur_target_time = 0;
-	qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+	qdf_spin_lock_bh(&tsf->host_target_sync_lock);
+	tsf->cur_host_time = 0;
+	tsf->cur_target_time = 0;
+	qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	ret = hdd_tsf_reset_gpio(adapter);
 	if (0 != ret)
 		hdd_info("reset tsf gpio fail");
 
-	hdd_ctx->cap_tsf_context = NULL;
-	qdf_atomic_set(&hdd_ctx->cap_tsf_flag, 0);
-	qdf_mc_timer_destroy(&adapter->host_capture_req_timer);
+	hdd_ctx->tsf.cap_tsf_context = NULL;
+	qdf_atomic_set(&hdd_ctx->tsf.cap_tsf_flag, 0);
 
-	sync_timer = &adapter->host_target_sync_timer;
+	sync_timer = &tsf->host_target_sync_timer;
 	capture_req_timer_status =
 		qdf_mc_timer_get_current_state(sync_timer);
 
@@ -1675,54 +1698,56 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter)
 {
 	int interval = 0;
 	enum hdd_ts_status sync_status;
+	struct hdd_vdev_tsf *tsf;
 
 	if (!adapter)
 		return;
 
+	tsf = &adapter->tsf;
 	/* on ADREASTEA ach, Qtime is used to sync host and tsf time as a
 	 * intermedia there is no IRQ to sync up TSF-HOST, so host time in ns
 	 * and target in us will be updated at the same time in WMI command
 	 * callback
 	 */
 
-	qdf_spin_lock_bh(&adapter->host_target_sync_lock);
+	qdf_spin_lock_bh(&tsf->host_target_sync_lock);
 	sync_status =
-		  hdd_check_timestamp_status(adapter->last_target_time,
-					     adapter->last_tsf_sync_soc_time,
-					     adapter->cur_target_time,
-					     adapter->cur_tsf_sync_soc_time,
-					     adapter->host_target_sync_force);
-	if (adapter->host_target_sync_force)
-		adapter->host_target_sync_force = false;
+		  hdd_check_timestamp_status(tsf->last_target_time,
+					     tsf->last_tsf_sync_soc_time,
+					     tsf->cur_target_time,
+					     tsf->cur_tsf_sync_soc_time,
+					     tsf->host_target_sync_force);
+	if (tsf->host_target_sync_force)
+		tsf->host_target_sync_force = false;
 
-	hdd_info("sync_status %d", sync_status);
+	hdd_debug("sync_status %d", sync_status);
 	switch (sync_status) {
 	case HDD_TS_STATUS_INVALID:
-		if (++adapter->continuous_error_count <
+		if (++tsf->continuous_error_count <
 		    MAX_CONTINUOUS_ERROR_CNT) {
 			interval =
 				WLAN_HDD_CAPTURE_TSF_INIT_INTERVAL_MS;
-			adapter->cur_target_time = 0;
-			adapter->cur_tsf_sync_soc_time = 0;
+			tsf->cur_target_time = 0;
+			tsf->cur_tsf_sync_soc_time = 0;
 			break;
 		}
-		hdd_warn("Reach the max continuous error count");
+		hdd_debug("Reach the max continuous error count");
 
 		/* If reach MAX_CONTINUOUS_ERROR_CNT, treat it as valid pair */
 		fallthrough;
 	case HDD_TS_STATUS_READY:
-		adapter->last_target_time = adapter->cur_target_time;
-		adapter->last_target_global_tsf_time =
-			adapter->cur_target_global_tsf_time;
-		adapter->last_tsf_sync_soc_time =
-				adapter->cur_tsf_sync_soc_time;
-		adapter->cur_target_time = 0;
-		adapter->cur_target_global_tsf_time = 0;
-		adapter->cur_tsf_sync_soc_time = 0;
-		hdd_info("ts-pair updated: target: %llu; g_target:%llu, Qtime: %llu",
-			 adapter->last_target_time,
-			 adapter->last_target_global_tsf_time,
-			 adapter->last_tsf_sync_soc_time);
+		tsf->last_target_time = tsf->cur_target_time;
+		tsf->last_target_global_tsf_time =
+			tsf->cur_target_global_tsf_time;
+		tsf->last_tsf_sync_soc_time =
+				tsf->cur_tsf_sync_soc_time;
+		tsf->cur_target_time = 0;
+		tsf->cur_target_global_tsf_time = 0;
+		tsf->cur_tsf_sync_soc_time = 0;
+		hdd_debug("ts-pair updated: target: %llu; g_target:%llu, Qtime: %llu",
+			  tsf->last_target_time,
+			  tsf->last_target_global_tsf_time,
+			  tsf->last_tsf_sync_soc_time);
 
 		/*
 		 * TSF-HOST need to be updated in at most
@@ -1737,14 +1762,14 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter)
 		 * TSF-HOST update.
 		 */
 
-		if (adapter->dynamic_tsf_sync_interval)
-			interval = adapter->dynamic_tsf_sync_interval;
+		if (tsf->dynamic_tsf_sync_interval)
+			interval = tsf->dynamic_tsf_sync_interval;
 		else
 			interval = (WLAN_HDD_CAPTURE_TSF_INTERVAL_SEC -
 				    CAP_TSF_TIMER_FIX_SEC) * MSEC_PER_SEC;
 
-		adapter->continuous_error_count = 0;
-		adapter->continuous_cap_retry_count = 0;
+		tsf->continuous_error_count = 0;
+		tsf->continuous_cap_retry_count = 0;
 		hdd_debug("ts-pair updated: interval: %d",
 			  interval);
 		break;
@@ -1753,12 +1778,13 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter)
 		hdd_warn("TS status is waiting due to one or more pair not updated");
 		break;
 	}
-	qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+	qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	hdd_tsf_setup_gpio_toggle(adapter);
 
 	if (interval > 0)
-		qdf_mc_timer_start(&adapter->host_target_sync_timer, interval);
+		qdf_mc_timer_start(&tsf->host_target_sync_timer,
+				   interval);
 }
 
 static ssize_t __hdd_wlan_tsf_show(struct device *dev,
@@ -1769,6 +1795,7 @@ static ssize_t __hdd_wlan_tsf_show(struct device *dev,
 	struct hdd_context *hdd_ctx;
 	uint64_t tsf_sync_qtime, host_time, reg_qtime, qtime, target_time;
 	ssize_t size;
+	uint8_t *mac;
 
 	struct net_device *net_dev = container_of(dev, struct net_device, dev);
 
@@ -1780,8 +1807,8 @@ static ssize_t __hdd_wlan_tsf_show(struct device *dev,
 		return scnprintf(buf, PAGE_SIZE,
 				 "TSF sync is not initialized\n");
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-	if (!hdd_cm_is_vdev_associated(adapter) &&
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
+	if (!hdd_cm_is_vdev_associated(adapter->deflink) &&
 	    (adapter->device_mode == QDF_STA_MODE ||
 	    adapter->device_mode == QDF_P2P_CLIENT_MODE))
 		return scnprintf(buf, PAGE_SIZE, "NOT connected\n");
@@ -1797,23 +1824,27 @@ static ssize_t __hdd_wlan_tsf_show(struct device *dev,
 	qtime = qdf_log_timestamp_to_usecs(reg_qtime);
 	do_div(host_time, NSEC_PER_USEC);
 	hdd_get_tsftime_from_qtime(adapter, qtime, &target_time);
-	tsf_sync_qtime = adapter->last_tsf_sync_soc_time;
+	tsf_sync_qtime = adapter->tsf.last_tsf_sync_soc_time;
 	do_div(tsf_sync_qtime, NSEC_PER_USEC);
 
 	if (adapter->device_mode == QDF_STA_MODE ||
 	    adapter->device_mode == QDF_P2P_CLIENT_MODE) {
+		mac = hdd_sta_ctx->conn_info.bssid.bytes;
 		size = scnprintf(buf, PAGE_SIZE,
-				 "%s%llu %llu %pM %llu %llu %llu\n",
-				 buf, adapter->last_target_time,
+				 "%s%llu %llu " QDF_MAC_ADDR_FMT
+				 " %llu %llu %llu\n",
+				 buf, adapter->tsf.last_target_time,
 				 tsf_sync_qtime,
-				 hdd_sta_ctx->conn_info.bssid.bytes,
+				 QDF_MAC_ADDR_REF(mac),
 				 qtime, host_time, target_time);
 	} else {
+		mac = adapter->mac_addr.bytes;
 		size = scnprintf(buf, PAGE_SIZE,
-				 "%s%llu %llu %pM %llu %llu %llu\n",
-				 buf, adapter->last_target_time,
+				 "%s%llu %llu " QDF_MAC_ADDR_FMT
+				 " %llu %llu %llu\n",
+				 buf, adapter->tsf.last_target_time,
 				 tsf_sync_qtime,
-				 adapter->mac_addr.bytes,
+				 QDF_MAC_ADDR_REF(mac),
 				 qtime, host_time, target_time);
 	}
 
@@ -1833,10 +1864,10 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter,
 {
 	int interval = 0;
 	enum hdd_ts_status sync_status;
-
+	struct hdd_vdev_tsf	*tsf;
 	if (!adapter)
 		return;
-
+	tsf = &adapter->tsf;
 	/* host time is updated in IRQ context, it's always before target time,
 	 * and so no need to try update last_host_time at present;
 	 * since the interval of capturing TSF
@@ -1845,30 +1876,30 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter,
 	 * avoid requiring spin lock, and to speed up the IRQ processing.
 	 */
 	if (host_time > 0)
-		adapter->cur_host_time = host_time;
+		tsf->cur_host_time = host_time;
 
-	qdf_spin_lock_bh(&adapter->host_target_sync_lock);
+	qdf_spin_lock_bh(&tsf->host_target_sync_lock);
 	if (target_time > 0)
-		adapter->cur_target_time = target_time;
+		tsf->cur_target_time = target_time;
 
 	sync_status =
-		  hdd_check_timestamp_status(adapter->last_target_time,
-					     adapter->last_host_time,
-					     adapter->cur_target_time,
-					     adapter->cur_host_time,
-					     adapter->host_target_sync_force);
-	if (adapter->host_target_sync_force)
-		adapter->host_target_sync_force = false;
+		  hdd_check_timestamp_status(tsf->last_target_time,
+					     tsf->last_host_time,
+					     tsf->cur_target_time,
+					     tsf->cur_host_time,
+					     tsf->host_target_sync_force);
+	if (tsf->host_target_sync_force)
+		tsf->host_target_sync_force = false;
 
-	hdd_info("sync_status %d", sync_status);
+	hdd_debug("sync_status %d", sync_status);
 	switch (sync_status) {
 	case HDD_TS_STATUS_INVALID:
-		if (++adapter->continuous_error_count <
+		if (++tsf->continuous_error_count <
 		    MAX_CONTINUOUS_ERROR_CNT) {
 			interval =
 				WLAN_HDD_CAPTURE_TSF_INIT_INTERVAL_MS;
-			adapter->cur_target_time = 0;
-			adapter->cur_host_time = 0;
+			tsf->cur_target_time = 0;
+			tsf->cur_host_time = 0;
 			break;
 		}
 		hdd_warn("Reach the max continuous error count");
@@ -1878,13 +1909,13 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter,
 		 * valid pair
 		 */
 	case HDD_TS_STATUS_READY:
-		adapter->last_target_time = adapter->cur_target_time;
-		adapter->last_host_time = adapter->cur_host_time;
-		adapter->cur_target_time = 0;
-		adapter->cur_host_time = 0;
-		hdd_info("ts-pair updated: target: %llu; host: %llu",
-			 adapter->last_target_time,
-			 adapter->last_host_time);
+		tsf->last_target_time = tsf->cur_target_time;
+		tsf->last_host_time = tsf->cur_host_time;
+		tsf->cur_target_time = 0;
+		tsf->cur_host_time = 0;
+		hdd_debug("ts-pair updated: target: %llu; host: %llu",
+			  tsf->last_target_time,
+			  tsf->last_host_time);
 
 		/*
 		 * TSF-HOST need to be updated in at most
@@ -1905,8 +1936,8 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter,
 			interval *= WLAN_HDD_SOFTAP_INTERVAL_TIMES;
 		}
 
-		adapter->continuous_error_count = 0;
-		adapter->continuous_cap_retry_count = 0;
+		tsf->continuous_error_count = 0;
+		tsf->continuous_cap_retry_count = 0;
 		hdd_debug("ts-pair updated: interval: %d",
 			  interval);
 		break;
@@ -1918,10 +1949,11 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter,
 			interval = hdd_wlan_retry_tsf_cap(adapter);
 		break;
 	}
-	qdf_spin_unlock_bh(&adapter->host_target_sync_lock);
+	qdf_spin_unlock_bh(&tsf->host_target_sync_lock);
 
 	if (interval > 0)
-		qdf_mc_timer_start(&adapter->host_target_sync_timer, interval);
+		qdf_mc_timer_start(&tsf->host_target_sync_timer,
+				   interval);
 }
 
 static ssize_t __hdd_wlan_tsf_show(struct device *dev,
@@ -1932,6 +1964,7 @@ static ssize_t __hdd_wlan_tsf_show(struct device *dev,
 	struct hdd_context *hdd_ctx;
 	ssize_t size;
 	uint64_t host_time, target_time;
+	uint8_t *mac;
 
 	struct net_device *net_dev = container_of(dev, struct net_device, dev);
 
@@ -1943,8 +1976,8 @@ static ssize_t __hdd_wlan_tsf_show(struct device *dev,
 		return scnprintf(buf, PAGE_SIZE,
 				 "TSF sync is not initialized\n");
 
-	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
-	if (!hdd_cm_is_vdev_associated(adapter) &&
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter->deflink);
+	if (!hdd_cm_is_vdev_associated(adapter->deflink) &&
 	    (adapter->device_mode == QDF_STA_MODE ||
 	    adapter->device_mode == QDF_P2P_CLIENT_MODE))
 		return scnprintf(buf, PAGE_SIZE, "NOT connected\n");
@@ -1961,13 +1994,17 @@ static ssize_t __hdd_wlan_tsf_show(struct device *dev,
 	} else {
 		if (adapter->device_mode == QDF_STA_MODE ||
 		    adapter->device_mode == QDF_P2P_CLIENT_MODE) {
-			size = scnprintf(buf, PAGE_SIZE, "%s%llu %llu %pM\n",
+			mac = hdd_sta_ctx->conn_info.bssid.bytes;
+			size = scnprintf(buf, PAGE_SIZE,
+					 "%s%llu %llu " QDF_MAC_ADDR_FMT "\n",
 					 buf, target_time, host_time,
-					 hdd_sta_ctx->conn_info.bssid.bytes);
+					 QDF_MAC_ADDR_REF(mac));
 		} else {
-			size = scnprintf(buf, PAGE_SIZE, "%s%llu %llu %pM\n",
+			mac = adapter->mac_addr.bytes;
+			size = scnprintf(buf, PAGE_SIZE,
+					 "%s%llu %llu " QDF_MAC_ADDR_FMT "\n",
 					 buf, target_time, host_time,
-					 adapter->mac_addr.bytes);
+					 QDF_MAC_ADDR_REF(mac));
 		}
 	}
 
@@ -2019,12 +2056,12 @@ static enum hdd_tsf_op_result hdd_tsf_sync_init(struct hdd_adapter *adapter)
 		return HDD_TSF_OP_FAIL;
 	}
 
-	if (!qdf_atomic_read(&hddctx->tsf_ready_flag)) {
+	if (!qdf_atomic_read(&hddctx->tsf.tsf_ready_flag)) {
 		hdd_err("TSF feature has NOT been initialized");
 		return HDD_TSF_OP_FAIL;
 	}
 
-	if (!adapter->enable_dynamic_tsf_sync) {
+	if (!adapter->tsf.enable_dynamic_tsf_sync) {
 		hdd_debug("TSF sync feature not enabled");
 		return HDD_TSF_OP_FAIL;
 	}
@@ -2034,16 +2071,26 @@ static enum hdd_tsf_op_result hdd_tsf_sync_init(struct hdd_adapter *adapter)
 		return HDD_TSF_OP_SUCC;
 	}
 
-	qdf_spinlock_create(&adapter->host_target_sync_lock);
+	qdf_spinlock_create(&adapter->tsf.host_target_sync_lock);
 
 	hdd_reset_timestamps(adapter);
 
-	ret = qdf_mc_timer_init(&adapter->host_target_sync_timer,
+	ret = qdf_mc_timer_init(&adapter->tsf.host_target_sync_timer,
 				QDF_TIMER_TYPE_SW,
 				hdd_capture_tsf_timer_expired_handler,
 				(void *)adapter);
 	if (ret != QDF_STATUS_SUCCESS) {
-		hdd_err("Failed to init timer, ret: %d", ret);
+		hdd_err("Failed to init target timer, ret: %d", ret);
+		goto fail;
+	}
+
+	ret = qdf_mc_timer_init(&adapter->tsf.host_capture_req_timer,
+				QDF_TIMER_TYPE_SW,
+				hdd_capture_req_timer_expired_handler,
+				(void *)adapter);
+	if (ret != QDF_STATUS_SUCCESS) {
+		hdd_err("Failed to init capture timer, ret: %d", ret);
+		qdf_mc_timer_destroy(&adapter->tsf.host_target_sync_timer);
 		goto fail;
 	}
 
@@ -2084,22 +2131,26 @@ static enum hdd_tsf_op_result hdd_tsf_sync_deinit(struct hdd_adapter *adapter)
 
 	hdd_tsf_regular_gpio_pulse_deinit(adapter);
 
-	ret = qdf_mc_timer_destroy(&adapter->host_target_sync_timer);
+	ret = qdf_mc_timer_destroy(&adapter->tsf.host_target_sync_timer);
 	if (ret != QDF_STATUS_SUCCESS)
-		hdd_err("Failed to destroy timer, ret: %d", ret);
+		hdd_err("Failed to destroy target timer, ret: %d", ret);
+
+	ret = qdf_mc_timer_destroy(&adapter->tsf.host_capture_req_timer);
+	if (ret != QDF_STATUS_SUCCESS)
+		hdd_err("Failed to destroy capture timer, ret: %d", ret);
 
 	hddctx = WLAN_HDD_GET_CTX(adapter);
 
 	/* reset the cap_tsf flag and gpio if needed */
-	if (hddctx && qdf_atomic_read(&hddctx->cap_tsf_flag) &&
-	    hddctx->cap_tsf_context == adapter) {
+	if (hddctx && qdf_atomic_read(&hddctx->tsf.cap_tsf_flag) &&
+	    hddctx->tsf.cap_tsf_context == adapter) {
 		int reset_ret = hdd_tsf_reset_gpio(adapter);
 
 		if (reset_ret)
 			hdd_err("Failed to reset tsf gpio, ret:%d",
 				reset_ret);
-		hddctx->cap_tsf_context = NULL;
-		qdf_atomic_set(&hddctx->cap_tsf_flag, 0);
+		hddctx->tsf.cap_tsf_context = NULL;
+		qdf_atomic_set(&hddctx->tsf.cap_tsf_flag, 0);
 	}
 
 	hdd_reset_timestamps(adapter);
@@ -2138,7 +2189,7 @@ void hdd_restart_tsf_sync_post_wlan_resume(struct hdd_adapter *adapter)
 		return;
 	}
 
-	sync_timer = &adapter->host_target_sync_timer;
+	sync_timer = &adapter->tsf.host_target_sync_timer;
 	if (QDF_TIMER_STATE_RUNNING ==
 		qdf_mc_timer_get_current_state(sync_timer)) {
 		status = qdf_mc_timer_stop_sync(sync_timer);
@@ -2147,7 +2198,7 @@ void hdd_restart_tsf_sync_post_wlan_resume(struct hdd_adapter *adapter)
 			return;
 		}
 
-		adapter->host_target_sync_force = true;
+		adapter->tsf.host_target_sync_force = true;
 		status = qdf_mc_timer_start(sync_timer, 10);
 		if (status != QDF_STATUS_SUCCESS)
 			hdd_err("Host TSF sync timer restart failed");
@@ -2204,6 +2255,7 @@ static int hdd_handle_tsf_dynamic_start(struct hdd_adapter *adapter,
 					struct nlattr *attr)
 {
 	struct hdd_context *hdd_ctx;
+	struct hdd_vdev_tsf *tsf;
 	uint32_t dynamic_tsf_sync_interval = 0;
 
 	if (!adapter)
@@ -2216,18 +2268,23 @@ static int hdd_handle_tsf_dynamic_start(struct hdd_adapter *adapter,
 	if (attr)
 		dynamic_tsf_sync_interval = nla_get_u32(attr);
 
-	if (adapter->enable_dynamic_tsf_sync) {
+	tsf = &adapter->tsf;
+
+	if (tsf->enable_dynamic_tsf_sync) {
 		if (dynamic_tsf_sync_interval ==
-		    adapter->dynamic_tsf_sync_interval) {
+		    tsf->dynamic_tsf_sync_interval) {
 			return -EALREADY;
 		}
-		adapter->dynamic_tsf_sync_interval =
+		tsf->dynamic_tsf_sync_interval =
 			 dynamic_tsf_sync_interval;
 		return 0;
 	}
 
-	adapter->dynamic_tsf_sync_interval = dynamic_tsf_sync_interval;
-	adapter->enable_dynamic_tsf_sync = true;
+	tsf->dynamic_tsf_sync_interval = dynamic_tsf_sync_interval;
+	tsf->enable_dynamic_tsf_sync = true;
+	if (hdd_tsf_is_time_sync_enabled_cfg(hdd_ctx))
+		pld_set_tsf_sync_period(hdd_ctx->parent_dev,
+					dynamic_tsf_sync_interval);
 
 	return hdd_start_tsf_sync(adapter);
 }
@@ -2251,11 +2308,14 @@ static int hdd_handle_tsf_dynamic_stop(struct hdd_adapter *adapter)
 	if (wlan_hdd_validate_context(hdd_ctx))
 		return -EINVAL;
 
-	if (!adapter->enable_dynamic_tsf_sync)
+	if (!adapter->tsf.enable_dynamic_tsf_sync)
 		return -EALREADY;
 
-	adapter->enable_dynamic_tsf_sync = false;
-	adapter->dynamic_tsf_sync_interval = 0;
+	adapter->tsf.enable_dynamic_tsf_sync = false;
+	adapter->tsf.dynamic_tsf_sync_interval = 0;
+	if (hdd_tsf_is_time_sync_enabled_cfg(hdd_ctx))
+		pld_reset_tsf_sync_period(hdd_ctx->parent_dev);
+
 	return hdd_stop_tsf_sync(adapter);
 }
 
@@ -2279,14 +2339,14 @@ static enum hdd_tsf_op_result __hdd_indicate_tsf(struct hdd_adapter *adapter,
 	if (tsf_op_resp->status != TSF_RETURN)
 		return HDD_TSF_OP_SUCC;
 
-	if (adapter->last_target_time == 0) {
+	if (adapter->tsf.last_target_time == 0) {
 		hdd_info("TSF value not received");
 		tsf_op_resp->status = TSF_NOT_RETURNED_BY_FW;
 		return HDD_TSF_OP_SUCC;
 	}
 
-	tsf_op_resp->time = adapter->last_target_time;
-	tsf_op_resp->soc_time = adapter->last_tsf_sync_soc_time;
+	tsf_op_resp->time = adapter->tsf.last_target_time;
+	tsf_op_resp->soc_time = adapter->tsf.last_tsf_sync_soc_time;
 
 	return HDD_TSF_OP_SUCC;
 }
@@ -2377,7 +2437,7 @@ enum hdd_tsf_op_result hdd_netbuf_timestamp(qdf_nbuf_t netbuf,
 
 /**
  * hdd_tx_timestamp() - time stamp TX netbuf
- *
+ * @status: TX status
  * @netbuf: pointer to a TX netbuf
  * @target_time: TX time for the netbuf
  *
@@ -2425,6 +2485,11 @@ static int hdd_tx_timestamp(enum htt_tx_status status,
 			serr->ee.ee_errno = ENOMSG;
 			break;
 		}
+
+		/* Remove SKB from internal tracking table before submitting
+		 * it to stack
+		 */
+		qdf_net_buf_debug_release_skb(new_netbuf);
 
 		hdd_debug("packet status %d, sock ee_errno %d",
 			  status, serr->ee.ee_errno);
@@ -2486,35 +2551,7 @@ enum hdd_tsf_op_result wlan_hdd_tsf_plus_init(struct hdd_context *hdd_ctx)
 static inline
 enum hdd_tsf_op_result wlan_hdd_tsf_plus_deinit(struct hdd_context *hdd_ctx)
 {
-	QDF_STATUS status;
-	QDF_TIMER_STATE capture_req_timer_status;
-	qdf_mc_timer_t *cap_timer;
-	struct hdd_adapter *adapter, *adapternode_ptr, *next_ptr;
-
 	wlan_hdd_tsf_plus_sock_ts_deinit(hdd_ctx);
-
-	status = hdd_get_front_adapter(hdd_ctx, &adapternode_ptr);
-
-	while (adapternode_ptr && QDF_STATUS_SUCCESS == status) {
-		adapter = adapternode_ptr;
-		status =
-		    hdd_get_next_adapter(hdd_ctx, adapternode_ptr, &next_ptr);
-		adapternode_ptr = next_ptr;
-		if (adapter->host_capture_req_timer.state == 0)
-			continue;
-		cap_timer = &adapter->host_capture_req_timer;
-		capture_req_timer_status =
-			qdf_mc_timer_get_current_state(cap_timer);
-
-		if (capture_req_timer_status != QDF_TIMER_STATE_UNUSED) {
-			qdf_mc_timer_stop(cap_timer);
-			status =
-				qdf_mc_timer_destroy(cap_timer);
-			if (status != QDF_STATUS_SUCCESS)
-				hdd_err("remove timer failed: %d", status);
-		}
-	}
-
 	return HDD_TSF_OP_SUCC;
 }
 
@@ -2673,33 +2710,6 @@ enum hdd_tsf_op_result wlan_hdd_tsf_plus_init(struct hdd_context *hdd_ctx)
 static inline
 enum hdd_tsf_op_result wlan_hdd_tsf_plus_deinit(struct hdd_context *hdd_ctx)
 {
-	QDF_STATUS status;
-	QDF_TIMER_STATE capture_req_timer_status;
-	qdf_mc_timer_t *cap_timer;
-	struct hdd_adapter *adapter, *adapternode_ptr, *next_ptr;
-
-	status = hdd_get_front_adapter(hdd_ctx, &adapternode_ptr);
-
-	while (adapternode_ptr && QDF_STATUS_SUCCESS == status) {
-		adapter = adapternode_ptr;
-		status =
-		    hdd_get_next_adapter(hdd_ctx, adapternode_ptr, &next_ptr);
-		adapternode_ptr = next_ptr;
-		if (adapter->host_capture_req_timer.state == 0)
-			continue;
-		cap_timer = &adapter->host_capture_req_timer;
-		capture_req_timer_status =
-			qdf_mc_timer_get_current_state(cap_timer);
-
-		if (capture_req_timer_status != QDF_TIMER_STATE_UNUSED) {
-			qdf_mc_timer_stop(cap_timer);
-			status =
-				qdf_mc_timer_destroy(cap_timer);
-			if (status != QDF_STATUS_SUCCESS)
-				hdd_err_rl("remove timer failed: %d", status);
-		}
-	}
-
 	return HDD_TSF_OP_SUCC;
 }
 #else
@@ -2828,8 +2838,8 @@ int wlan_get_ts_info(struct net_device *dev, struct ethtool_ts_info *info)
 	info->so_timestamping = SOF_TIMESTAMPING_TX_HARDWARE |
 				 SOF_TIMESTAMPING_RX_HARDWARE |
 				 SOF_TIMESTAMPING_RAW_HARDWARE;
-	if (hdd_ctx->ptp_clock)
-		info->phc_index = ptp_clock_index(hdd_ctx->ptp_clock);
+	if (hdd_ctx->tsf.ptp_clock)
+		info->phc_index = ptp_clock_index(hdd_ctx->tsf.ptp_clock);
 	else
 		info->phc_index = -1;
 
@@ -2850,11 +2860,10 @@ static int wlan_ptp_gettime(struct ptp_clock_info *ptp, struct timespec *ts)
 	uint64_t host_time, target_time = 0;
 	struct hdd_context *hdd_ctx;
 	struct hdd_adapter *adapter;
-	uint32_t tsf_reg_read_enabled;
 	struct osif_psoc_sync *psoc_sync;
 	int errno, status = 0;
 
-	hdd_ctx = qdf_container_of(ptp, struct hdd_context, ptp_cinfo);
+	hdd_ctx = = cds_get_context(QDF_MODULE_ID_HDD);
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
 		return -EINVAL;
@@ -2900,10 +2909,10 @@ end:
  */
 static void wlan_hdd_phc_init(struct hdd_context *hdd_ctx)
 {
-	hdd_ctx->ptp_cinfo.gettime = wlan_ptp_gettime;
+	hdd_ctx->tsf.ptp_cinfo.gettime = wlan_ptp_gettime;
 
-	hdd_ctx->ptp_clock = ptp_clock_register(&hdd_ctx->ptp_cinfo,
-						hdd_ctx->parent_dev);
+	hdd_ctx->tsf.ptp_clock = ptp_clock_register(&hdd_ctx->tsf.ptp_cinfo,
+						    hdd_ctx->parent_dev);
 }
 
 /**
@@ -2914,11 +2923,11 @@ static void wlan_hdd_phc_init(struct hdd_context *hdd_ctx)
  */
 static void wlan_hdd_phc_deinit(struct hdd_context *hdd_ctx)
 {
-	hdd_ctx->ptp_cinfo.gettime = NULL;
+	hdd_ctx->tsf.ptp_cinfo.gettime = NULL;
 
-	if (hdd_ctx->ptp_clock) {
-		ptp_clock_unregister(hdd_ctx->ptp_clock);
-		hdd_ctx->ptp_clock = NULL;
+	if (hdd_ctx->tsf.ptp_clock) {
+		ptp_clock_unregister(hdd_ctx->tsf.ptp_clock);
+		hdd_ctx->tsf.ptp_clock = NULL;
 	}
 }
 
@@ -2931,7 +2940,7 @@ static int wlan_ptp_gettime(struct ptp_clock_info *ptp, struct timespec64 *ts)
 	struct osif_psoc_sync *psoc_sync;
 	int errno, status = 0;
 
-	hdd_ctx = qdf_container_of(ptp, struct hdd_context, ptp_cinfo);
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
 		return -EINVAL;
@@ -2971,18 +2980,18 @@ end:
 
 static void wlan_hdd_phc_init(struct hdd_context *hdd_ctx)
 {
-	hdd_ctx->ptp_cinfo.gettime64 = wlan_ptp_gettime;
-	hdd_ctx->ptp_clock = ptp_clock_register(&hdd_ctx->ptp_cinfo,
-						hdd_ctx->parent_dev);
+	hdd_ctx->tsf.ptp_cinfo.gettime64 = wlan_ptp_gettime;
+	hdd_ctx->tsf.ptp_clock = ptp_clock_register(&hdd_ctx->tsf.ptp_cinfo,
+						    hdd_ctx->parent_dev);
 }
 
 static void wlan_hdd_phc_deinit(struct hdd_context *hdd_ctx)
 {
-	hdd_ctx->ptp_cinfo.gettime64 = NULL;
+	hdd_ctx->tsf.ptp_cinfo.gettime64 = NULL;
 
-	if (hdd_ctx->ptp_clock) {
-		ptp_clock_unregister(hdd_ctx->ptp_clock);
-		hdd_ctx->ptp_clock = NULL;
+	if (hdd_ctx->tsf.ptp_clock) {
+		ptp_clock_unregister(hdd_ctx->tsf.ptp_clock);
+		hdd_ctx->tsf.ptp_clock = NULL;
 	}
 }
 
@@ -2998,86 +3007,106 @@ static void wlan_hdd_phc_deinit(struct hdd_context *hdd_ctx)
 }
 #endif /* WLAN_FEATURE_TSF_PTP */
 
-#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
-static int hdd_set_tsf_auto_report(struct hdd_adapter *adapter, bool ena)
+#if defined(WLAN_FEATURE_UL_JITTER)
+static
+bool ul_jitter_log_enabled(struct hdd_context *hdd_ctx)
 {
-	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
-	int ret;
+	return hdd_ctx->config->ul_jitter_log;
+}
+#elif defined(WLAN_FEATURE_TSF_AUTO_REPORT) || defined(WLAN_FEATURE_TSF_UPLINK_DELAY)
+static
+bool ul_jitter_log_enabled(struct hdd_context *hdd_ctx)
+{
+	return false;
+}
+#endif
 
-	if (QDF_IS_STATUS_ERROR(cdp_set_tsf_ul_delay_report(soc,
-							    adapter->vdev_id,
-							    ena))) {
-		hdd_err_rl("Set tsf report uplink delay failed");
-		return -EPERM;
+#ifdef WLAN_FEATURE_TSF_AUTO_REPORT
+void hdd_tsf_auto_report_init(struct hdd_adapter *adapter)
+{
+	adapter->tsf.auto_rpt_src = 0;
+}
+
+int
+hdd_set_tsf_auto_report(struct hdd_adapter *adapter, bool ena,
+			enum hdd_tsf_auto_rpt_source source)
+{
+	int ret = 0;
+	bool enabled;
+	struct hdd_context *hdd_ctx;
+	bool log_enabled = false;
+
+	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	log_enabled = ul_jitter_log_enabled(hdd_ctx);
+	enabled = !!adapter->tsf.auto_rpt_src;
+	if (enabled == ena) {
+		hdd_debug_rl("source %d current %d and no action is required",
+			     source, enabled);
+		goto set_src;
 	}
 
-	ret = wma_cli_set_command((int)adapter->vdev_id,
+	ret = wma_cli_set_command((int)adapter->deflink->vdev_id,
 				  ena ? (int)GEN_PARAM_TSF_AUTO_REPORT_ENABLE :
 				  (int)GEN_PARAM_TSF_AUTO_REPORT_DISABLE,
 				  ena, GEN_CMD);
 	if (ret) {
-		hdd_err_rl("tsf auto report %d failed", ena);
-		return -EINPROGRESS;
+		hdd_err_rl("source %d enable %d failed: %d", source, ena, ret);
+		ret = -EINPROGRESS;
+		goto out;
 	}
 
-	qdf_atomic_set(&adapter->tsf_auto_report, ena);
+set_src:
+	if (ena)
+		qdf_atomic_set_bit(source, &adapter->tsf.auto_rpt_src);
+	else
+		qdf_atomic_clear_bit(source, &adapter->tsf.auto_rpt_src);
+	if (log_enabled)
+		hdd_info(" enable %d, tsf autoreport status %lu",
+			 ena, adapter->tsf.auto_rpt_src);
 
-	return 0;
+out:
+	return ret;
 }
 
 /**
- * hdd_handle_tsf_auto_report(): Handle TSF auto report enable or disable
- * @adapter: pointer of struct hdd_adapter
- * @tsf_cmd: TSF command from user space
+ * hdd_tsf_auto_report_enabled() - get current state of tsf auto report
+ * for an adapter
+ * @adapter: pointer to Adapter context
  *
- * Return: 0 for success, -EINVAL to continue to handle other TSF commands and
- *	   else errors
+ * Return: true for enabled, false for disabled
  */
-static int hdd_handle_tsf_auto_report(struct hdd_adapter *adapter,
-				      uint32_t tsf_cmd)
+static inline bool hdd_tsf_auto_report_enabled(struct hdd_adapter *adapter)
 {
-	bool ena;
-
-	if (tsf_cmd != QCA_TSF_AUTO_REPORT_ENABLE &&
-	    tsf_cmd != QCA_TSF_AUTO_REPORT_DISABLE) {
-		hdd_debug_rl("tsf_cmd %d not for uplink delay", tsf_cmd);
-		return -EINVAL;
-	}
-
-	/* uplink delay feature is only required for STA mode */
-	if (adapter->device_mode != QDF_STA_MODE) {
-		hdd_debug_rl("tsf_cmd %d not allowed for device mode %d",
-			     tsf_cmd, adapter->device_mode);
-		return -EPERM;
-	}
-
-	ena = (tsf_cmd == QCA_TSF_AUTO_REPORT_ENABLE) ? true : false;
-
-	return hdd_set_tsf_auto_report(adapter, ena);
+	return !!adapter->tsf.auto_rpt_src;
 }
 
+/**
+ * hdd_set_delta_tsf() - calculate and save the time difference between
+ * TQM clock and TSF clock
+ * @adapter: pointer to Adapter context
+ * @ptsf: pointer to tsf information
+ *
+ * Return: QDF_STATUS
+ */
 static QDF_STATUS hdd_set_delta_tsf(struct hdd_adapter *adapter,
 				    struct stsf *ptsf)
 {
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	uint32_t delta_tsf;
 
-	/* If TSF report is for uplink delay, mac_id_valid will be set to
-	 * 1 by target. If not, the report is not for uplink delay feature
-	 * and return failure here so that legacy BSS TSF logic can be
-	 * continued.
+	/* A tsf report event with mac_id_valid equals to 1 represents
+	 * for tsf auto report, that's what we need to handle in this
+	 * function; otherwise, return failure here so that legacy BSS
+	 * TSF logic can be continued.
 	 */
 	if (!ptsf->mac_id_valid) {
-		hdd_debug_rl("TSF report not for uplink delay");
+		hdd_debug_rl("Not TSF auto report");
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	/* For uplink delay feature, TSF auto report needs to be enabled
-	 * first. Otherwise TSF event will not be posted by target.
-	 */
-	if (!qdf_atomic_read(&adapter->tsf_auto_report)) {
+	if (!hdd_tsf_auto_report_enabled(adapter)) {
 		hdd_debug_rl("adapter %u tsf_auto_report disabled",
-			     adapter->vdev_id);
+			     adapter->deflink->vdev_id);
 		goto exit_with_success;
 	}
 
@@ -3085,27 +3114,269 @@ static QDF_STATUS hdd_set_delta_tsf(struct hdd_adapter *adapter,
 	hdd_debug("vdev %u tsf_low %u qtimer_low %u delta_tsf %u",
 		  ptsf->vdev_id, ptsf->tsf_low, ptsf->soc_timer_low, delta_tsf);
 
-	/* Pass delta_tsf to DP layer to report uplink delay
+	/* Pass delta_tsf to DP layer to calculate hw delay
 	 * on a per vdev basis
 	 */
-	cdp_set_delta_tsf(soc, adapter->vdev_id, delta_tsf);
+	cdp_set_delta_tsf(soc, adapter->deflink->vdev_id, delta_tsf);
 
 exit_with_success:
 	return QDF_STATUS_SUCCESS;
 }
-#else /* !WLAN_FEATURE_TSF_UPLINK_DELAY */
-static inline int hdd_handle_tsf_auto_report(struct hdd_adapter *adapter,
-					     uint32_t tsf_cmd)
-{
-	return -EINVAL;
-}
-
+#else /* !WLAN_FEATURE_TSF_AUTO_REPORT */
 static inline QDF_STATUS hdd_set_delta_tsf(struct hdd_adapter *adapter,
 					   struct stsf *ptsf)
 {
-	return QDF_STATUS_E_FAILURE;
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline bool hdd_tsf_auto_report_enabled(struct hdd_adapter *adapter)
+{
+	return false;
+}
+#endif /* WLAN_FEATURE_TSF_AUTO_REPORT */
+
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+/**
+ * hdd_set_tsf_ul_delay_report() - enable or disable tsf uplink delay report
+ * for an adapter
+ * @adapter: pointer to Adapter context
+ * @ena: requesting state (true or false)
+ *
+ * Return: 0 for success or non-zero negative failure code
+ */
+static int
+hdd_set_tsf_ul_delay_report(struct hdd_adapter *adapter, bool ena)
+{
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	QDF_STATUS status;
+
+	status = cdp_set_tsf_ul_delay_report(soc,
+					     adapter->deflink->vdev_id,
+					     ena);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err_rl("Set tsf report uplink delay failed");
+		return -EPERM;
+	}
+
+	return 0;
+}
+
+uint32_t hdd_get_uplink_delay_len(struct hdd_adapter *adapter)
+{
+	if (adapter->device_mode != QDF_STA_MODE)
+		return 0;
+
+	return nla_total_size(sizeof(uint32_t));
+}
+
+QDF_STATUS hdd_add_uplink_delay(struct hdd_adapter *adapter,
+				struct sk_buff *skb)
+{
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	QDF_STATUS status;
+	uint32_t ul_delay;
+	struct hdd_context *hdd_ctx;
+	bool log_enabled = false;
+
+	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	log_enabled = ul_jitter_log_enabled(hdd_ctx);
+	if (log_enabled)
+		hdd_info("Received hdd_add_uplink_delay");
+	if (adapter->device_mode != QDF_STA_MODE &&
+	    adapter->device_mode != QDF_P2P_CLIENT_MODE)
+		return QDF_STATUS_SUCCESS;
+
+	if (hdd_tsf_auto_report_enabled(adapter)) {
+		status = cdp_get_uplink_delay(soc, adapter->deflink->vdev_id,
+					      &ul_delay);
+		if (QDF_IS_STATUS_ERROR(status))
+			ul_delay = 0;
+	} else {
+		if (log_enabled)
+			hdd_info("tsf report not enabled for delay");
+		ul_delay = 0;
+	}
+
+	if (nla_put_u32(skb, QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_UPLINK_DELAY,
+			ul_delay))
+		return QDF_STATUS_E_FAILURE;
+	if (log_enabled)
+		hdd_info("uplink_delay %d", ul_delay);
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+static inline int
+hdd_set_tsf_ul_delay_report(struct hdd_adapter *adapter, bool ena)
+{
+	return -ENOTSUPP;
 }
 #endif /* WLAN_FEATURE_TSF_UPLINK_DELAY */
+
+#ifdef WLAN_FEATURE_UL_JITTER
+#define TX_RX_NSS_VENDOR_SIZE 3
+#define SS_COUNT_JITTER 2
+#define TX_NSS_CNT_IDX 0
+#define RX_NSS_CNT_IDX 1
+
+QDF_STATUS hdd_get_txrx_nss(struct hdd_adapter *adapter,
+			    struct sk_buff *skb)
+{
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	int **nss_stats, **aggr_nss_stats;
+	struct nlattr *nss_nest, *nss;
+	int nestid, i;
+	struct hdd_context *hdd_ctx;
+	bool log_enabled = false;
+	struct wlan_hdd_link_info *link_info;
+
+	nss_stats = qdf_mem_malloc(SS_COUNT_JITTER * sizeof(int *));
+	if (!nss_stats) {
+		hdd_err_rl("failed to allocate nss_stats");
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	aggr_nss_stats = qdf_mem_malloc(SS_COUNT_JITTER * sizeof(int *));
+	if (!aggr_nss_stats) {
+		hdd_err_rl("failed to allocate aggr_nss_stats");
+		qdf_mem_free(nss_stats);
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	for (i = 0; i < SS_COUNT_JITTER; i++) {
+		nss_stats[i] = qdf_mem_malloc(TX_RX_NSS_VENDOR_SIZE *
+					      sizeof(int));
+		if (!nss_stats[i]) {
+			hdd_err_rl("failed to allocate nss_stats column");
+			status = QDF_STATUS_E_NOMEM;
+			goto free_mem;
+		}
+		aggr_nss_stats[i] = qdf_mem_malloc(TX_RX_NSS_VENDOR_SIZE *
+						   sizeof(int));
+		if (!aggr_nss_stats[i]) {
+			hdd_err_rl("failed to allocate aggr_nss_stats column");
+			status = QDF_STATUS_E_NOMEM;
+			goto free_mem;
+		}
+	}
+
+	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	log_enabled = ul_jitter_log_enabled(hdd_ctx);
+	if (log_enabled)
+		hdd_info("Received Tx Rx NSS request");
+
+	hdd_adapter_for_each_active_link_info(adapter, link_info) {
+		if (!hdd_cm_is_vdev_associated(link_info))
+			continue;
+
+		status = cdp_get_txrx_nss(soc, link_info->vdev_id, nss_stats);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err_rl("Get stats failed, vdev_id: %d status: %d",
+				   link_info->vdev_id, status);
+			status = QDF_STATUS_E_FAILURE;
+			goto free_mem;
+		}
+		for (i = 0; i < SS_COUNT_JITTER; i++) {
+			aggr_nss_stats[i][TX_NSS_CNT_IDX] +=
+				nss_stats[i][TX_NSS_CNT_IDX];
+			aggr_nss_stats[i][RX_NSS_CNT_IDX] +=
+				nss_stats[i][RX_NSS_CNT_IDX];
+		}
+	}
+
+	nestid = QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_NSS_PKT_COUNT;
+	nss_nest = nla_nest_start(skb, nestid);
+	if (!nss_nest) {
+		hdd_err("nla_nest_start failed");
+		wlan_cfg80211_vendor_free_skb(skb);
+		status = QDF_STATUS_E_FAILURE;
+		goto free_mem;
+	}
+
+	for (i = 0; i < SS_COUNT_JITTER; i++) {
+		nss = nla_nest_start(skb, i + 1);
+		if (!nss) {
+			hdd_err("nla_nest_start failed");
+			wlan_cfg80211_vendor_free_skb(skb);
+			status = QDF_STATUS_E_FAILURE;
+			goto free_mem;
+		}
+		nla_put_u8(skb,
+			   QCA_WLAN_VENDOR_ATTR_NSS_PKT_NSS_VALUE,
+			   i + 1);
+		wlan_cfg80211_nla_put_u64(skb,
+			    QCA_WLAN_VENDOR_ATTR_NSS_PKT_TX_PACKET_COUNT,
+			    (u64)aggr_nss_stats[i][TX_NSS_CNT_IDX]);
+		wlan_cfg80211_nla_put_u64(skb,
+			    QCA_WLAN_VENDOR_ATTR_NSS_PKT_RX_PACKET_COUNT,
+			    (u64)aggr_nss_stats[i][RX_NSS_CNT_IDX]);
+		if (log_enabled)
+			hdd_info("nss val %d tx_pkt %llu rx_pkt %llu",
+				 i + 1, (u64)aggr_nss_stats[i][TX_NSS_CNT_IDX],
+				 (u64)aggr_nss_stats[i][RX_NSS_CNT_IDX]);
+		nla_nest_end(skb, nss);
+	}
+
+	nla_nest_end(skb, nss_nest);
+
+free_mem:
+	for (i = 0; i < SS_COUNT_JITTER; i++) {
+		if (!nss_stats[i])
+			break;
+
+		qdf_mem_free(nss_stats[i]);
+
+		if (!aggr_nss_stats[i])
+			continue;
+
+		qdf_mem_free(aggr_nss_stats[i]);
+	}
+
+	qdf_mem_free(nss_stats);
+	qdf_mem_free(aggr_nss_stats);
+
+	return status;
+}
+
+QDF_STATUS hdd_add_uplink_jitter(struct hdd_adapter *adapter,
+				 struct sk_buff *skb)
+{
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	uint32_t ul_jitter;
+	struct hdd_context *hdd_ctx;
+	bool log_enabled = false;
+
+	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	log_enabled = ul_jitter_log_enabled(hdd_ctx);
+	if (log_enabled)
+		hdd_info("Received hdd_add_uplink_jitter");
+
+	if (hdd_tsf_auto_report_enabled(adapter)) {
+		status = cdp_get_uplink_jitter(soc, adapter->deflink->vdev_id,
+					       &ul_jitter);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err("Error getting jitter");
+			ul_jitter = 0;
+		}
+
+		if (log_enabled)
+			hdd_info("jitter %d", ul_jitter);
+		if (nla_put_u32(skb,
+				QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_UPLINK_DELAY_JITTER,
+				ul_jitter)) {
+			status = QDF_STATUS_E_FAILURE;
+		}
+	} else {
+		if (log_enabled)
+			hdd_err("jitter request with tsf_auto_report_disabled");
+	}
+
+	return status;
+}
+#endif
 
 /**
  * hdd_get_tsf_cb() - handle tsf callback
@@ -3123,11 +3394,12 @@ int hdd_get_tsf_cb(void *pcb_cxt, struct stsf *ptsf)
 {
 	struct hdd_context *hddctx;
 	struct hdd_adapter *adapter;
+	struct wlan_hdd_link_info *link_info;
 	int ret;
 	uint64_t tsf_sync_soc_time;
-	QDF_STATUS status;
 	QDF_TIMER_STATE capture_req_timer_status;
 	qdf_mc_timer_t *capture_timer;
+	struct hdd_vdev_tsf *tsf;
 
 	if (!pcb_cxt || !ptsf) {
 		hdd_err("HDD context is not valid");
@@ -3139,14 +3411,14 @@ int hdd_get_tsf_cb(void *pcb_cxt, struct stsf *ptsf)
 	if (0 != ret)
 		return -EINVAL;
 
-	adapter = hdd_get_adapter_by_vdev(hddctx, ptsf->vdev_id);
-
-	if (!adapter) {
+	link_info = hdd_get_link_info_by_vdev(hddctx, ptsf->vdev_id);
+	if (!link_info) {
 		hdd_err("failed to find adapter");
 		return -EINVAL;
 	}
 
-	/* Intercept tsf report and check if it is for uplink delay.
+	adapter = link_info->adapter;
+	/* Intercept tsf report and check if it is for auto report.
 	 * If yes, return in advance and skip the legacy BSS TSF
 	 * report. Otherwise continue on to the legacy BSS TSF
 	 * report logic.
@@ -3159,10 +3431,13 @@ int hdd_get_tsf_cb(void *pcb_cxt, struct stsf *ptsf)
 		return -EINVAL;
 	}
 
-	hdd_info("tsf cb handle event, device_mode is %d",
-		adapter->device_mode);
+	hdd_debug("tsf cb handle event, device_mode is %d",
+		  adapter->device_mode);
 
-	capture_timer = &adapter->host_capture_req_timer;
+	wlan_hdd_tsf_reg_update_details(adapter, ptsf);
+
+	tsf = &adapter->tsf;
+	capture_timer = &tsf->host_capture_req_timer;
 	capture_req_timer_status =
 		qdf_mc_timer_get_current_state(capture_timer);
 	if (capture_req_timer_status == QDF_TIMER_STATE_UNUSED) {
@@ -3171,28 +3446,22 @@ int hdd_get_tsf_cb(void *pcb_cxt, struct stsf *ptsf)
 	}
 
 	qdf_mc_timer_stop(capture_timer);
-	status = qdf_mc_timer_destroy(capture_timer);
-	if (status != QDF_STATUS_SUCCESS)
-		hdd_warn("destroy cap req timer fail, ret: %d", status);
-
-	adapter->cur_target_time = ((uint64_t)ptsf->tsf_high << 32 |
+	tsf->cur_target_time = ((uint64_t)ptsf->tsf_high << 32 |
 			 ptsf->tsf_low);
 
-	adapter->cur_target_global_tsf_time =
+	tsf->cur_target_global_tsf_time =
 		((uint64_t)ptsf->global_tsf_high << 32 |
 			 ptsf->global_tsf_low);
 	tsf_sync_soc_time = ((uint64_t)ptsf->soc_timer_high << 32 |
 			ptsf->soc_timer_low);
-	adapter->cur_tsf_sync_soc_time =
+	tsf->cur_tsf_sync_soc_time =
 		hdd_convert_qtime_to_us(tsf_sync_soc_time) * NSEC_PER_USEC;
 
-	wlan_hdd_tsf_reg_update_details(adapter, ptsf);
-
 	qdf_event_set(&tsf_sync_get_completion_evt);
-	hdd_update_tsf(adapter, adapter->cur_target_time);
-	hdd_info("Vdev=%u, tsf_low=%u, tsf_high=%u ptsf->soc_timer_low=%u ptsf->soc_timer_high=%u",
-		 ptsf->vdev_id, ptsf->tsf_low, ptsf->tsf_high,
-		 ptsf->soc_timer_low, ptsf->soc_timer_high);
+	hdd_update_tsf(adapter, tsf->cur_target_time);
+	hdd_debug("Vdev=%u, tsf_low=%u, tsf_high=%u ptsf->soc_timer_low=%u ptsf->soc_timer_high=%u",
+		  ptsf->vdev_id, ptsf->tsf_low, ptsf->tsf_high,
+		  ptsf->soc_timer_low, ptsf->soc_timer_high);
 	return 0;
 }
 
@@ -3228,6 +3497,12 @@ static int __wlan_hdd_cfg80211_handle_tsf_cmd(struct wiphy *wiphy,
 	QDF_STATUS ret;
 	struct sk_buff *reply_skb;
 	uint32_t tsf_cmd;
+	enum qca_nl80211_vendor_subcmds_index index =
+		QCA_NL80211_VENDOR_SUBCMD_TSF_INDEX;
+	bool enable_auto_rpt;
+	enum hdd_tsf_auto_rpt_source source =
+		HDD_TSF_AUTO_RPT_SOURCE_UPLINK_DELAY;
+	uint64_t target_tsf = 0;
 
 	hdd_enter_dev(wdev->netdev);
 
@@ -3252,13 +3527,22 @@ static int __wlan_hdd_cfg80211_handle_tsf_cmd(struct wiphy *wiphy,
 	}
 	tsf_cmd = nla_get_u32(tb_vendor[QCA_WLAN_VENDOR_ATTR_TSF_CMD]);
 
-	/* Intercept tsf_cmd for TSF auto report enable or disable subcmds.
-	 * If status is -EINVAL, it means tsf_cmd is not for auto report and
-	 * need to continue to handle other tsf cmds.
+	/* Intercept tsf_cmd for TSF auto report enable or disable subcmds,
+	 * and treat as trigger for uplink delay report.
 	 */
-	status = hdd_handle_tsf_auto_report(adapter, tsf_cmd);
-	if (status != -EINVAL)
+	if (tsf_cmd == QCA_TSF_AUTO_REPORT_DISABLE ||
+	    tsf_cmd == QCA_TSF_AUTO_REPORT_ENABLE) {
+		enable_auto_rpt = (tsf_cmd == QCA_TSF_AUTO_REPORT_ENABLE);
+		status = hdd_set_tsf_auto_report(adapter,
+						 enable_auto_rpt,
+						 source);
+		if (status)
+			goto end;
+
+		hdd_set_tsf_ul_delay_report(adapter, enable_auto_rpt);
 		goto end;
+	}
+
 	ret = qdf_event_reset(&tsf_sync_get_completion_evt);
 	if (QDF_IS_STATUS_ERROR(ret))
 		hdd_warn("failed to reset tsf_sync_get_completion_evt");
@@ -3286,6 +3570,31 @@ static int __wlan_hdd_cfg80211_handle_tsf_cmd(struct wiphy *wiphy,
 		status = hdd_handle_tsf_dynamic_start(adapter, attr);
 	} else if (tsf_cmd == QCA_TSF_SYNC_STOP) {
 		status = hdd_handle_tsf_dynamic_stop(adapter);
+	} else if (tsf_cmd == QCA_TSF_SYNC_GET_CSA_TIMESTAMP) {
+		status = wlan_hdd_ll_lt_sap_get_csa_timestamp(
+							hdd_ctx->psoc,
+							adapter->deflink->vdev,
+							&target_tsf);
+		if (status != 0)
+			goto end;
+
+		reply_skb =
+			wlan_cfg80211_vendor_event_alloc(hdd_ctx->wiphy, NULL,
+							 sizeof(uint64_t) +
+							 NLMSG_HDRLEN,
+							 index, GFP_KERNEL);
+		if (hdd_wlan_nla_put_u64(reply_skb,
+					 QCA_WLAN_VENDOR_ATTR_TSF_TIMER_VALUE,
+					 target_tsf)) {
+			hdd_err("nla put fail");
+			wlan_cfg80211_vendor_free_skb(reply_skb);
+			status = -EINVAL;
+			goto end;
+		}
+		status = wlan_cfg80211_vendor_cmd_reply(reply_skb);
+		return status;
+	} else {
+		status = 0;
 	}
 
 	if (status < 0)
@@ -3305,12 +3614,13 @@ static int __wlan_hdd_cfg80211_handle_tsf_cmd(struct wiphy *wiphy,
 		if (status != 0)
 			goto end;
 
-		reply_skb = cfg80211_vendor_event_alloc(hdd_ctx->wiphy, NULL,
-					sizeof(uint64_t) * 2 + NLMSG_HDRLEN,
-					QCA_NL80211_VENDOR_SUBCMD_TSF_INDEX,
-					GFP_KERNEL);
+		reply_skb =
+			wlan_cfg80211_vendor_event_alloc(hdd_ctx->wiphy, NULL,
+							 sizeof(uint64_t) * 2 +
+							 NLMSG_HDRLEN,
+							 index, GFP_KERNEL);
 		if (!reply_skb) {
-			hdd_err("cfg80211_vendor_cmd_alloc_reply_skb failed");
+			hdd_err("wlan_cfg80211_vendor_cmd_alloc_reply_skb failed");
 			status = -ENOMEM;
 			goto end;
 		}
@@ -3321,11 +3631,11 @@ static int __wlan_hdd_cfg80211_handle_tsf_cmd(struct wiphy *wiphy,
 				QCA_WLAN_VENDOR_ATTR_TSF_SOC_TIMER_VALUE,
 				tsf_op_resp.soc_time)) {
 			hdd_err("nla put fail");
-			kfree_skb(reply_skb);
+			wlan_cfg80211_vendor_free_skb(reply_skb);
 			status = -EINVAL;
 			goto end;
 		}
-		status = cfg80211_vendor_cmd_reply(reply_skb);
+		status = wlan_cfg80211_vendor_cmd_reply(reply_skb);
 	}
 
 end:
@@ -3368,10 +3678,18 @@ void wlan_hdd_tsf_init(struct hdd_context *hdd_ctx)
 	if (!hdd_ctx)
 		return;
 
-	if (qdf_atomic_inc_return(&hdd_ctx->tsf_ready_flag) > 1)
+	if (qdf_atomic_inc_return(&hdd_ctx->tsf.tsf_ready_flag) > 1) {
+		hdd_err("TSF ready flag already set");
 		return;
+	}
 
-	qdf_atomic_init(&hdd_ctx->cap_tsf_flag);
+	qdf_atomic_init(&hdd_ctx->tsf.cap_tsf_flag);
+
+	status = qdf_event_create(&tsf_sync_get_completion_evt);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("failed to create tsf_sync_get_completion_evt");
+		goto fail;
+	}
 
 	status = hdd_tsf_set_gpio(hdd_ctx);
 
@@ -3380,22 +3698,18 @@ void wlan_hdd_tsf_init(struct hdd_context *hdd_ctx)
 		goto fail;
 	}
 
-	if (wlan_hdd_tsf_plus_init(hdd_ctx) != HDD_TSF_OP_SUCC)
+	if (wlan_hdd_tsf_plus_init(hdd_ctx) != HDD_TSF_OP_SUCC) {
+		hdd_err("TSF plus init  failed");
 		goto fail;
+	}
 
 	if (hdd_tsf_is_ptp_enabled(hdd_ctx))
 		wlan_hdd_phc_init(hdd_ctx);
 
-	status = qdf_event_create(&tsf_sync_get_completion_evt);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_debug("failed to create tsf_sync_get_completion_evt");
-		goto fail;
-	}
-
 	return;
 
 fail:
-	qdf_atomic_set(&hdd_ctx->tsf_ready_flag, 0);
+	qdf_atomic_set(&hdd_ctx->tsf.tsf_ready_flag, 0);
 }
 
 void wlan_hdd_tsf_deinit(struct hdd_context *hdd_ctx)
@@ -3405,16 +3719,18 @@ void wlan_hdd_tsf_deinit(struct hdd_context *hdd_ctx)
 	if (!hdd_ctx)
 		return;
 
-	if (!qdf_atomic_read(&hdd_ctx->tsf_ready_flag))
-		return;
-
 	status = qdf_event_destroy(&tsf_sync_get_completion_evt);
 	if (QDF_IS_STATUS_ERROR(status))
-		hdd_debug("failed to destroy tsf_sync_get_completion_evt");
+		hdd_err("failed to destroy tsf_sync_get_completion_evt");
+
+	if (!qdf_atomic_read(&hdd_ctx->tsf.tsf_ready_flag)) {
+		hdd_err("ready flag not set");
+		return;
+	}
 
 	if (hdd_tsf_is_ptp_enabled(hdd_ctx))
 		wlan_hdd_phc_deinit(hdd_ctx);
 	wlan_hdd_tsf_plus_deinit(hdd_ctx);
-	qdf_atomic_set(&hdd_ctx->tsf_ready_flag, 0);
-	qdf_atomic_set(&hdd_ctx->cap_tsf_flag, 0);
+	qdf_atomic_set(&hdd_ctx->tsf.tsf_ready_flag, 0);
+	qdf_atomic_set(&hdd_ctx->tsf.cap_tsf_flag, 0);
 }

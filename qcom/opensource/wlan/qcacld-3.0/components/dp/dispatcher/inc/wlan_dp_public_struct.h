@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -33,6 +33,10 @@
 #include "cdp_txrx_ops.h"
 #include <qdf_defer.h>
 #include <qdf_types.h>
+#include <qdf_hashtable.h>
+#include <qdf_notifier.h>
+#include <qdf_hrtimer.h>
+#include "wlan_dp_rx_thread.h"
 
 #define DP_MAX_SUBTYPES_TRACKED	4
 
@@ -170,6 +174,18 @@ struct dp_set_arp_stats_params {
 };
 
 /**
+ * struct dp_active_traffic_map_params - active traffic map
+ * @vdev_id: vdev_id for which traffic map is being sent
+ * @mac: mac address of the peer
+ * @active_traffic_map: Active traffic bitmap
+ */
+struct dp_active_traffic_map_params {
+	uint32_t vdev_id;
+	struct qdf_mac_addr mac;
+	uint32_t active_traffic_map;
+};
+
+/**
  * struct dp_get_arp_stats_params - get arp stats from firmware
  * @pkt_type: packet type(1 - ARP)
  * @vdev_id: session id
@@ -204,17 +220,18 @@ struct dp_dns_stats {
 /**
  * struct dp_tcp_stats - tcp debug stats count
  * @tx_tcp_syn_count: no. of tcp syn received from network stack
- * @@tx_tcp_ack_count: no. of tcp ack received from network stack
+ * @tx_tcp_ack_count: no. of tcp ack received from network stack
  * @rx_tcp_syn_ack_count: no. of tcp syn ack received from FW
  * @tx_tcp_syn_dropped: no. of tcp syn dropped at hdd layer
  * @tx_tcp_ack_dropped: no. of tcp ack dropped at hdd layer
  * @rx_delivered: no. of tcp syn ack delivered to network stack
  * @rx_refused: no of tcp syn ack refused (not delivered) to network stack
  * @tx_tcp_syn_host_fw_sent: no of tcp syn sent by FW OTA
- * @@tx_tcp_ack_host_fw_sent: no of tcp ack sent by FW OTA
+ * @tx_tcp_ack_host_fw_sent: no of tcp ack sent by FW OTA
  * @rx_host_drop: no of tcp syn ack dropped by host
+ * @rx_fw_cnt: no of tcp res received by FW
  * @tx_tcp_syn_ack_cnt: no of tcp syn acked by FW
- * @tx_tcp_syn_ack_cnt: no of tcp ack acked by FW
+ * @tx_tcp_ack_ack_cnt: no of tcp ack acked by FW
  * @is_tcp_syn_ack_rcv: flag to check tcp syn ack received or not
  * @is_tcp_ack_sent: flag to check tcp ack sent or not
  */
@@ -263,6 +280,7 @@ struct dp_icmpv4_stats {
 
 /**
  * struct dp_rsp_stats - arp packet stats
+ * @vdev_id: session id
  * @arp_req_enqueue: fw tx count
  * @arp_req_tx_success: tx ack count
  * @arp_req_tx_failure: tx ack fail count
@@ -288,6 +306,18 @@ struct dp_rsp_stats {
 	bool connect_stats_present;
 	uint32_t tcp_ack_recvd;
 	uint32_t icmpv4_rsp_recvd;
+};
+
+/**
+ * struct dp_txrx_soc_attach_params - SoC attach params
+ * @dp_ol_if_ops: DP ol_if ops
+ * @target_psoc: target psoc
+ * @target_type: Target type
+ */
+struct dp_txrx_soc_attach_params {
+	struct ol_if_ops *dp_ol_if_ops;
+	void *target_psoc;
+	uint32_t target_type;
 };
 
 struct dp_tx_rx_stats {
@@ -351,7 +381,7 @@ struct dp_dhcp_ind {
 };
 
 /**
- * struct dp_mic_info - mic error info in dp
+ * struct dp_mic_error_info - mic error info in dp
  * @ta_mac_addr: transmitter mac address
  * @multicast: Flag for multicast
  * @key_id: Key ID
@@ -376,7 +406,7 @@ enum dp_mic_work_status {
 
 /**
  * struct dp_mic_work - mic work info in dp
- * @mic_error_work: mic error work
+ * @work: mic error work
  * @status: sattus of mic error work
  * @info: Pointer to mic error information
  * @lock: lock to synchronixe mic error work
@@ -402,7 +432,8 @@ enum dp_nud_state {
 	DP_NUD_STATE_INVALID
 };
 
-/**
+struct opaque_hdd_callback_handle;
+/*
  * typedef hdd_cb_handle - HDD Handle
  *
  * Handle to the HDD.  The HDD handle is given to the DP component from the
@@ -412,13 +443,11 @@ enum dp_nud_state {
  *
  * The HDD must be able to derive it's internal instance structure
  * pointer through this handle.
- */
-/*
+ *
  * NOTE WELL: struct opaque_hdd_callback_handle is not defined anywhere. This
  * reference is used to help ensure that a hdd_cb_handle is never used
  * where a different handle type is expected
  */
-struct opaque_hdd_callback_handle;
 typedef struct opaque_hdd_callback_handle *hdd_cb_handle;
 
 /**
@@ -432,6 +461,9 @@ typedef struct opaque_hdd_callback_handle *hdd_cb_handle;
  * @BUS_BW_LEVEL_5: vote for level-5 bus bandwidth
  * @BUS_BW_LEVEL_6: vote for level-6 bus bandwidth
  * @BUS_BW_LEVEL_7: vote for level-7 bus bandwidth
+ * @BUS_BW_LEVEL_8: vote for level-8 bus bandwidth
+ * @BUS_BW_LEVEL_9: vote for level-9 bus bandwidth
+ * @BUS_BW_LEVEL_MAX: vote for max level bus bandwidth
  */
 enum bus_bw_level {
 	BUS_BW_LEVEL_NONE,
@@ -443,6 +475,7 @@ enum bus_bw_level {
 	BUS_BW_LEVEL_6,
 	BUS_BW_LEVEL_7,
 	BUS_BW_LEVEL_8,
+	BUS_BW_LEVEL_9,
 	BUS_BW_LEVEL_MAX,
 };
 
@@ -456,9 +489,11 @@ enum bus_bw_level {
  * @TPUT_LEVEL_LOW: low throughput level
  * @TPUT_LEVEL_MEDIUM: medium throughtput level
  * @TPUT_LEVEL_HIGH: high throughput level
+ * @TPUT_LEVEL_MID_HIGH: mid high throughput level
  * @TPUT_LEVEL_VERY_HIGH: very high throughput level
  * @TPUT_LEVEL_ULTRA_HIGH: ultra high throughput level
  * @TPUT_LEVEL_SUPER_HIGH: super high throughput level
+ * @TPUT_LEVEL_MAX: maximum throughput level
  */
 enum tput_level {
 	TPUT_LEVEL_NONE,
@@ -466,6 +501,7 @@ enum tput_level {
 	TPUT_LEVEL_LOW,
 	TPUT_LEVEL_MEDIUM,
 	TPUT_LEVEL_HIGH,
+	TPUT_LEVEL_MID_HIGH,
 	TPUT_LEVEL_VERY_HIGH,
 	TPUT_LEVEL_ULTRA_HIGH,
 	TPUT_LEVEL_SUPER_HIGH,
@@ -477,6 +513,7 @@ enum tput_level {
  *
  * @BBM_APPS_RESUME: system resume flag
  * @BBM_APPS_SUSPEND: system suspend flag
+ * @BBM_FLAG_MAX: maximum flag
  */
 enum bbm_non_per_flag {
 	BBM_APPS_RESUME,
@@ -496,6 +533,7 @@ enum bbm_non_per_flag {
  *  is set without taking other policy vote levels into consideration.
  * @BBM_SELECT_TABLE_POLICY: policy where bus bw table is selected based on
  *  the latency level.
+ * @BBM_MAX_POLICY: max policy
  */
 enum bbm_policy {
 	BBM_DRIVER_MODE_POLICY,
@@ -511,6 +549,7 @@ enum bbm_policy {
  *
  * @WLM_LL_NORMAL: normal latency level
  * @WLM_LL_LOW: low latency level
+ * @WLM_LL_MAX: max latency level
  */
 enum wlm_ll_level {
 	WLM_LL_NORMAL,
@@ -528,6 +567,7 @@ enum wlm_ll_level {
  * @wlm_level: latency level. valid for BBM_WLM_POLICY.
  * @user_level: user bus bandwidth vote. valid for BBM_USER_POLICY.
  * @set: set or reset user level. valid for BBM_USER_POLICY.
+ * @usr: user specific info
  */
 union bbm_policy_info {
 	enum QDF_GLOBAL_MODE driver_mode;
@@ -541,7 +581,7 @@ union bbm_policy_info {
 };
 
 /**
- * struct bbm_params - BBM params
+ * struct bbm_params: BBM params
  *
  * @policy: BBM policy
  * @policy_info: policy related info
@@ -552,11 +592,164 @@ struct bbm_params {
 };
 
 /**
- * wlan_tp_data : union of TCP msg for Tx and Rx Dir
+ * union wlan_tp_data: union of TCP msg for Tx and Rx Dir
+ * @tx_tp_data: msg to TCP for Tx Dir
+ * @rx_tp_data: msg to TCP for Rx Dir
  */
 union wlan_tp_data {
 	struct wlan_tx_tp_data tx_tp_data;
 	struct wlan_rx_tp_data rx_tp_data;
+};
+
+/*
+ * Flow tuple related flags
+ */
+#define DP_FLOW_TUPLE_FLAGS_IPV4	BIT(0)
+#define DP_FLOW_TUPLE_FLAGS_IPV6	BIT(1)
+#define DP_FLOW_TUPLE_FLAGS_SRC_IP	BIT(2)
+#define DP_FLOW_TUPLE_FLAGS_DST_IP	BIT(3)
+#define DP_FLOW_TUPLE_FLAGS_SRC_PORT	BIT(4)
+#define DP_FLOW_TUPLE_FLAGS_DST_PORT	BIT(5)
+#define DP_FLOW_TUPLE_FLAGS_PROTO	BIT(6)
+
+/*
+ * struct flow_info - Structure used for defining flow
+ * @src_ip: Source IP (IPv4/IPv6)
+ * @dst_ip: Destination IP (IPv4/IPv6)
+ * @src_port: Source port
+ * @dst_port: Destination port
+ * @proto: Flow proto
+ * @reserved: Padding
+ * @flags: Flags indicating available attributes of a flow
+ * @flow_label: Flow label if IPv6 is used for src_ip/dst_ip
+ */
+struct flow_info {
+	union {
+		uint32_t ipv4_addr;             /* IPV4 address */
+		uint32_t ipv6_addr[4];          /* IPV6 address */
+	} src_ip;
+	union {
+		uint32_t ipv4_addr;             /* IPV4 address */
+		uint32_t ipv6_addr[4];          /* IPV6 address */
+	} dst_ip;
+	uint16_t src_port;
+	uint16_t dst_port;
+	uint8_t proto;
+	uint8_t reserved[3];
+	uint32_t flags;
+	uint32_t flow_label;
+};
+
+/*
+ * struct wlan_dp_stc_flow_classify_result - Flow classification result
+ * @flow_tuple: tuple of the flow which is classified
+ * @cookie: cookie/identifier
+ * @traffic_type: traffic type classified
+ */
+struct wlan_dp_stc_flow_classify_result {
+	struct flow_info flow_tuple;
+	uint32_t cookie;
+	uint8_t traffic_type;
+};
+
+#define DP_STC_TXRX_SAMPLES_MAX 5
+#define DP_TXRX_SAMPLES_WINDOW_MAX 2
+
+/**
+ * struct wlan_dp_stc_txrx_min_max_stats - MIN/MAX stats
+ * @pkt_size_min: minimum packet size
+ * @pkt_size_max: maximum packet size
+ * @pkt_iat_min: minimum packet inter-arrival time
+ * @pkt_iat_max: maximum packet inter-arrival time
+ */
+struct wlan_dp_stc_txrx_min_max_stats {
+	uint32_t pkt_size_min;
+	uint32_t pkt_size_max;
+	uint64_t pkt_iat_min;
+	uint64_t pkt_iat_max;
+};
+
+/*
+ * struct wlan_dp_stc_txrx_stats - TxRx stats
+ * @bytes: total number of bytes in a window
+ * @pkts: total number of pkts in a window
+ * @pkt_size_min: minimum packet size in a window
+ * @pkt_size_max: maximum packet size in a window
+ * @pkt_iat_min: minimum packet inter-arrival time in a window
+ * @pkt_iat_max: maximum packet inter-arrival time in a window
+ * @pkt_iat_sum: SUM of all the packet inter-arrival time in a window
+ */
+struct wlan_dp_stc_txrx_stats {
+	uint64_t bytes;
+	uint32_t pkts;
+	uint32_t pkt_size_min;
+	uint32_t pkt_size_max;
+	uint64_t pkt_iat_min;
+	uint64_t pkt_iat_max;
+	uint64_t pkt_iat_sum;
+};
+
+/*
+ * struct wlan_dp_stc_txrx_samples - TxRx samples
+ * @win_size: window size
+ * @tx: uplink/Tx samples
+ * @rx: downlink/Rx samples
+ */
+struct wlan_dp_stc_txrx_samples {
+	uint32_t win_size;
+	struct wlan_dp_stc_txrx_stats tx;
+	struct wlan_dp_stc_txrx_stats rx;
+};
+
+/*
+ * struct wlan_dp_stc_burst_stats - Burst stats
+ * @burst_duration_min: minimum burst duration in a window
+ * @burst_duration_max: maximum burst duration in a window
+ * @burst_duration_sum: SUM of all the burst duration in a window
+ * @burst_size_min: minimum burst size in a window
+ * @burst_size_max: maximum burst size in a window
+ * @burst_size_sum: SUM of all the burst size in a window
+ * @burst_count: Total number of bursts
+ */
+struct wlan_dp_stc_burst_stats {
+	uint64_t burst_duration_min;
+	uint64_t burst_duration_max;
+	uint64_t burst_duration_sum;
+	uint32_t burst_size_min;
+	uint32_t burst_size_max;
+	uint64_t burst_size_sum;
+	uint32_t burst_count;
+};
+
+/*
+ * struct wlan_dp_stc_burst_samples - Burst samples
+ * @txrx_samples: TxRx samples for the burst window
+ * @tx: Uplink/Tx burst samples
+ * @rx: downlink/Rx burst samples
+ */
+struct wlan_dp_stc_burst_samples {
+	struct wlan_dp_stc_txrx_samples txrx_samples;
+	struct wlan_dp_stc_burst_stats tx;
+	struct wlan_dp_stc_burst_stats rx;
+};
+
+#define WLAN_DP_TXRX_SAMPLES_READY BIT(0)
+#define WLAN_DP_BURST_SAMPLES_READY BIT(1)
+#define WLAN_DP_FLOW_CLASSIFIED BIT(2)
+#define WLAN_DP_LOG_ENABLE BIT(3)
+
+/*
+ * struct wlan_dp_stc_flow_samples - Flow samples
+ * @cookie: cookie/identifier
+ * @flow_tuple: tuple of the flow
+ * @txrx_samples: TxRx samples for this flow
+ * @burst_sample: Burst samples for this flow
+ */
+struct wlan_dp_stc_flow_samples {
+	uint32_t cookie;
+	struct flow_info flow_tuple;
+	struct wlan_dp_stc_txrx_samples txrx_samples[DP_STC_TXRX_SAMPLES_MAX][DP_TXRX_SAMPLES_WINDOW_MAX];
+	struct wlan_dp_stc_burst_samples burst_sample;
 };
 
 /**
@@ -564,6 +757,25 @@ union wlan_tp_data {
  * to non-converged driver
  * @callback_ctx : Opaque callback context
  * @dp_get_netdev_by_vdev_mac: Callback to get netdev from vdev mac address
+ * @dp_get_tx_flow_low_watermark: Callback to get TX flow low watermark info
+ * @dp_get_tx_resource: Callback to check tx resources and take action
+ * @dp_get_tsf_time: Callback to get TSF time
+ * @dp_tsf_timestamp_rx: Callback to set rx packet timestamp
+ * @dp_fils_hlp_rx: Callback to handle hlp response
+ * @dp_nbuf_push_pkt: Callback to push rx pkt to network
+ * @dp_rx_napi_gro_flush: OS IF Callback to GRO RX/flush function.
+ * @dp_rx_thread_napi_gro_flush: OS IF Callback to do gro flush
+ * @dp_rx_napi_gro_receive: OS IF Callback for GRO RX receive function.
+ * @dp_lro_rx_cb: OS IF Callback for LRO receive function
+ * @dp_gro_rx_legacy_get_napi: Callback to get napi in legacy gro case
+ * @dp_register_rx_offld_flush_cb: OS IF Callback to get rx offld flush cb
+ * @dp_rx_check_qdisc_configured: OS IF Callback to check if any ingress qdisc
+ * configured
+ * @dp_is_gratuitous_arp_unsolicited_na: OS IF Callback to check gratuitous arp
+ * unsolicited na
+ * @dp_send_rx_pkt_over_nl: OS IF Callback to send rx pkt over nl
+ * @dp_disable_rx_ol_for_low_tput: Callback to disable Rx offload in low TPUT
+ * scenario
  * @wlan_dp_sta_get_dot11mode: Callback to get dot11 mode
  * @wlan_dp_get_ap_client_count: Callback to get client count connected to AP
  * @wlan_dp_sta_ndi_connected: Callback to get NDI connected status
@@ -581,25 +793,37 @@ union wlan_tp_data {
  * @dp_is_ap_active:Callback to check if AP is active
  * @dp_napi_apply_throughput_policy:Callback to apply NAPI throughput policy
  * @wlan_dp_display_tx_multiq_stats: Callback to display Tx Mulit queue stats
- * @wlan_dp_display_netif_queue_history: Callback to display Netif queue history
+ * @wlan_dp_display_netif_queue_history: Callback to display Netif queue
+ * history
  * @osif_dp_process_mic_error: osif callback to process MIC error
  * @dp_is_link_adapter: Callback API to check if adapter is link adapter
  * @os_if_dp_nud_stats_info: osif callback to print nud stats info
  * @dp_get_pause_map: Callback API to get pause map count
  * @dp_nud_failure_work: Callback API to handle NUD failuire work
  * @link_monitoring_cb: Callback API to handle link speed change
+ * @dp_register_lpass_ssr_notifier: Callback to register for lpass SSR notif
+ * @dp_unregister_lpass_ssr_notifier: Callback to unregister for lpass SSR notif
+ * @wlan_dp_ipa_wds_peer_cb: Callback to handle IPA WDS peer events
+ * @send_flow_stats_event: Callback to send flow stats vendor command
+ * @send_flow_report_event: Callback to send flow report vendor command
+ * @dp_get_ndev_by_vdev_id: Callback API to get net device reference by vdev id
+ * @wlan_dp_haps_update_qtime_sync_period: Callback API to update the qtime
+ * sync period for haps feature
  */
 struct wlan_dp_psoc_callbacks {
 	hdd_cb_handle callback_ctx;
 
 	qdf_netdev_t (*dp_get_netdev_by_vdev_mac)(struct qdf_mac_addr *mac_addr);
 	unsigned int (*dp_get_tx_flow_low_watermark)(hdd_cb_handle cb_ctx,
-						     uint8_t intf_id);
-	void (*dp_get_tx_resource)(uint8_t intf_id, struct qdf_mac_addr *mac_addr);
-	void (*dp_get_tsf_time)(uint8_t intf_id,
-				uint64_t input_time, uint64_t *tsf_time);
-
+						     qdf_netdev_t netdev);
+	void (*dp_get_tx_resource)(uint8_t link_id_id,
+				   struct qdf_mac_addr *mac_addr);
+	void (*dp_get_tsf_time)(qdf_netdev_t netdev, uint64_t input_time,
+				uint64_t *tsf_time);
 	void (*dp_tsf_timestamp_rx)(hdd_cb_handle ctx, qdf_nbuf_t nbuf);
+
+	void (*dp_fils_hlp_rx)(uint8_t intf_id, hdd_cb_handle ctx,
+			       qdf_nbuf_t nbuf);
 
 	QDF_STATUS (*dp_nbuf_push_pkt)(qdf_nbuf_t nbuf,
 				       enum dp_nbuf_push_type type);
@@ -607,6 +831,9 @@ struct wlan_dp_psoc_callbacks {
 	QDF_STATUS (*dp_rx_napi_gro_flush)(qdf_napi_struct *napi_to_use,
 					   qdf_nbuf_t nbuf,
 					   uint8_t *force_flush);
+	void
+	(*dp_rx_thread_napi_gro_flush)(qdf_napi_struct *napi,
+				       enum dp_rx_gro_flush_code flush_code);
 	QDF_STATUS (*dp_rx_napi_gro_receive)(qdf_napi_struct *napi_to_use,
 					     qdf_nbuf_t nbuf);
 
@@ -625,13 +852,13 @@ struct wlan_dp_psoc_callbacks {
 	bool (*dp_send_rx_pkt_over_nl)(qdf_netdev_t dev, uint8_t *addr,
 				       qdf_nbuf_t nbuf, bool unecrypted);
 	bool
-	(*wlan_dp_sta_get_dot11mode)(hdd_cb_handle context, uint8_t vdev_id,
+	(*wlan_dp_sta_get_dot11mode)(hdd_cb_handle context, qdf_netdev_t netdev,
 				     enum qca_wlan_802_11_mode *dot11_mode);
 	bool (*wlan_dp_get_ap_client_count)(hdd_cb_handle context,
-					    uint8_t vdev_id,
+					    qdf_netdev_t netdev,
 					    uint16_t *client_count);
 	bool (*wlan_dp_sta_ndi_connected)(hdd_cb_handle context,
-					  uint8_t vdev_id);
+					  qdf_netdev_t netdev);
 	bool (*dp_any_adapter_connected)(hdd_cb_handle context);
 	void (*dp_send_svc_nlink_msg)(int radio, int type, void *data, int len);
 
@@ -640,7 +867,7 @@ struct wlan_dp_psoc_callbacks {
 					       union wlan_tp_data *data,
 					       uint8_t dir);
 	void (*dp_send_mscs_action_frame)(hdd_cb_handle context,
-					  uint8_t vdev_id);
+					  qdf_netdev_t netdev);
 	void (*dp_pm_qos_add_request)(hdd_cb_handle context);
 	void (*dp_pm_qos_remove_request)(hdd_cb_handle context);
 	void (*dp_pm_qos_update_request)(hdd_cb_handle context,
@@ -651,25 +878,47 @@ struct wlan_dp_psoc_callbacks {
 					bool enable_disable_flag,
 					uint8_t user_triggered, int size);
 	bool (*dp_is_roaming_in_progress)(hdd_cb_handle context);
-	bool (*dp_is_ap_active)(hdd_cb_handle context, uint8_t vdev_id);
+	bool (*dp_is_ap_active)(hdd_cb_handle context, qdf_netdev_t netdev);
 	void (*dp_disable_rx_ol_for_low_tput)(hdd_cb_handle context,
 					      bool disable);
 	int (*dp_napi_apply_throughput_policy)(hdd_cb_handle context,
 					       uint64_t tx_packets,
 					       uint64_t rx_packets);
 	void (*wlan_dp_display_tx_multiq_stats)(hdd_cb_handle context,
-						uint8_t vdev_id);
+						qdf_netdev_t netdev);
 	void (*wlan_dp_display_netif_queue_history)(hdd_cb_handle context,
 				enum qdf_stats_verbosity_level verb_lvl);
 	void (*osif_dp_process_mic_error)(struct dp_mic_error_info *info,
 					  struct wlan_objmgr_vdev *vdev);
 	bool (*dp_is_link_adapter)(hdd_cb_handle context, uint8_t vdev_id);
 	void (*os_if_dp_nud_stats_info)(struct wlan_objmgr_vdev *vdev);
-	uint32_t (*dp_get_pause_map)(hdd_cb_handle context, uint8_t vdev_id);
-	void (*dp_nud_failure_work)(hdd_cb_handle context, uint8_t vdev_id);
+	uint32_t (*dp_get_pause_map)(hdd_cb_handle context, qdf_netdev_t dev);
+	void (*dp_nud_failure_work)(hdd_cb_handle context, qdf_netdev_t dev);
 	void (*link_monitoring_cb)(struct wlan_objmgr_psoc *psoc,
 				   uint8_t vdev_id,
 				   bool is_link_speed_good);
+#ifdef FEATURE_DIRECT_LINK
+	QDF_STATUS
+	(*dp_register_lpass_ssr_notifier)(struct wlan_objmgr_psoc *psoc);
+	void (*dp_unregister_lpass_ssr_notifier)(struct wlan_objmgr_psoc *psoc);
+#endif
+
+#ifdef IPA_WDS_EASYMESH_FEATURE
+	int (*wlan_dp_ipa_wds_peer_cb)(uint8_t vdev_id, uint16_t peer_id,
+				       uint8_t *wds_macaddr, bool map);
+#endif
+#ifdef WLAN_DP_FEATURE_STC
+	int (*send_flow_stats_event)(struct wlan_objmgr_psoc *psoc,
+				     struct wlan_dp_stc_flow_samples *flow_samples,
+				     uint32_t flags);
+	int (*send_flow_report_event)(struct wlan_objmgr_psoc *psoc,
+				      struct wlan_dp_stc_flow_samples *flow_samples,
+				      uint32_t flags);
+#endif
+	QDF_STATUS (*dp_get_ndev_by_vdev_id)(uint32_t vdev_id,
+					     qdf_netdev_t *netdev);
+	void (*wlan_dp_haps_update_qtime_sync_period)(hdd_cb_handle context,
+						      uint32_t sync_interval);
 };
 
 /**
@@ -684,6 +933,10 @@ struct wlan_dp_psoc_callbacks {
  * @arp_request_ctx: ARP request context
  * @dp_lro_config_cmd: Callback to  send LRO config command
  * @dp_send_dhcp_ind: Callback to send DHCP indication
+ * @dp_send_active_traffic_map: Callback to send active traffic mapping
+ * @dp_send_opm_stats_cmd: Callback to send OPM stats command
+ * @dp_send_pdev_pkt_routing_vlan: Callback to send pdev pkt routing command
+ *				   for VLAN tagged packets
  */
 struct wlan_dp_psoc_sb_ops {
 	/*TODO to add target if TX ops*/
@@ -698,6 +951,17 @@ struct wlan_dp_psoc_sb_ops {
 					struct cdp_lro_hash_config *dp_lro_cmd);
 	QDF_STATUS (*dp_send_dhcp_ind)(uint16_t vdev_id,
 				       struct dp_dhcp_ind *dhcp_ind);
+	QDF_STATUS (*dp_send_active_traffic_map)(struct wlan_objmgr_psoc *psoc,
+						 struct dp_active_traffic_map_params *req_buf);
+#ifdef WLAN_DP_FEATURE_STC
+	QDF_STATUS (*dp_send_opm_stats_cmd)(struct wlan_objmgr_psoc *psoc,
+					    uint8_t pdev_id);
+#endif
+#ifdef IPA_WDI3_VLAN_SUPPORT
+	void (*dp_send_pdev_pkt_routing_vlan)(struct wlan_objmgr_psoc *psoc,
+					      uint8_t pdev_id,
+					      uint32_t dest_ring);
+#endif
 };
 
 /**
@@ -714,6 +978,7 @@ struct wlan_dp_psoc_nb_ops {
 /**
  * struct wlan_dp_user_config - DP component user config
  * @ipa_enable: IPA enabled/disabled config
+ * @arp_connectivity_map: ARP connectiviy map
  */
 struct wlan_dp_user_config {
 	bool ipa_enable;
@@ -732,4 +997,141 @@ struct dp_traffic_end_indication {
 	uint8_t def_dscp;
 	uint8_t spl_dscp;
 };
+
+#define DP_SVC_INVALID_ID 0xFF
+#define DP_MAX_SVC 32
+#define DP_SVC_ARRAY_SIZE DP_MAX_SVC
+
+#define DP_SVC_FLAGS_BUFFER_LATENCY_TOLERANCE   BIT(0)
+#define DP_SVC_FLAGS_APP_IND_DEF_DSCP           BIT(1)
+#define DP_SVC_FLAGS_APP_IND_SPL_DSCP           BIT(2)
+#define DP_SVC_FLAGS_SVC_ID			BIT(3)
+#define DP_SVC_FLAGS_TID                        BIT(4)
+#define DP_SVC_FLAGS_MSDU_LOSS_RATE             BIT(5)
+
+
+/* struct dp_svc_data - service class node
+ * @node: list node
+ * @svc_id: service class id
+ * @policy_ref_count: number of policies associated
+ * @buffer_latency_tolerance: buffer latency tolarence in ms
+ * @app_ind_default_dscp: default dscp
+ * @app_ind_special_dscp: special dscp to override with default dscp
+ */
+struct dp_svc_data {
+	qdf_list_node_t node;
+	uint8_t svc_id;
+	uint8_t policy_ref_count;
+	uint32_t buffer_latency_tolerance;
+	uint8_t app_ind_default_dscp;
+	uint8_t app_ind_special_dscp;
+	uint32_t flags;
+#ifdef WLAN_FEATURE_SAWFISH
+	uint8_t tid;
+	uint32_t msdu_loss_rate;
+#endif
+
+};
+
+#define DP_FLOW_PRIO_MAX 8
+#define DP_MAX_POLICY 32
+#define DP_INVALID_ID 0xFF
+#define DP_FLOW_HASH_MASK 0xFF
+#define DP_FLOW_PRIO_DEF 3
+#define MAX_TID 8
+
+/*
+ * Flow policy related flags
+ */
+#define DP_POLICY_TO_TID_MAP	BIT(0)
+#define DP_POLICY_TO_SVC_MAP	BIT(1)
+#define DP_POLICY_UPDATE_PRIO	BIT(2)
+
+/* struct dp_policy - Structure used for defining flow policy.
+ * @node: dp_policy node used in constructing hlist.
+ * @rcu: Protect dp_policy with rcu
+ * @prio: Priority of defined flow
+ * @policy_id: Unique policy ID
+ * @flow: Flow tuble
+ * @flags: Flags indication policy mapping
+ * @target_tid: Target TID for TID override
+ * @svc_id: Service class ID
+ * @is_used: Is in use
+ */
+struct dp_policy {
+	struct qdf_ht_entry node;
+	qdf_rcu_head_t rcu;
+	uint8_t prio;
+	uint64_t policy_id;
+	struct flow_info flow;
+	uint32_t flags;
+	uint8_t target_tid;
+	uint8_t svc_id;
+	bool is_used;
+};
+
+/* struct fpm_table - Flow Policy Table
+ * @lock: Spin lock to protect Flow policy Table
+ * @policy_tab: Policy Table
+ * @policy_id_bitmap: Bitmap used to derive unique policy ID
+ * @policy_count: Policy counter
+ * @fpm_policy_event_notif_head: List of registered notifiers
+ */
+struct fpm_table {
+	qdf_spinlock_t lock;
+	struct qdf_ht policy_tab[DP_FLOW_PRIO_MAX];
+	uint32_t policy_id_bitmap;
+	uint8_t policy_count;
+	qdf_atomic_notif_head fpm_policy_event_notif_head;
+};
+
+/* enum ctrl_rx_aggr_client_id - Rx aggregation control client ID
+ * @CTRL_RX_AGGR_ID_WLM: WLM Mode
+ * @CTRL_RX_AGGR_ID_QDISK: QDISK Filter configuration
+ * @CTRL_RX_AGGR_ID_MAX: Max ID
+ */
+enum ctrl_rx_aggr_client_id {
+	CTRL_RX_AGGR_ID_WLM,
+	CTRL_RX_AGGR_ID_QDISK,
+	CTRL_RX_AGGR_ID_MAX
+};
+
+#ifdef WLAN_HAPS_ENABLE
+enum haps_hist_buckets {
+	HAPS_BUCKET_20_MS,
+	HAPS_BUCKET_40_MS,
+	HAPS_BUCKET_60_MS,
+	HAPS_BUCKET_80_MS,
+	HAPS_BUCKET_100_MS,
+	HAPS_BUCKET_120_MS,
+	HAPS_BUCKET_140_MS,
+	HAPS_BUCKET_BEYOND,
+	HAPS_BUCKET_MAX
+};
+
+struct dp_haps_stats {
+	uint32_t event_received;
+	uint32_t pause_ind;
+	uint32_t oneshot_pause_ind;
+	uint32_t unpause_ind;
+	uint32_t haps_timer_expired;
+	uint32_t fail_safe_timer_expired;
+	uint32_t haps_pause_bucket[HAPS_BUCKET_MAX];
+	qdf_time_t start_time;
+	qdf_time_t last_time;
+	qdf_time_t total_time;
+	qdf_time_t total_pause_time;
+};
+
+struct dp_haps {
+	bool is_enable;
+	bool is_one_shot;
+	uint8_t state;
+	uint8_t vdev_id;
+	struct dp_soc *soc;
+	struct dp_haps_stats stats;
+	qdf_hrtimer_data_t haps_timer;
+	qdf_hrtimer_data_t haps_fail_safe_timer;
+};
+#endif
 #endif /* end  of _WLAN_DP_PUBLIC_STRUCT_H_ */

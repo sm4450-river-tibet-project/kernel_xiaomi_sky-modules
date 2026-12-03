@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -22,6 +22,7 @@
 #include "dp_internal.h"
 #include "dp_types.h"
 #include "dp_htt.h"
+#include "dp_rx_mon.h"
 
 #include <dp_mon_filter.h>
 #ifdef WLAN_TX_PKT_CAPTURE_ENH
@@ -33,6 +34,7 @@
 #endif
 
 #define DP_INTR_POLL_TIMER_MS	5
+#define DP_HIST_TRACK_SIZE 50
 
 #define MON_VDEV_TIMER_INIT 0x1
 #define MON_VDEV_TIMER_RUNNING 0x2
@@ -50,6 +52,11 @@
 /* 320MHZ BW 16 20MHZ sub bands */
 #define SUB320BW 16
 
+/* Lengths of various fields in the 802.11 header */
+#define QOS_CTRL_LEN	2
+#define HTC_CTRL_LEN	4
+#define CCMP_PARAM_LEN	8
+
 #define RNG_ERR		"SRNG setup failed for"
 #define dp_mon_info(params...) \
 	__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH, QDF_MODULE_ID_MON, ## params)
@@ -61,6 +68,22 @@
 #define dp_mon_debug_rl(params...) QDF_TRACE_DEBUG_RL(QDF_MODULE_ID_MON, params)
 #define dp_mon_info_rl(params...) \
 	__QDF_TRACE_RL(QDF_TRACE_LEVEL_INFO_HIGH, QDF_MODULE_ID_MON, ## params)
+
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+#define IS_LOCAL_PKT_CAPTURE_RUNNING(var, field) ((var)->field)
+#else
+#define IS_LOCAL_PKT_CAPTURE_RUNNING(var, field) 0
+#endif
+
+#define INVALID_MON_CHAN_NUM	0xFFFF
+
+extern const struct dp_rx_defrag_cipher dp_f_ccmp;
+
+extern const struct dp_rx_defrag_cipher dp_f_tkip;
+
+extern const struct dp_rx_defrag_cipher dp_f_wep;
+
+extern const struct dp_rx_defrag_cipher dp_f_gcmp;
 
 #ifdef QCA_ENHANCED_STATS_SUPPORT
 typedef struct dp_peer_extd_tx_stats dp_mon_peer_tx_stats;
@@ -77,6 +100,34 @@ struct dp_pdev_tx_capture {
 struct dp_peer_tx_capture {
 };
 #endif
+
+/**
+ * struct ieee80211_ctlframe_addr2 - control frame addr
+ * @i_fc: frame control
+ * @i_aidordur: aid or duration
+ * @i_addr1: address 1
+ * @i_addr2: address 2
+ */
+struct ieee80211_ctlframe_addr2 {
+	uint8_t i_fc[2];
+	uint8_t i_aidordur[2];
+	uint8_t i_addr1[QDF_NET_MAC_ADDR_MAX_LEN];
+	uint8_t i_addr2[QDF_NET_MAC_ADDR_MAX_LEN];
+} __packed;
+
+static const uint8_t encrypt_map[11] = {
+	cdp_sec_type_wep40,
+	cdp_sec_type_wep104,
+	cdp_sec_type_tkip_nomic,
+	cdp_sec_type_wep128,
+	cdp_sec_type_tkip,
+	cdp_sec_type_wapi,
+	cdp_sec_type_aes_ccmp,
+	cdp_sec_type_none,
+	cdp_sec_type_aes_ccmp_256,
+	cdp_sec_type_aes_gcmp,
+	cdp_sec_type_aes_gcmp_256
+};
 
 #ifndef WLAN_TX_PKT_CAPTURE_ENH
 static inline void
@@ -100,7 +151,7 @@ static inline bool dp_is_monitor_mode_using_poll(struct dp_soc *soc)
 }
 #endif
 
-/*
+/**
  * dp_mon_soc_attach() - DP monitor soc attach
  * @soc: Datapath SOC handle
  *
@@ -109,7 +160,7 @@ static inline bool dp_is_monitor_mode_using_poll(struct dp_soc *soc)
  */
 QDF_STATUS dp_mon_soc_attach(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_soc_detach() - DP monitor soc detach
  * @soc: Datapath SOC handle
  *
@@ -118,7 +169,7 @@ QDF_STATUS dp_mon_soc_attach(struct dp_soc *soc);
  */
 QDF_STATUS dp_mon_soc_detach(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_soc_cfg_init() - DP monitor soc config init
  * @soc: Datapath SOC handle
  *
@@ -127,7 +178,7 @@ QDF_STATUS dp_mon_soc_detach(struct dp_soc *soc);
  */
 QDF_STATUS dp_mon_soc_cfg_init(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_pdev_attach() - DP monitor pdev attach
  * @pdev: Datapath pdev handle
  *
@@ -136,7 +187,7 @@ QDF_STATUS dp_mon_soc_cfg_init(struct dp_soc *soc);
  */
 QDF_STATUS dp_mon_pdev_attach(struct dp_pdev *pdev);
 
-/*
+/**
  * dp_mon_pdev_detach() - DP monitor pdev detach
  * @pdev: Datapath pdev handle
  *
@@ -145,7 +196,7 @@ QDF_STATUS dp_mon_pdev_attach(struct dp_pdev *pdev);
  */
 QDF_STATUS dp_mon_pdev_detach(struct dp_pdev *pdev);
 
-/*
+/**
  * dp_mon_pdev_init() - DP monitor pdev init
  * @pdev: Datapath pdev handle
  *
@@ -154,7 +205,7 @@ QDF_STATUS dp_mon_pdev_detach(struct dp_pdev *pdev);
  */
 QDF_STATUS dp_mon_pdev_init(struct dp_pdev *pdev);
 
-/*
+/**
  * dp_mon_pdev_deinit() - DP monitor pdev deinit
  * @pdev: Datapath pdev handle
  *
@@ -163,7 +214,7 @@ QDF_STATUS dp_mon_pdev_init(struct dp_pdev *pdev);
  */
 QDF_STATUS dp_mon_pdev_deinit(struct dp_pdev *pdev);
 
-/*
+/**
  * dp_mon_vdev_attach() - DP monitor vdev attach
  * @vdev: Datapath vdev handle
  *
@@ -172,7 +223,7 @@ QDF_STATUS dp_mon_pdev_deinit(struct dp_pdev *pdev);
  */
 QDF_STATUS dp_mon_vdev_attach(struct dp_vdev *vdev);
 
-/*
+/**
  * dp_mon_vdev_detach() - DP monitor vdev detach
  * @vdev: Datapath vdev handle
  *
@@ -181,7 +232,7 @@ QDF_STATUS dp_mon_vdev_attach(struct dp_vdev *vdev);
  */
 QDF_STATUS dp_mon_vdev_detach(struct dp_vdev *vdev);
 
-/*
+/**
  * dp_mon_peer_attach() - DP monitor peer attach
  * @peer: Datapath peer handle
  *
@@ -198,7 +249,7 @@ QDF_STATUS dp_mon_peer_attach(struct dp_peer *peer)
 }
 #endif
 
-/*
+/**
  * dp_mon_peer_detach() - DP monitor peer detach
  * @peer: Datapath peer handle
  *
@@ -207,7 +258,7 @@ QDF_STATUS dp_mon_peer_attach(struct dp_peer *peer)
  */
 QDF_STATUS dp_mon_peer_detach(struct dp_peer *peer);
 
-/*
+/**
  * dp_mon_peer_get_peerstats_ctx() - Get peer stats context from monitor peer
  * @peer: Datapath peer handle
  *
@@ -217,7 +268,7 @@ struct cdp_peer_rate_stats_ctx *dp_mon_peer_get_peerstats_ctx(struct
 							      dp_peer *peer);
 
 #ifdef QCA_ENHANCED_STATS_SUPPORT
-/*
+/**
  * dp_mon_peer_reset_stats() - Reset monitor peer stats
  * @peer: Datapath peer handle
  *
@@ -225,7 +276,7 @@ struct cdp_peer_rate_stats_ctx *dp_mon_peer_get_peerstats_ctx(struct
  */
 void dp_mon_peer_reset_stats(struct dp_peer *peer);
 
-/*
+/**
  * dp_mon_peer_get_stats() - Get monitor peer stats
  *
  * @peer: Datapath peer handle
@@ -237,7 +288,7 @@ void dp_mon_peer_reset_stats(struct dp_peer *peer);
 void dp_mon_peer_get_stats(struct dp_peer *peer, void *arg,
 			   enum cdp_stat_update_type type);
 
-/*
+/**
  * dp_mon_invalid_peer_update_pdev_stats() - Update pdev stats from
  *					invalid monitor peer
  * @pdev: Datapath pdev handle
@@ -246,7 +297,7 @@ void dp_mon_peer_get_stats(struct dp_peer *peer, void *arg,
  */
 void dp_mon_invalid_peer_update_pdev_stats(struct dp_pdev *pdev);
 
-/*
+/**
  * dp_mon_peer_get_stats_param() - Get stats param value from monitor peer
  * @peer: Datapath peer handle
  * @type: Stats type requested
@@ -257,6 +308,10 @@ void dp_mon_invalid_peer_update_pdev_stats(struct dp_pdev *pdev);
 QDF_STATUS dp_mon_peer_get_stats_param(struct dp_peer *peer,
 				       enum cdp_peer_stats_type type,
 				       cdp_peer_stats_param_t *buf);
+#ifdef QCA_PEER_EXT_STATS
+void dp_mon_peer_get_tx_ext_stats(struct dp_peer *peer,
+				  struct cdp_telemetry_peer_tx_ext_stats *stats);
+#endif
 #else
 static inline void dp_mon_peer_reset_stats(struct dp_peer *peer)
 {
@@ -279,44 +334,51 @@ QDF_STATUS dp_mon_peer_get_stats_param(struct dp_peer *peer,
 {
 	return QDF_STATUS_E_FAILURE;
 }
+
+#ifdef QCA_PEER_EXT_STATS
+void dp_mon_peer_get_tx_ext_stats(struct dp_peer *peer,
+				  struct cdp_telemetry_peer_tx_ext_stats *stats)
+{
+}
+#endif
 #endif
 
-/*
+/**
  * dp_mon_cdp_ops_register() - Register monitor cdp ops
  * @soc: Datapath soc handle
  *
  */
 void dp_mon_cdp_ops_register(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_cdp_ops_deregister() - deregister monitor cdp ops
  * @soc: Datapath soc handle
  *
  */
 void dp_mon_cdp_ops_deregister(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_intr_ops_deregister() - deregister monitor interrupt ops
  * @soc: Datapath soc handle
  *
  */
 void dp_mon_intr_ops_deregister(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_feature_ops_deregister() - deregister monitor feature ops
  * @soc: Datapath soc handle
  *
  */
 void dp_mon_feature_ops_deregister(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_ops_free() - free monitor ops
  * @soc: Datapath soc handle
  *
  */
 void dp_mon_ops_free(struct dp_soc *soc);
 
-/*
+/**
  * dp_mon_ops_register() - Register monitor ops
  * @soc: Datapath soc handle
  *
@@ -330,7 +392,7 @@ static inline void dp_mon_register_intr_ops(struct dp_soc *soc)
 {}
 #endif
 
-/*
+/**
  * dp_mon_htt_srng_setup() - DP mon htt srng setup
  * @soc: Datapath soc handle
  * @pdev: Datapath pdev handle
@@ -345,7 +407,7 @@ QDF_STATUS dp_mon_htt_srng_setup(struct dp_soc *soc,
 				 int mac_id,
 				 int mac_for_pdev);
 
-/*
+/**
  * dp_config_debug_sniffer()- API to enable/disable debug sniffer
  * @pdev: DP_PDEV handle
  * @val: user provided value
@@ -362,8 +424,9 @@ dp_config_debug_sniffer(struct dp_pdev *pdev, int val) {
 }
 #endif /* QCA_MCOPY_SUPPORT || QCA_TX_CAPTURE_SUPPORT */
 
-/*
- * dp_config_debug_sniffer()- API to enable/disable debug sniffer
+/**
+ * dp_mon_config_undecoded_metadata_capture()- API to enable/disable undecoded
+ *                                             metadata capture
  * @pdev: DP_PDEV handle
  * @val: user provided value
  *
@@ -379,7 +442,7 @@ dp_mon_config_undecoded_metadata_capture(struct dp_pdev *pdev, int val) {
 }
 #endif /* QCA_UNDECODED_METADATA_SUPPORT */
 
-/*
+/**
  * dp_htt_ppdu_stats_attach() - attach resources for HTT PPDU stats processing
  * @pdev: Datapath PDEV handle
  *
@@ -388,7 +451,7 @@ dp_mon_config_undecoded_metadata_capture(struct dp_pdev *pdev, int val) {
  */
 QDF_STATUS dp_htt_ppdu_stats_attach(struct dp_pdev *pdev);
 
-/*
+/**
  * dp_htt_ppdu_stats_detach() - detach stats resources
  * @pdev: Datapath PDEV handle
  *
@@ -396,12 +459,12 @@ QDF_STATUS dp_htt_ppdu_stats_attach(struct dp_pdev *pdev);
  */
 void dp_htt_ppdu_stats_detach(struct dp_pdev *pdev);
 
-/*
- *dp_set_bpr_enable() - API to enable/disable bpr feature
- *@pdev_handle: DP_PDEV handle.
- *@val: Provided value.
+/**
+ * dp_set_bpr_enable() - API to enable/disable bpr feature
+ * @pdev: DP_PDEV handle.
+ * @val: Provided value.
  *
- *Return: 0 for success. nonzero for failure.
+ * Return: 0 for success. nonzero for failure.
  */
 #ifdef QCA_SUPPORT_BPR
 QDF_STATUS
@@ -418,7 +481,7 @@ void dp_set_atf_stats_enable(struct dp_pdev *pdev, bool value);
 #endif
 
 /**
- * dp_set_bsscolor() - sets bsscolor for tx capture
+ * dp_mon_set_bsscolor() - sets bsscolor for tx capture
  * @pdev: Datapath PDEV handle
  * @bsscolor: new bsscolor
  */
@@ -427,8 +490,8 @@ dp_mon_set_bsscolor(struct dp_pdev *pdev, uint8_t bsscolor);
 
 /**
  * dp_pdev_get_filter_ucast_data() - get DP PDEV monitor ucast filter
- * @soc : data path soc handle
- * @pdev_id : pdev_id
+ * @pdev_handle: Datapath PDEV handle
+ *
  * Return: true on ucast filter flag set
  */
 bool dp_pdev_get_filter_ucast_data(struct cdp_pdev *pdev_handle);
@@ -436,6 +499,7 @@ bool dp_pdev_get_filter_ucast_data(struct cdp_pdev *pdev_handle);
 /**
  * dp_pdev_get_filter_mcast_data() - get DP PDEV monitor mcast filter
  * @pdev_handle: Datapath PDEV handle
+ *
  * Return: true on mcast filter flag set
  */
 bool dp_pdev_get_filter_mcast_data(struct cdp_pdev *pdev_handle);
@@ -443,11 +507,12 @@ bool dp_pdev_get_filter_mcast_data(struct cdp_pdev *pdev_handle);
 /**
  * dp_pdev_get_filter_non_data() - get DP PDEV monitor non_data filter
  * @pdev_handle: Datapath PDEV handle
+ *
  * Return: true on non data filter flag set
  */
 bool dp_pdev_get_filter_non_data(struct cdp_pdev *pdev_handle);
 
-/*
+/**
  * dp_set_pktlog_wifi3() - attach txrx vdev
  * @pdev: Datapath PDEV handle
  * @event: which event's notifications are being subscribed to
@@ -478,29 +543,37 @@ void dp_pktlogmod_exit(struct dp_pdev *handle)
 
 #ifdef QCA_MONITOR_PKT_SUPPORT
 /**
- * dp_vdev_set_monitor_mode_buf_rings () - set monitor mode buf rings
+ * dp_vdev_set_monitor_mode_buf_rings() - set monitor mode buf rings
+ * @pdev: DP pdev object
  *
  * Allocate SW descriptor pool, buffers, link descriptor memory
  * Initialize monitor related SRNGs
- *
- * @pdev: DP pdev object
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS dp_vdev_set_monitor_mode_buf_rings(struct dp_pdev *pdev);
 
 /**
- * dp_vdev_set_monitor_mode_rings () - set monitor mode rings
+ * dp_vdev_set_monitor_mode_rings() - set monitor mode rings
+ * @pdev: DP pdev object
+ * @delayed_replenish:
  *
  * Allocate SW descriptor pool, buffers, link descriptor memory
  * Initialize monitor related SRNGs
- *
- * @pdev: DP pdev object
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS dp_vdev_set_monitor_mode_rings(struct dp_pdev *pdev,
 					  uint8_t delayed_replenish);
+
+/**
+ * dp_rx_mon_config_fcs_cap() - configure FCS capture
+ * @pdev: DP pdev
+ * @value: value
+ *
+ * Return: status
+ */
+QDF_STATUS dp_rx_mon_config_fcs_cap(struct dp_pdev *pdev, uint8_t value);
 
 #else
 static inline QDF_STATUS
@@ -515,13 +588,20 @@ dp_vdev_set_monitor_mode_rings(struct dp_pdev *pdev,
 {
 	return QDF_STATUS_SUCCESS;
 }
+
+static inline QDF_STATUS
+dp_rx_mon_config_fcs_cap(struct dp_pdev *pdev, uint8_t value)
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
 
 #if defined(WDI_EVENT_ENABLE) &&\
-	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG))
-/*
+	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG) ||\
+	 defined(WLAN_FEATURE_PKT_CAPTURE_V2))
+/**
  * dp_ppdu_stats_ind_handler() - PPDU stats msg handler
- * @htt_soc:	 HTT SOC handle
+ * @soc:	 HTT SOC handle
  * @msg_word:    Pointer to payload
  * @htt_t2h_msg: HTT msg nbuf
  *
@@ -532,8 +612,8 @@ bool dp_ppdu_stats_ind_handler(struct htt_soc *soc,
 			       qdf_nbuf_t htt_t2h_msg);
 #endif
 
-#if defined(QCA_ENHANCED_STATS_SUPPORT) && \
-	(!defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(QCA_MONITOR_2_0_SUPPORT))
+#if defined(QCA_ENHANCED_STATS_SUPPORT) || \
+	(!defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(WLAN_PKT_CAPTURE_TX_2_0))
 /**
  * dp_ppdu_desc_deliver(): Function to deliver Tx PPDU status descriptor
  * to upper layer
@@ -546,11 +626,11 @@ void dp_ppdu_desc_deliver(struct dp_pdev *pdev, struct ppdu_info *ppdu_info);
 #endif
 
 #ifdef QCA_RSSI_DB2DBM
-/*
+/**
  * dp_mon_pdev_params_rssi_dbm_conv() --> to set rssi in dbm conversion
  *						params into monitor pdev.
- *@cdp_soc: dp soc handle.
- *@params: cdp_rssi_db2dbm_param_dp structure value.
+ * @cdp_soc: dp soc handle.
+ * @params: cdp_rssi_db2dbm_param_dp structure value.
  *
  * Return: QDF_STATUS_SUCCESS if value set successfully
  *         QDF_STATUS_E_INVAL false if error
@@ -567,13 +647,28 @@ dp_mon_pdev_params_rssi_dbm_conv(struct cdp_soc_t *cdp_soc,
 }
 #endif /* QCA_RSSI_DB2DBM */
 
+#if !defined(DISABLE_MON_CONFIG)
+typedef	QDF_STATUS (*mon_pdev_htt_srng_setup_fp)(struct dp_soc *soc,
+						 struct dp_pdev *pdev,
+						 int mac_id,
+						 int mac_for_pdev);
+#endif
+typedef	QDF_STATUS (*mon_rings_alloc_fp)(struct dp_pdev *pdev);
+typedef	void (*mon_rings_free_fp)(struct dp_pdev *pdev);
+typedef	QDF_STATUS (*mon_rings_init_fp)(struct dp_pdev *pdev);
+typedef	void (*mon_rings_deinit_fp)(struct dp_pdev *pdev);
+typedef	QDF_STATUS (*mon_soc_attach_fp)(struct dp_soc *soc);
+typedef	QDF_STATUS (*mon_soc_detach_fp)(struct dp_soc *soc);
+typedef	QDF_STATUS (*mon_soc_init_fp)(struct dp_soc *soc);
+typedef	void (*mon_soc_deinit_fp)(struct dp_soc *soc);
+
 struct dp_mon_ops {
 	QDF_STATUS (*mon_soc_cfg_init)(struct dp_soc *soc);
-	QDF_STATUS (*mon_soc_attach)(struct dp_soc *soc);
-	QDF_STATUS (*mon_soc_detach)(struct dp_soc *soc);
+	mon_soc_attach_fp mon_soc_attach[2];
+	mon_soc_detach_fp mon_soc_detach[2];
+	mon_soc_init_fp mon_soc_init[2];
+	mon_soc_deinit_fp mon_soc_deinit[2];
 	QDF_STATUS (*mon_pdev_alloc)(struct dp_pdev *pdev);
-	QDF_STATUS (*mon_soc_init)(struct dp_soc *soc);
-	void (*mon_soc_deinit)(struct dp_soc *soc);
 	void (*mon_pdev_free)(struct dp_pdev *pdev);
 	QDF_STATUS (*mon_pdev_attach)(struct dp_pdev *pdev);
 	QDF_STATUS (*mon_pdev_detach)(struct dp_pdev *pdev);
@@ -593,18 +688,16 @@ struct dp_mon_ops {
 					       enum cdp_peer_stats_type type,
 					       cdp_peer_stats_param_t *buf);
 	QDF_STATUS (*mon_config_debug_sniffer)(struct dp_pdev *pdev, int val);
-	void (*mon_flush_rings)(struct dp_soc *soc);
+	void (*mon_flush_rings)(struct dp_soc *soc, struct dp_vdev *vdev);
 #if !defined(DISABLE_MON_CONFIG)
-	QDF_STATUS (*mon_pdev_htt_srng_setup)(struct dp_soc *soc,
-					      struct dp_pdev *pdev,
-					      int mac_id,
-					      int mac_for_pdev);
+	mon_pdev_htt_srng_setup_fp mon_pdev_htt_srng_setup[2];
 	QDF_STATUS (*mon_soc_htt_srng_setup)(struct dp_soc *soc);
 #endif
 #if !defined(DISABLE_MON_CONFIG) && defined(MON_ENABLE_DROP_FOR_MAC)
 	uint32_t (*mon_drop_packets_for_mac)(struct dp_pdev *pdev,
 					     uint32_t mac_id,
-					     uint32_t quota);
+					     uint32_t quota,
+					     bool force_flush);
 #endif
 #if defined(DP_CON_MON)
 	void (*mon_service_rings)(struct  dp_soc *soc, uint32_t quota);
@@ -618,6 +711,7 @@ struct dp_mon_ops {
 				   struct dp_intr *int_ctx,
 				   uint32_t mac_id,
 				   uint32_t quota);
+	void (*print_txmon_ring_stat)(struct dp_pdev *pdev);
 #endif
 	void (*mon_peer_tx_init)(struct dp_pdev *pdev, struct dp_peer *peer);
 	void (*mon_peer_tx_cleanup)(struct dp_vdev *vdev,
@@ -647,7 +741,8 @@ struct dp_mon_ops {
 					 struct cdp_pdev_tx_capture_stats *sts);
 #endif
 #if defined(WDI_EVENT_ENABLE) &&\
-	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG))
+	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG) ||\
+	 defined(WLAN_FEATURE_PKT_CAPTURE_V2))
 	bool (*mon_ppdu_stats_ind_handler)(struct htt_soc *soc,
 					   uint32_t *msg_word,
 					   qdf_nbuf_t htt_t2h_msg);
@@ -659,7 +754,7 @@ struct dp_mon_ops {
 #ifdef WIFI_MONITOR_SUPPORT
 	void (*mon_print_pdev_tx_capture_stats)(struct dp_pdev *pdev);
 	QDF_STATUS (*mon_config_enh_tx_capture)(struct dp_pdev *pdev,
-						uint8_t val);
+						uint8_t val, uint8_t mac_id);
 	QDF_STATUS (*mon_tx_peer_filter)(struct dp_pdev *pdev_handle,
 					 struct dp_peer *peer_handle,
 					 uint8_t is_tx_pkt_cap_enable,
@@ -762,13 +857,15 @@ struct dp_mon_ops {
 #endif
 	QDF_STATUS (*rx_mon_filter_update)(struct dp_pdev *pdev);
 	QDF_STATUS (*tx_mon_filter_update)(struct dp_pdev *pdev);
+	QDF_STATUS (*set_mon_mode_buf_rings_tx)(struct dp_pdev *pdev,
+						uint16_t num_buf);
 
 	QDF_STATUS (*tx_mon_filter_alloc)(struct dp_pdev *pdev);
 	void (*tx_mon_filter_dealloc)(struct dp_pdev *pdev);
-	QDF_STATUS (*mon_rings_alloc)(struct dp_pdev *pdev);
-	void (*mon_rings_free)(struct dp_pdev *pdev);
-	QDF_STATUS (*mon_rings_init)(struct dp_pdev *pdev);
-	void (*mon_rings_deinit)(struct dp_pdev *pdev);
+	mon_rings_alloc_fp mon_rings_alloc[2];
+	mon_rings_free_fp mon_rings_free[2];
+	mon_rings_init_fp mon_rings_init[2];
+	mon_rings_deinit_fp mon_rings_deinit[2];
 
 	QDF_STATUS (*rx_mon_buffers_alloc)(struct dp_pdev *pdev);
 	void (*rx_mon_buffers_free)(struct dp_pdev *pdev);
@@ -786,12 +883,18 @@ struct dp_mon_ops {
 				  struct htt_rx_ring_tlv_filter *tlv_filter);
 	void (*rx_packet_length_set)(uint32_t *msg_word,
 				     struct htt_rx_ring_tlv_filter *tlv_filter);
-	void (*rx_wmask_subscribe)(uint32_t *msg_word,
+	void (*rx_wmask_subscribe)(struct dp_soc *soc,
+				   uint32_t *msg_word, int pdev_id,
 				   struct htt_rx_ring_tlv_filter *tlv_filter);
+	void (*rx_pkt_tlv_offset)(uint32_t *msg_word,
+				  struct htt_rx_ring_tlv_filter *tlv_filter);
 	void (*rx_enable_mpdu_logging)(uint32_t *msg_word,
 				       struct htt_rx_ring_tlv_filter *tlv_filter);
 	void (*rx_enable_fpmo)(uint32_t *msg_word,
 			       struct htt_rx_ring_tlv_filter *tlv_filter);
+	void (*rx_config_packet_type_subtype)(uint32_t *msg_word,
+					      struct htt_rx_ring_tlv_filter *tlv_filter,
+					      uint32_t htt_ring_id);
 #ifndef DISABLE_MON_CONFIG
 	void (*mon_register_intr_ops)(struct dp_soc *soc);
 #endif
@@ -817,26 +920,43 @@ struct dp_mon_ops {
 #endif
 	QDF_STATUS (*mon_pdev_ext_init)(struct dp_pdev *pdev);
 	QDF_STATUS (*mon_pdev_ext_deinit)(struct dp_pdev *pdev);
+	QDF_STATUS (*mon_rx_pdev_tlv_logger_init)(struct dp_pdev *pdev);
+	QDF_STATUS (*mon_rx_pdev_tlv_logger_deinit)(struct dp_pdev *pdev);
 	QDF_STATUS (*mon_lite_mon_alloc)(struct dp_pdev *pdev);
 	void (*mon_lite_mon_dealloc)(struct dp_pdev *pdev);
 	void (*mon_lite_mon_vdev_delete)(struct dp_pdev *pdev,
 					 struct dp_vdev *vdev);
 	void (*mon_lite_mon_disable_rx)(struct dp_pdev *pdev);
+	bool (*mon_lite_mon_is_rx_adv_filter_enable)(struct dp_pdev *pdev);
 	/* Print advanced monitor stats */
 	void (*mon_rx_print_advanced_stats)
 		(struct dp_soc *soc, struct dp_pdev *pdev);
 	QDF_STATUS (*mon_rx_ppdu_info_cache_create)(struct dp_pdev *pdev);
 	void (*mon_rx_ppdu_info_cache_destroy)(struct dp_pdev *pdev);
+	void (*mon_mac_filter_set)(uint32_t *msg_word,
+				   struct htt_rx_ring_tlv_filter *tlv_filter);
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+	QDF_STATUS (*start_local_pkt_capture)(struct dp_pdev *pdev);
+	QDF_STATUS (*stop_local_pkt_capture)(struct dp_pdev *pdev);
+	bool (*is_local_pkt_capture_running)(struct dp_pdev *pdev);
+#endif /* WLAN_FEATURE_LOCAL_PKT_CAPTURE */
+	QDF_STATUS (*mon_config_mon_fcs_cap)(struct dp_pdev *pdev, uint8_t val);
+#ifdef QCA_PEER_EXT_STATS
+	void (*mon_peer_get_tx_ext_stats)
+		(struct dp_peer *peer, struct cdp_telemetry_peer_tx_ext_stats *stats);
+#endif
 };
 
 /**
  * struct dp_mon_soc_stats - monitor stats
  * @frag_alloc: Number of frags allocated
  * @frag_free: Number of frags freed
+ * @empty_queue: Number of frags freed due to empty queue
  */
 struct dp_mon_soc_stats {
 	uint32_t frag_alloc;
 	uint32_t frag_free;
+	uint32_t empty_queue;
 };
 
 struct dp_mon_soc {
@@ -886,22 +1006,49 @@ struct dp_mon_soc {
 	struct dp_mon_soc_stats stats;
 };
 
-#ifdef WLAN_TELEMETRY_STATS_SUPPORT
+#ifdef WLAN_CONFIG_TELEMETRY_AGENT
 struct dp_mon_peer_airtime_consumption {
 	uint32_t consumption;
-	uint32_t avg_consumption_per_sec;
+	uint16_t avg_consumption_per_sec;
+};
+
+/**
+ * struct dp_mon_peer_airtime_stats - Monitor peer airtime stats
+ * @tx_airtime_consumption: tx artime consumption of peer
+ * @rx_airtime_consumption: rx airtime consumption of peer
+ * @last_update_time: Time when last avergae of airtime is done
+ */
+struct dp_mon_peer_airtime_stats {
+	struct dp_mon_peer_airtime_consumption tx_airtime_consumption[WME_AC_MAX];
+	struct dp_mon_peer_airtime_consumption rx_airtime_consumption[WME_AC_MAX];
+	uint64_t last_update_time;
+};
+
+/**
+ * struct dp_mon_peer_deterministic - Monitor peer deterministic stats
+ * @deter: Deterministic stats per data tid
+ * @avg_tx_rate: Avg TX rate
+ */
+struct dp_mon_peer_deterministic {
+	struct cdp_peer_deter_stats deter[CDP_DATA_TID_MAX];
+	uint64_t avg_tx_rate;
 };
 #endif
 
 /**
  * struct dp_mon_peer_stats - Monitor peer stats
+ * @tx: tx stats
+ * @rx: rx stats
+ * @airtime_stats: mon peer airtime stats
+ * @deter_stats: Deterministic stats
  */
 struct dp_mon_peer_stats {
 #ifdef QCA_ENHANCED_STATS_SUPPORT
 	dp_mon_peer_tx_stats tx;
 	dp_mon_peer_rx_stats rx;
-#ifdef WLAN_TELEMETRY_STATS_SUPPORT
-	struct dp_mon_peer_airtime_consumption airtime_consumption[WME_AC_MAX];
+#ifdef WLAN_CONFIG_TELEMETRY_AGENT
+	struct dp_mon_peer_airtime_stats airtime_stats;
+	struct dp_mon_peer_deterministic deter_stats;
 #endif
 #endif
 };
@@ -948,9 +1095,83 @@ struct dp_rx_mon_rssi_offset {
 	int32_t rssi_offset;
 };
 
+struct dp_ring_ppdu_id_tracker {
+	uint64_t time_ppdu_id_mon_dest;
+	uint32_t ppdu_id_mon_dest;
+	uint64_t time_ppdu_id_mon_status;
+	uint32_t ppdu_id_mon_status;
+	uint32_t dest_hp;
+	uint32_t dest_tp;
+	int32_t dest_hw_hp;
+	int32_t dest_hw_tp;
+	uint32_t status_hp;
+	uint32_t status_tp;
+	int32_t status_hw_hp;
+	int32_t status_hw_tp;
+};
+
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+struct dp_mon_mac_link_info {
+	union dp_align_mac_addr self_link_addr;
+	uint32_t freq;
+};
+#endif
+
+struct dp_mon_mac {
+	/* mac id */
+	uint8_t mac_id;
+	/* vdev id */
+	uint8_t vdev_id;
+	struct dp_vdev *mvdev;
+	/* Monitor mode operation channel */
+	int mon_chan_num;
+	/* Monitor mode operation frequency */
+	qdf_freq_t mon_chan_freq;
+	/* Monitor mode band */
+	enum reg_wifi_band mon_chan_band;
+	/* Stuck count on monitor destination ring MPDU process */
+	uint32_t mon_dest_ring_stuck_cnt;
+	/* monitor mode lock */
+	qdf_spinlock_t mon_lock;
+	uint32_t mon_ppdu_status;
+	/* monitor mode status/destination ring PPDU and MPDU count */
+	struct cdp_pdev_mon_stats rx_mon_stats;
+	/* Monitor mode interface and status storage */
+	struct cdp_mon_status rx_mon_recv_status;
+	/* to track duplicate link descriptor indications by HW for a WAR */
+	uint64_t mon_last_linkdesc_paddr;
+	/* to track duplicate buffer indications by HW for a WAR */
+	uint32_t mon_last_buf_cookie;
+	qdf_nbuf_queue_t rx_status_q;
+	struct hal_rx_ppdu_info ppdu_info;
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+	/* Maintain MSDU list on PPDU */
+	qdf_nbuf_queue_t msdu_queue;
+	/* Maintain MPDU list of PPDU */
+	qdf_nbuf_queue_t mpdu_queue;
+	/* To  check if 1st MPDU of PPDU */
+	bool first_mpdu;
+	/* LPC lock */
+	qdf_spinlock_t lpc_lock;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	uint16_t peer_id;
+	uint16_t beacon_interval;
+	uint16_t nth_beacon;
+#endif
+#endif
+};
+
 struct  dp_mon_pdev {
 	/* monitor */
 	bool monitor_configured;
+	uint32_t mon_vdev_id;
+
+#if defined(FEATURE_ML_MONITOR_MODE_SUPPORT) || \
+	defined(FEATURE_ML_LOCAL_PKT_CAPTURE)
+	struct dp_mon_mac mon_mac[MAX_NUM_LMAC_HW];
+#else
+	struct dp_mon_mac mon_mac;
+#endif
 
 	struct dp_mon_filter **filter;	/* Monitor Filter pointer */
 
@@ -963,6 +1184,9 @@ struct  dp_mon_pdev {
 	uint16_t mo_ctrl_filter;
 	uint16_t mo_data_filter;
 	uint16_t md_data_filter;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	struct dp_mon_subfilter fp_subfilter;
+#endif
 
 #ifdef WLAN_TX_PKT_CAPTURE_ENH
 	struct dp_pdev_tx_capture tx_capture;
@@ -971,30 +1195,6 @@ struct  dp_mon_pdev {
 
 	/* tx packet capture enhancement */
 	enum cdp_tx_enh_capture_mode tx_capture_enabled;
-	/* Stuck count on monitor destination ring MPDU process */
-	uint32_t mon_dest_ring_stuck_cnt;
-	/* monitor mode lock */
-	qdf_spinlock_t mon_lock;
-
-	/* Monitor mode operation channel */
-	int mon_chan_num;
-
-	/* Monitor mode operation frequency */
-	qdf_freq_t mon_chan_freq;
-
-	/* Monitor mode band */
-	enum reg_wifi_band mon_chan_band;
-
-	uint32_t mon_ppdu_status;
-	/* monitor mode status/destination ring PPDU and MPDU count */
-	struct cdp_pdev_mon_stats rx_mon_stats;
-	/* Monitor mode interface and status storage */
-	struct dp_vdev *mvdev;
-	struct cdp_mon_status rx_mon_recv_status;
-	/* to track duplicate link descriptor indications by HW for a WAR */
-	uint64_t mon_last_linkdesc_paddr;
-	/* to track duplicate buffer indications by HW for a WAR */
-	uint32_t mon_last_buf_cookie;
 
 #ifdef QCA_SUPPORT_FULL_MON
 	/* List to maintain all MPDUs for a PPDU in monitor mode */
@@ -1004,11 +1204,20 @@ struct  dp_mon_pdev {
 	 * struct dp_mon_mpdu_list mpdu_list[MAX_MU_USERS];
 	 */
 	struct hal_rx_mon_desc_info *mon_desc;
+	struct dp_ring_ppdu_id_tracker hist_ppdu_id_mon_d[DP_HIST_TRACK_SIZE];
+	struct dp_ring_ppdu_id_tracker hist_ppdu_id_mon_s[DP_HIST_TRACK_SIZE];
+	uint8_t hist_mon_dest_idx;
+	uint8_t hist_mon_status_idx;
 #endif
+	bool set_reset_mon;
+	bool is_bkpressure;
 	/* Flag to hold on to monitor destination ring */
 	bool hold_mon_dest_ring;
+	uint64_t reap_status[DP_MON_STATUS_MAX];
+	uint64_t prev_status[DP_MON_STATUS_MAX];
+	uint64_t status_match[DP_MON_STATUS_MAX];
 
-	/* Flag to inidicate monitor rings are initialized */
+	/* Flag to indicate monitor rings are initialized */
 	uint8_t pdev_mon_init;
 #ifndef REMOVE_PKT_LOG
 	bool pkt_log_init;
@@ -1025,8 +1234,7 @@ struct  dp_mon_pdev {
 	/* Neighnour peer list */
 	TAILQ_HEAD(, dp_neighbour_peer) neighbour_peers_list;
 	/* Enhanced Stats is enabled */
-	bool enhanced_stats_en;
-	qdf_nbuf_queue_t rx_status_q;
+	uint8_t enhanced_stats_en;
 
 	/* 128 bytes mpdu header queue per user for ppdu */
 	qdf_nbuf_queue_t mpdu_q[MAX_MU_USERS];
@@ -1074,7 +1282,6 @@ struct  dp_mon_pdev {
 
 	/* Maintains first status buffer's paddr of a PPDU */
 	uint64_t status_buf_addr;
-	struct hal_rx_ppdu_info ppdu_info;
 
 	/* ppdu_id of last received HTT TX stats */
 	uint32_t last_ppdu_id;
@@ -1133,12 +1340,26 @@ struct  dp_mon_pdev {
 	bool reset_scan_spcl_vap_stats_enable;
 #endif
 	bool is_tlv_hdr_64_bit;
+	/* TLV header size*/
+	uint8_t tlv_hdr_size;
 
 	/* Invalid monitor peer to account for stats in mcopy mode */
 	struct dp_mon_peer *invalid_mon_peer;
 
 	bool rssi_dbm_conv_support;
 	struct dp_rx_mon_rssi_offset rssi_offsets;
+	uint8_t phy_ppdu_id_size;
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+	bool is_local_pkt_capture_running;
+#endif
+	/* Monitor FCS capture */
+	bool mon_fcs_cap;
+	uint8_t mu_sniffer_enabled;
+	uint8_t mon_version;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	struct dp_mon_mac_link_info link_info[DP_MAX_MLO_LINKS];
+	uint32_t num_links;
+#endif
 };
 
 struct  dp_mon_vdev {
@@ -1147,7 +1368,36 @@ struct  dp_mon_vdev {
 #ifdef QCA_SUPPORT_SCAN_SPCL_VAP_STATS
 	struct cdp_scan_spcl_vap_stats *scan_spcl_vap_stats;
 #endif
+	int mon_chan_num;
+	/* Monitor mode operation frequency */
+	qdf_freq_t mon_chan_freq;
+	/* Monitor mode band */
+	enum reg_wifi_band mon_chan_band;
+	/* MAC ID for vdev*/
+	uint8_t mac_id;
 };
+
+#if defined(FEATURE_ML_MONITOR_MODE_SUPPORT) || \
+	defined(FEATURE_ML_LOCAL_PKT_CAPTURE)
+/**
+ * dp_get_mon_mac() - Get mon_mac handle
+ * @pdev: dp pdev handle
+ * @mac_id: MAC ID
+ *
+ * Return: handle to dp_mon_mac
+ */
+static inline
+struct dp_mon_mac *dp_get_mon_mac(struct dp_pdev *pdev, uint8_t mac_id)
+{
+	return &pdev->monitor_pdev->mon_mac[mac_id];
+}
+#else
+static inline
+struct dp_mon_mac *dp_get_mon_mac(struct dp_pdev *pdev, uint8_t mac_id)
+{
+	return &pdev->monitor_pdev->mon_mac;
+}
+#endif
 
 #if defined(QCA_TX_CAPTURE_SUPPORT) || defined(QCA_ENHANCED_STATS_SUPPORT)
 void dp_deliver_mgmt_frm(struct dp_pdev *pdev, qdf_nbuf_t nbuf);
@@ -1164,9 +1414,10 @@ void dp_deliver_mgmt_frm(struct dp_pdev *pdev, qdf_nbuf_t nbuf)
  * dp_rx_mon_update_protocol_flow_tag() - Performs necessary checks for monitor
  *                                       mode and then tags appropriate packets
  * @soc: core txrx main context
- * @vdev: pdev on which packet is received
+ * @dp_pdev: pdev on which packet is received
  * @msdu: QDF packet buffer on which the protocol tag should be set
  * @rx_desc: base address where the RX TLVs start
+ *
  * Return: void
  */
 void dp_rx_mon_update_protocol_flow_tag(struct dp_soc *soc,
@@ -1180,9 +1431,10 @@ void dp_rx_mon_update_protocol_flow_tag(struct dp_soc *soc,
  * dp_rx_mon_update_protocol_flow_tag() - Performs necessary checks for monitor
  *                                       mode and then tags appropriate packets
  * @soc: core txrx main context
- * @vdev: pdev on which packet is received
+ * @dp_pdev: pdev on which packet is received
  * @msdu: QDF packet buffer on which the protocol tag should be set
  * @rx_desc: base address where the RX TLVs start
+ *
  * Return: void
  */
 static inline
@@ -1195,7 +1447,7 @@ void dp_rx_mon_update_protocol_flow_tag(struct dp_soc *soc,
 
 #ifndef WLAN_TX_PKT_CAPTURE_ENH
 /**
- * dp_peer_tid_queue_init() – Initialize ppdu stats queue per TID
+ * dp_peer_tid_queue_init() - Initialize ppdu stats queue per TID
  * @peer: Datapath peer
  *
  */
@@ -1204,7 +1456,7 @@ static inline void dp_peer_tid_queue_init(struct dp_peer *peer)
 }
 
 /**
- * dp_peer_tid_queue_cleanup() – remove ppdu stats queue per TID
+ * dp_peer_tid_queue_cleanup() - remove ppdu stats queue per TID
  * @peer: Datapath peer
  *
  */
@@ -1213,7 +1465,7 @@ static inline void dp_peer_tid_queue_cleanup(struct dp_peer *peer)
 }
 
 /**
- * dp_peer_update_80211_hdr() – dp peer update 80211 hdr
+ * dp_peer_update_80211_hdr() - dp peer update 80211 hdr
  * @vdev: Datapath vdev
  * @peer: Datapath peer
  *
@@ -1224,7 +1476,7 @@ dp_peer_update_80211_hdr(struct dp_vdev *vdev, struct dp_peer *peer)
 }
 
 /**
- * dp_get_peer_tx_capture_stats: to get peer tx capture stats
+ * dp_get_peer_tx_capture_stats() - to get peer tx capture stats
  * @peer: DP PEER handle
  * @stats: pointor to peer tx capture stats
  *
@@ -1238,7 +1490,7 @@ dp_get_peer_tx_capture_stats(struct dp_peer *peer,
 }
 
 /**
- * dp_get_pdev_tx_capture_stats: to get pdev tx capture stats
+ * dp_get_pdev_tx_capture_stats() - to get pdev tx capture stats
  * @pdev: DP PDEV handle
  * @stats: pointor to pdev tx capture stats
  *
@@ -1257,11 +1509,27 @@ extern uint8_t
 dp_cpu_ring_map[DP_NSS_CPU_RING_MAP_MAX][WLAN_CFG_INT_NUM_CONTEXTS_MAX];
 #endif
 
+/**
+ * dp_htt_get_ppdu_sniffer_ampdu_tlv_bitmap() - Get ppdu stats tlv
+ * bitmap for sniffer mode
+ * @bitmap: received bitmap
+ *
+ * Return: expected bitmap value, returns zero if doesn't match with
+ * either 64-bit Tx window or 256-bit window tlv bitmap
+ */
 int
 dp_htt_get_ppdu_sniffer_ampdu_tlv_bitmap(uint32_t bitmap);
 
 #if (defined(DP_CON_MON) || defined(WDI_EVENT_ENABLE)) &&\
 	(!defined(REMOVE_PKT_LOG))
+/**
+ * dp_pkt_log_init() - API to initialize packet log
+ * @soc_hdl: Datapath soc handle
+ * @pdev_id: id of data path pdev handle
+ * @scn: HIF context
+ *
+ * Return: none
+ */
 void dp_pkt_log_init(struct cdp_soc_t *soc_hdl, uint8_t pdev_id, void *scn);
 #else
 static inline void
@@ -1277,6 +1545,16 @@ static inline QDF_STATUS dp_peer_stats_notify(struct dp_pdev *pdev,
 					      struct dp_peer *peer)
 {
 	return QDF_STATUS_SUCCESS;
+}
+#endif
+
+#if defined(QCA_ENHANCED_STATS_SUPPORT)
+uint8_t dp_mon_get_802_11_hdr_length(struct cdp_rx_stats_ppdu_user *ppdu_user);
+#else
+static inline
+uint8_t dp_mon_get_802_11_hdr_length(struct cdp_rx_stats_ppdu_user *ppdu_user)
+{
+	return 0;
 }
 #endif
 
@@ -1302,10 +1580,10 @@ static  inline void dp_tx_ppdu_stats_process(void *context)
 {
 }
 
-/*
+/**
  * dp_tx_capture_htt_frame_counter: increment counter for htt_frame_type
- * pdev: DP pdev handle
- * htt_frame_type: htt frame type received from fw
+ * @pdev: DP pdev handle
+ * @htt_frame_type: htt frame type received from fw
  *
  * return: void
  */
@@ -1323,6 +1601,7 @@ void dp_tx_capture_htt_frame_counter(struct dp_pdev *pdev,
  * @pdev: core txrx pdev context
  * @buf_info: buf_info includes cookie that used to lookup virtual address of
  * link descriptor. Normally this is just an index into a per pdev array.
+ * @mac_id: mac id
  *
  * This is the VA of the link descriptor in monitor mode destination ring,
  * that HAL layer later uses to retrieve the list of MSDU's for a given MPDU.
@@ -1356,8 +1635,8 @@ void *dp_rx_cookie_2_mon_link_desc_va(struct dp_pdev *pdev,
 }
 
 /**
- * dp_soc_is_full_mon_enable () - Return if full monitor mode is enabled
- * @soc: DP soc handle
+ * dp_soc_is_full_mon_enable() - Return if full monitor mode is enabled
+ * @pdev: point to dp pdev
  *
  * Return: Full monitor mode status
  */
@@ -1367,7 +1646,7 @@ static inline bool dp_soc_is_full_mon_enable(struct dp_pdev *pdev)
 		pdev->monitor_pdev->monitor_configured) ? true : false;
 }
 
-/*
+/**
  * dp_monitor_is_enable_mcopy_mode() - check if mcopy mode is enabled
  * @pdev: point to dp pdev
  *
@@ -1381,7 +1660,7 @@ static inline bool dp_monitor_is_enable_mcopy_mode(struct dp_pdev *pdev)
 	return pdev->monitor_pdev->mcopy_mode;
 }
 
-/*
+/**
  * dp_monitor_is_enable_tx_sniffer() - check if tx sniffer is enabled
  * @pdev: point to dp pdev
  *
@@ -1395,8 +1674,8 @@ static inline bool dp_monitor_is_enable_tx_sniffer(struct dp_pdev *pdev)
 	return pdev->monitor_pdev->tx_sniffer_enable;
 }
 
-/*
- * dp_monitor_is_set_monitor_configured() - check if monitor configured is set
+/**
+ * dp_monitor_is_configured() - check if monitor configured is set
  * @pdev: point to dp pdev
  *
  * Return: true if monitor configured is set
@@ -1409,7 +1688,7 @@ static inline bool dp_monitor_is_configured(struct dp_pdev *pdev)
 	return pdev->monitor_pdev->monitor_configured;
 }
 
-/*
+/**
  * dp_monitor_check_com_info_ppdu_id() - check if msdu ppdu_id matches with
  * com info ppdu_id
  * @pdev: point to dp pdev
@@ -1421,34 +1700,35 @@ static inline QDF_STATUS dp_monitor_check_com_info_ppdu_id(struct dp_pdev *pdev,
 							   void *rx_desc)
 {
 	struct cdp_mon_status *rs;
-	struct dp_mon_pdev *mon_pdev;
 	uint32_t msdu_ppdu_id = 0;
+	struct dp_mon_mac *mon_mac;
+	uint8_t mac_id = 0;
 
 	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
 		return QDF_STATUS_E_FAILURE;
 
-	mon_pdev = pdev->monitor_pdev;
-	if (qdf_likely(1 != mon_pdev->ppdu_info.rx_status.rxpcu_filter_pass))
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
+	if (qdf_likely(1 != mon_mac->ppdu_info.rx_status.rxpcu_filter_pass))
 		return QDF_STATUS_E_FAILURE;
 
-	rs = &pdev->monitor_pdev->rx_mon_recv_status;
+	rs = &mon_mac->rx_mon_recv_status;
 	if (!rs || rs->cdp_rs_rxdma_err)
 		return QDF_STATUS_E_FAILURE;
 
 	msdu_ppdu_id = hal_rx_get_ppdu_id(pdev->soc->hal_soc, rx_desc);
-	if (msdu_ppdu_id != mon_pdev->ppdu_info.com_info.ppdu_id) {
+	if (msdu_ppdu_id != mon_mac->ppdu_info.com_info.ppdu_id) {
 		QDF_TRACE(QDF_MODULE_ID_DP,
 			  QDF_TRACE_LEVEL_ERROR,
 			  "msdu_ppdu_id=%x,com_info.ppdu_id=%x",
 			  msdu_ppdu_id,
-			  mon_pdev->ppdu_info.com_info.ppdu_id);
+			  mon_mac->ppdu_info.com_info.ppdu_id);
 		return QDF_STATUS_E_FAILURE;
 	}
 
 	return QDF_STATUS_SUCCESS;
 }
 
-/*
+/**
  * dp_monitor_get_rx_status() - get rx status
  * @pdev: point to dp pdev
  *
@@ -1457,42 +1737,56 @@ static inline QDF_STATUS dp_monitor_check_com_info_ppdu_id(struct dp_pdev *pdev,
 static inline struct mon_rx_status*
 dp_monitor_get_rx_status(struct dp_pdev *pdev)
 {
+	struct dp_mon_mac *mon_mac;
+	uint8_t mac_id = 0;
+
 	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
 		return NULL;
 
-	return &pdev->monitor_pdev->ppdu_info.rx_status;
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
+
+	return &mon_mac->ppdu_info.rx_status;
 }
 
-/*
+/**
  * dp_monitor_is_chan_band_known() - check if monitor chan band known
  * @pdev: point to dp pdev
+ * @mac_id: MAC ID
  *
  * Return: true if chan band known
  */
-static inline bool dp_monitor_is_chan_band_known(struct dp_pdev *pdev)
+static inline bool
+dp_monitor_is_chan_band_known(struct dp_pdev *pdev, uint8_t mac_id)
 {
+	struct dp_mon_mac *mon_mac;
+
 	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
 		return false;
 
-	if (pdev->monitor_pdev->mon_chan_band != REG_BAND_UNKNOWN)
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
+
+	if (mon_mac->mon_chan_band != REG_BAND_UNKNOWN)
 		return true;
 
 	return false;
 }
 
-/*
+/**
  * dp_monitor_get_chan_band() - get chan band
  * @pdev: point to dp pdev
+ * @mac_id: MAC ID
  *
  * Return: wifi channel band
  */
 static inline enum reg_wifi_band
-dp_monitor_get_chan_band(struct dp_pdev *pdev)
+dp_monitor_get_chan_band(struct dp_pdev *pdev, uint8_t mac_id)
 {
-	return pdev->monitor_pdev->mon_chan_band;
+	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, mac_id);
+
+	return mon_mac->mon_chan_band;
 }
 
-/*
+/**
  * dp_monitor_print_tx_stats() - print tx stats from monitor pdev
  * @pdev: point to dp pdev
  *
@@ -1512,102 +1806,155 @@ static inline void dp_monitor_print_tx_stats(struct dp_pdev *pdev)
 		       pdev->monitor_pdev->list_depth);
 }
 
-/*
+/**
  * dp_monitor_set_chan_num() - set channel number
- * @pdev: point to dp pdev
+ * @vdev: point to dp vdev
  * @chan_num: channel number
  *
  */
-static inline void dp_monitor_set_chan_num(struct dp_pdev *pdev, int chan_num)
+static inline void
+dp_monitor_set_chan_num(struct dp_vdev *vdev, int chan_num)
 {
-	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
+	if (qdf_unlikely(!vdev->monitor_vdev)) {
+		dp_err("mon vdev is null for vdev %u", vdev->vdev_id);
 		return;
+	}
 
-	pdev->monitor_pdev->mon_chan_num = chan_num;
+	vdev->monitor_vdev->mon_chan_num = chan_num;
+	dp_info("vdev_id %d channel number: %d", vdev->vdev_id, chan_num);
 }
 
-/*
+/**
  * dp_monitor_get_chan_num() - get channel number
- * @pdev: DP pdev handle
+ * @vdev: DP vdev handle
  *
  * Return: channel number
  */
-static inline int dp_monitor_get_chan_num(struct dp_pdev *pdev)
+static inline int dp_monitor_get_chan_num(struct dp_vdev *vdev)
 {
-	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
+	if (qdf_unlikely(!vdev->monitor_vdev)) {
+		dp_err("mon vdev is null for vdev %u", vdev->vdev_id);
 		return 0;
+	}
 
-	return pdev->monitor_pdev->mon_chan_num;
+	return vdev->monitor_vdev->mon_chan_num;
 }
 
-/*
+/**
  * dp_monitor_set_chan_freq() - set channel frequency
- * @pdev: point to dp pdev
+ * @vdev: point to dp vdev
  * @chan_freq: channel frequency
  *
  */
 static inline void
-dp_monitor_set_chan_freq(struct dp_pdev *pdev, qdf_freq_t chan_freq)
+dp_monitor_set_chan_freq(struct dp_vdev *vdev, qdf_freq_t chan_freq)
 {
-	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
+	if (qdf_unlikely(!vdev->monitor_vdev)) {
+		dp_err("mon vdev is null for vdev %u", vdev->vdev_id);
 		return;
+	}
 
-	pdev->monitor_pdev->mon_chan_freq = chan_freq;
+	vdev->monitor_vdev->mon_chan_freq = chan_freq;
+	dp_info("vdev_id %d freq: %d", vdev->vdev_id, chan_freq);
 }
 
-/*
+static inline void
+dp_monitor_update_mac_vdev_map(struct dp_vdev *vdev)
+{
+	struct dp_pdev *pdev = vdev->pdev;
+	struct dp_mon_mac *mon_mac;
+
+	if (qdf_unlikely(!pdev || !pdev->monitor_pdev ||
+			 vdev->lmac_id >= MAX_NUM_LMAC_HW)) {
+		dp_err("map skipped pdev: %pK mac_id: %u vdev_id: %u",
+		       pdev, vdev->lmac_id, vdev->vdev_id);
+		return;
+	}
+
+	mon_mac = dp_get_mon_mac(pdev, vdev->lmac_id);
+
+	mon_mac->vdev_id = vdev->vdev_id;
+	mon_mac->mac_id = vdev->lmac_id;
+	mon_mac->mvdev = vdev;
+	mon_mac->mon_chan_band = vdev->monitor_vdev->mon_chan_band;
+	mon_mac->mon_chan_freq = vdev->monitor_vdev->mon_chan_freq;
+	mon_mac->mon_chan_num = vdev->monitor_vdev->mon_chan_num;
+
+	if (mon_mac->mon_chan_band < REG_BAND_UNKNOWN)
+		pdev->ch_band_lmac_id_mapping[mon_mac->mon_chan_band] =
+			vdev->lmac_id;
+	else
+		dp_err("Band Unknown: %d", mon_mac->mon_chan_band);
+
+	vdev->monitor_vdev->mac_id = vdev->lmac_id;
+
+	dp_info("mac_id %d vdev_id %d ch_num: %d freq: %d band %d",
+		vdev->lmac_id, vdev->vdev_id,
+		vdev->monitor_vdev->mon_chan_num,
+		vdev->monitor_vdev->mon_chan_freq,
+		vdev->monitor_vdev->mon_chan_band);
+}
+
+/**
  * dp_monitor_get_chan_freq() - get channel frequency
- * @pdev: DP pdev handle
+ * @vdev: DP vdev handle
  *
- * @Return: channel frequency
+ * Return: channel frequency
  */
 static inline qdf_freq_t
-dp_monitor_get_chan_freq(struct dp_pdev *pdev)
+dp_monitor_get_chan_freq(struct dp_vdev *vdev)
 {
-	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
+	if (qdf_unlikely(!vdev->monitor_vdev)) {
+		dp_err("mon vdev is null for vdev %u", vdev->vdev_id);
 		return 0;
+	}
 
-	return pdev->monitor_pdev->mon_chan_freq;
+	return vdev->monitor_vdev->mon_chan_freq;
 }
 
-/*
+/**
  * dp_monitor_set_chan_band() - set channel band
- * @pdev: point to dp pdev
+ * @vdev: point to dp vdev
  * @chan_band: channel band
  *
  */
 static inline void
-dp_monitor_set_chan_band(struct dp_pdev *pdev, enum reg_wifi_band chan_band)
+dp_monitor_set_chan_band(struct dp_vdev *vdev, enum reg_wifi_band chan_band)
 {
-	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
+	if (qdf_unlikely(!vdev->monitor_vdev)) {
+		dp_err("mon vdev is null for vdev %u", vdev->vdev_id);
 		return;
+	}
 
-	pdev->monitor_pdev->mon_chan_band = chan_band;
+	vdev->monitor_vdev->mon_chan_band = chan_band;
+	dp_info("vdev_id %d ch band: %d", vdev->vdev_id, chan_band);
 }
 
-/*
+/**
  * dp_monitor_get_mpdu_status() - get mpdu status
  * @pdev: point to dp pdev
  * @soc: point to dp soc
  * @rx_tlv_hdr: point to rx tlv header
+ * @mac_id: mac id
  *
  */
 static inline void dp_monitor_get_mpdu_status(struct dp_pdev *pdev,
 					      struct dp_soc *soc,
-					      uint8_t *rx_tlv_hdr)
+					      uint8_t *rx_tlv_hdr,
+					      uint8_t mac_id)
 {
-	struct dp_mon_pdev *mon_pdev;
+	struct dp_mon_mac *mon_mac;
 
 	if (qdf_unlikely(!pdev || !pdev->monitor_pdev))
 		return;
 
-	mon_pdev = pdev->monitor_pdev;
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
 	hal_rx_mon_hw_desc_get_mpdu_status(soc->hal_soc, rx_tlv_hdr,
-					   &mon_pdev->ppdu_info.rx_status);
+					   &mon_mac->ppdu_info.rx_status);
 }
 
 #ifdef FEATURE_NAC_RSSI
-/*
+/**
  * dp_monitor_drop_inv_peer_pkts() - drop invalid peer pkts
  * @vdev: point to dp vdev
  *
@@ -1628,9 +1975,14 @@ static inline QDF_STATUS dp_monitor_drop_inv_peer_pkts(struct dp_vdev *vdev)
 
 	return QDF_STATUS_E_FAILURE;
 }
+#else
+static inline QDF_STATUS dp_monitor_drop_inv_peer_pkts(struct dp_vdev *vdev)
+{
+	return QDF_STATUS_E_FAILURE;
+}
 #endif
 
-/*
+/**
  * dp_peer_ppdu_delayed_ba_init() - Initialize ppdu in peer
  * @peer: Datapath peer
  *
@@ -1655,7 +2007,7 @@ static inline void dp_peer_ppdu_delayed_ba_init(struct dp_peer *peer)
 }
 #endif
 
-/*
+/**
  * dp_monitor_vdev_register_osif() - Register osif rx mon
  * @vdev: point to vdev
  * @txrx_ops: point to ol txrx ops
@@ -1671,7 +2023,7 @@ static inline void dp_monitor_vdev_register_osif(struct dp_vdev *vdev,
 	vdev->monitor_vdev->osif_rx_mon = txrx_ops->rx.mon;
 }
 
-/*
+/**
  * dp_monitor_get_monitor_vdev_from_pdev() - Get monitor vdev
  * @pdev: point to pdev
  *
@@ -1680,13 +2032,21 @@ static inline void dp_monitor_vdev_register_osif(struct dp_vdev *vdev,
 static inline struct dp_vdev*
 dp_monitor_get_monitor_vdev_from_pdev(struct dp_pdev *pdev)
 {
-	if (!pdev || !pdev->monitor_pdev || !pdev->monitor_pdev->mvdev)
+	uint8_t mac_id = 0;
+	struct dp_mon_mac *mon_mac;
+
+	if (!pdev || !pdev->monitor_pdev)
 		return NULL;
 
-	return pdev->monitor_pdev->mvdev;
+	/* return 1st monitor vdev */
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
+	if (!mon_mac->mvdev)
+		return NULL;
+
+	return mon_mac->mvdev;
 }
 
-/*
+/**
  * dp_monitor_is_vdev_timer_running() - Get vdev timer status
  * @soc: point to soc
  *
@@ -1701,7 +2061,7 @@ static inline bool dp_monitor_is_vdev_timer_running(struct dp_soc *soc)
 		  MON_VDEV_TIMER_RUNNING);
 }
 
-/*
+/**
  * dp_monitor_get_link_desc_pages() - Get link desc pages
  * @soc: point to soc
  * @mac_id: mac id
@@ -1717,7 +2077,50 @@ dp_monitor_get_link_desc_pages(struct dp_soc *soc, uint32_t mac_id)
 	return &soc->monitor_soc->mon_link_desc_pages[mac_id];
 }
 
+#ifndef WLAN_SOFTUMAC_SUPPORT
 /*
+ * dp_monitor_get_link_desc_ring() - Get link desc ring
+ * @soc: point to soc
+ * @mac_id: mac id
+ *
+ * Return: return point to link desc ring
+ */
+static inline hal_ring_handle_t
+dp_monitor_get_link_desc_ring(struct dp_soc *soc, uint32_t mac_id)
+{
+	return soc->rxdma_mon_desc_ring[mac_id].hal_srng;
+}
+
+static inline uint32_t
+dp_monitor_get_num_link_desc_ring_entries(struct dp_soc *soc, uint32_t mac_id)
+{
+	struct dp_srng *ring;
+
+	ring = &soc->rxdma_mon_desc_ring[mac_id];
+
+	return ring->alloc_size / hal_srng_get_entrysize(soc->hal_soc,
+							 RXDMA_MONITOR_DESC);
+}
+#else
+static inline hal_ring_handle_t
+dp_monitor_get_link_desc_ring(struct dp_soc *soc, uint32_t mac_id)
+{
+	return soc->sw2rxdma_link_ring[mac_id].hal_srng;
+}
+
+static inline uint32_t
+dp_monitor_get_num_link_desc_ring_entries(struct dp_soc *soc, uint32_t mac_id)
+{
+	struct dp_srng *ring;
+
+	ring = &soc->sw2rxdma_link_ring[mac_id];
+
+	return ring->alloc_size / hal_srng_get_entrysize(soc->hal_soc,
+							 SW2RXDMA_LINK_RELEASE);
+}
+#endif
+
+/**
  * dp_monitor_get_total_link_descs() - Get total link descs
  * @soc: point to soc
  * @mac_id: mac id
@@ -1730,7 +2133,7 @@ dp_monitor_get_total_link_descs(struct dp_soc *soc, uint32_t mac_id)
 	return &soc->monitor_soc->total_mon_link_descs[mac_id];
 }
 
-/*
+/**
  * dp_monitor_pdev_attach() - Monitor pdev attach
  * @pdev: point to pdev
  *
@@ -1758,7 +2161,7 @@ static inline QDF_STATUS dp_monitor_pdev_attach(struct dp_pdev *pdev)
 	return monitor_ops->mon_pdev_attach(pdev);
 }
 
-/*
+/**
  * dp_monitor_pdev_detach() - Monitor pdev detach
  * @pdev: point to pdev
  *
@@ -1786,7 +2189,7 @@ static inline QDF_STATUS dp_monitor_pdev_detach(struct dp_pdev *pdev)
 	return monitor_ops->mon_pdev_detach(pdev);
 }
 
-/*
+/**
  * dp_monitor_vdev_attach() - Monitor vdev attach
  * @vdev: point to vdev
  *
@@ -1809,7 +2212,7 @@ static inline QDF_STATUS dp_monitor_vdev_attach(struct dp_vdev *vdev)
 	return monitor_ops->mon_vdev_attach(vdev);
 }
 
-/*
+/**
  * dp_monitor_vdev_detach() - Monitor vdev detach
  * @vdev: point to vdev
  *
@@ -1832,7 +2235,7 @@ static inline QDF_STATUS dp_monitor_vdev_detach(struct dp_vdev *vdev)
 	return monitor_ops->mon_vdev_detach(vdev);
 }
 
-/*
+/**
  * dp_monitor_peer_attach() - Monitor peer attach
  * @soc: point to soc
  * @peer: point to peer
@@ -1857,7 +2260,7 @@ static inline QDF_STATUS dp_monitor_peer_attach(struct dp_soc *soc,
 	return monitor_ops->mon_peer_attach(peer);
 }
 
-/*
+/**
  * dp_monitor_peer_detach() - Monitor peer detach
  * @soc: point to soc
  * @peer: point to peer
@@ -1882,7 +2285,7 @@ static inline QDF_STATUS dp_monitor_peer_detach(struct dp_soc *soc,
 	return monitor_ops->mon_peer_detach(peer);
 }
 
-/*
+/**
  * dp_monitor_peer_get_peerstats_ctx() - Get peerstats context from monitor peer
  * @soc: Datapath soc handle
  * @peer: Datapath peer handle
@@ -1907,7 +2310,7 @@ dp_monitor_peer_get_peerstats_ctx(struct dp_soc *soc, struct dp_peer *peer)
 	return monitor_ops->mon_peer_get_peerstats_ctx(peer);
 }
 
-/*
+/**
  * dp_monitor_peer_reset_stats() - Reset monitor peer stats
  * @soc: Datapath soc handle
  * @peer: Datapath peer handle
@@ -1932,7 +2335,7 @@ static inline void dp_monitor_peer_reset_stats(struct dp_soc *soc,
 	monitor_ops->mon_peer_reset_stats(peer);
 }
 
-/*
+/**
  * dp_monitor_peer_get_stats() - Get monitor peer stats
  * @soc: Datapath soc handle
  * @peer: Datapath peer handle
@@ -1960,7 +2363,28 @@ void dp_monitor_peer_get_stats(struct dp_soc *soc, struct dp_peer *peer,
 	monitor_ops->mon_peer_get_stats(peer, arg, type);
 }
 
-/*
+#ifdef QCA_PEER_EXT_STATS
+static inline
+void dp_monitor_get_peer_tx_stats(struct dp_soc *soc, struct dp_peer *peer,
+				  struct cdp_telemetry_peer_tx_ext_stats *stats)
+{
+	struct dp_mon_ops *monitor_ops;
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+
+	if (!mon_soc)
+		return;
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->mon_peer_get_tx_ext_stats) {
+		dp_mon_debug("callback not registered");
+		return;
+	}
+
+	monitor_ops->mon_peer_get_tx_ext_stats(peer, stats);
+}
+#endif
+
+/**
  * dp_monitor_invalid_peer_update_pdev_stats() - Update pdev stats from
  *						invalid monitor peer
  * @soc: Datapath soc handle
@@ -1987,7 +2411,7 @@ void dp_monitor_invalid_peer_update_pdev_stats(struct dp_soc *soc,
 	monitor_ops->mon_invalid_peer_update_pdev_stats(pdev);
 }
 
-/*
+/**
  * dp_monitor_peer_get_stats_param() - Get stats param value from monitor peer
  * @soc: Datapath soc handle
  * @peer: Datapath peer handle
@@ -2016,7 +2440,7 @@ dp_monitor_peer_get_stats_param(struct dp_soc *soc, struct dp_peer *peer,
 	return monitor_ops->mon_peer_get_stats_param(peer, type, buf);
 }
 
-/*
+/**
  * dp_monitor_pdev_init() - Monitor pdev init
  * @pdev: point to pdev
  *
@@ -2044,7 +2468,7 @@ static inline QDF_STATUS dp_monitor_pdev_init(struct dp_pdev *pdev)
 	return monitor_ops->mon_pdev_init(pdev);
 }
 
-/*
+/**
  * dp_monitor_pdev_deinit() - Monitor pdev deinit
  * @pdev: point to pdev
  *
@@ -2072,7 +2496,7 @@ static inline QDF_STATUS dp_monitor_pdev_deinit(struct dp_pdev *pdev)
 	return monitor_ops->mon_pdev_deinit(pdev);
 }
 
-/*
+/**
  * dp_monitor_soc_cfg_init() - Monitor sco cfg init
  * @soc: point to soc
  *
@@ -2101,7 +2525,7 @@ static inline QDF_STATUS dp_monitor_soc_cfg_init(struct dp_soc *soc)
 	return monitor_ops->mon_soc_cfg_init(soc);
 }
 
-/*
+/**
  * dp_monitor_config_debug_sniffer() - Monitor config debug sniffer
  * @pdev: point to pdev
  * @val: val
@@ -2126,13 +2550,15 @@ static inline QDF_STATUS dp_monitor_config_debug_sniffer(struct dp_pdev *pdev,
 	return monitor_ops->mon_config_debug_sniffer(pdev, val);
 }
 
-/*
+/**
  * dp_monitor_flush_rings() - Flush monitor rings
  * @soc: point to soc
+ * @vdev: dp vdev handle
  *
  * Return: None
  */
-static inline void dp_monitor_flush_rings(struct dp_soc *soc)
+static inline void
+dp_monitor_flush_rings(struct dp_soc *soc, struct dp_vdev *vdev)
 {
 	struct dp_mon_ops *monitor_ops;
 	struct dp_mon_soc *mon_soc = soc->monitor_soc;
@@ -2148,10 +2574,10 @@ static inline void dp_monitor_flush_rings(struct dp_soc *soc)
 		return;
 	}
 
-	return monitor_ops->mon_flush_rings(soc);
+	return monitor_ops->mon_flush_rings(soc, vdev);
 }
 
-/*
+/**
  * dp_monitor_config_undecoded_metadata_capture() - Monitor config
  * undecoded metadata capture
  * @pdev: point to pdev
@@ -2249,12 +2675,12 @@ dp_monitor_get_undecoded_metadata_phyrx_error_mask(struct dp_pdev *pdev,
 }
 #endif /* QCA_UNDECODED_METADATA_SUPPORT */
 
-/*
+/**
  * dp_monitor_htt_srng_setup() - Setup htt srng
  * @soc: point to soc
  * @pdev: point to pdev
  * @mac_id: lmac id
- * @mac for pdev: pdev id
+ * @mac_for_pdev: pdev id
  *
  * Return: QDF_STATUS
  */
@@ -2266,6 +2692,7 @@ static inline QDF_STATUS dp_monitor_htt_srng_setup(struct dp_soc *soc,
 {
 	struct dp_mon_ops *monitor_ops;
 	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	if (!mon_soc) {
 		dp_mon_debug("monitor soc is NULL");
@@ -2273,13 +2700,31 @@ static inline QDF_STATUS dp_monitor_htt_srng_setup(struct dp_soc *soc,
 	}
 
 	monitor_ops = mon_soc->mon_ops;
-	if (!monitor_ops || !monitor_ops->mon_pdev_htt_srng_setup) {
-		dp_mon_debug("callback not registered");
+	if (!monitor_ops) {
+		dp_mon_err("monitor_ops is NULL");
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	return monitor_ops->mon_pdev_htt_srng_setup(soc, pdev, mac_id,
-						    mac_for_pdev);
+	if (monitor_ops->mon_pdev_htt_srng_setup[0]) {
+		status = monitor_ops->mon_pdev_htt_srng_setup[0](soc, pdev,
+							mac_id, mac_for_pdev);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			dp_mon_err("error: %d", status);
+			goto error;
+		}
+	}
+
+	if (monitor_ops->mon_pdev_htt_srng_setup[1]) {
+		status = monitor_ops->mon_pdev_htt_srng_setup[1](soc, pdev,
+							mac_id, mac_for_pdev);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			dp_mon_err("error: %d", status);
+			goto error;
+		}
+	}
+
+error:
+	return status;
 }
 
 static inline QDF_STATUS dp_monitor_soc_htt_srng_setup(struct dp_soc *soc)
@@ -2310,7 +2755,7 @@ static inline QDF_STATUS dp_monitor_htt_srng_setup(struct dp_soc *soc,
 }
 #endif
 
-/*
+/**
  * dp_monitor_service_mon_rings() - service monitor rings
  * @soc: point to soc
  * @quota: reap budget
@@ -2339,8 +2784,8 @@ void dp_monitor_service_mon_rings(struct dp_soc *soc, uint32_t quota)
 }
 #endif
 
-/*
- * dp_rx_monitor_process() - Process monitor
+/**
+ * dp_monitor_process() - Process monitor
  * @soc: point to soc
  * @int_ctx: interrupt ctx
  * @mac_id: lma
@@ -2430,6 +2875,28 @@ uint32_t dp_rx_mon_buf_refill(struct dp_intr *int_ctx)
 
 	return monitor_ops->rx_mon_refill_buf_ring(int_ctx);
 }
+
+static inline
+void dp_print_txmon_ring_stat_from_hal(struct dp_pdev *pdev)
+{
+	struct dp_soc *soc = pdev->soc;
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("monitor soc is NULL");
+		return;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->print_txmon_ring_stat) {
+		dp_mon_debug("callback not registered");
+		return;
+	}
+
+	monitor_ops->print_txmon_ring_stat(pdev);
+}
+
 #else
 static inline
 uint32_t dp_monitor_process(struct dp_soc *soc, struct dp_intr *int_ctx,
@@ -2456,9 +2923,14 @@ uint32_t dp_rx_mon_buf_refill(struct dp_intr *int_ctx)
 {
 	return 0;
 }
+
+static inline
+void dp_print_txmon_ring_stat_from_hal(struct dp_pdev *pdev)
+{
+}
 #endif
 
-/*
+/**
  * dp_monitor_drop_packets_for_mac() - monitor_drop_packets_for_mac
  * @pdev: point to pdev
  * @mac_id:
@@ -2486,7 +2958,7 @@ uint32_t dp_monitor_drop_packets_for_mac(struct dp_pdev *pdev,
 	}
 
 	return monitor_ops->mon_drop_packets_for_mac(pdev,
-						     mac_id, quota);
+						     mac_id, quota, false);
 }
 #else
 static inline
@@ -2497,7 +2969,7 @@ uint32_t dp_monitor_drop_packets_for_mac(struct dp_pdev *pdev,
 }
 #endif
 
-/*
+/**
  * dp_monitor_peer_tx_init() - peer tx init
  * @pdev: point to pdev
  * @peer: point to peer
@@ -2524,7 +2996,7 @@ static inline void dp_monitor_peer_tx_init(struct dp_pdev *pdev,
 	return monitor_ops->mon_peer_tx_init(pdev, peer);
 }
 
-/*
+/**
  * dp_monitor_peer_tx_cleanup() - peer tx cleanup
  * @vdev: point to vdev
  * @peer: point to peer
@@ -2582,7 +3054,7 @@ void dp_monitor_peer_tid_peer_id_update(struct dp_soc *soc,
 	return monitor_ops->mon_peer_tid_peer_id_update(peer, peer_id);
 }
 
-/*
+/**
  * dp_monitor_tx_ppdu_stats_attach() - Attach tx ppdu stats
  * @pdev: point to pdev
  *
@@ -2607,7 +3079,7 @@ static inline void dp_monitor_tx_ppdu_stats_attach(struct dp_pdev *pdev)
 	return monitor_ops->mon_tx_ppdu_stats_attach(pdev);
 }
 
-/*
+/**
  * dp_monitor_tx_ppdu_stats_detach() - Detach tx ppdu stats
  * @pdev: point to pdev
  *
@@ -2632,7 +3104,7 @@ static inline void dp_monitor_tx_ppdu_stats_detach(struct dp_pdev *pdev)
 	return monitor_ops->mon_tx_ppdu_stats_detach(pdev);
 }
 
-/*
+/**
  * dp_monitor_tx_capture_debugfs_init() - Init tx capture debugfs
  * @pdev: point to pdev
  *
@@ -2658,7 +3130,7 @@ QDF_STATUS dp_monitor_tx_capture_debugfs_init(struct dp_pdev *pdev)
 	return monitor_ops->mon_tx_capture_debugfs_init(pdev);
 }
 
-/*
+/**
  * dp_monitor_peer_tx_capture_filter_check() - Check tx capture filter
  * @pdev: point to pdev
  * @peer: point to peer
@@ -2685,7 +3157,7 @@ static inline void dp_monitor_peer_tx_capture_filter_check(struct dp_pdev *pdev,
 	return monitor_ops->mon_peer_tx_capture_filter_check(pdev, peer);
 }
 
-/*
+/**
  * dp_monitor_tx_add_to_comp_queue() - add completion msdu to queue
  *
  * This API returns QDF_STATUS_SUCCESS in case where buffer is added
@@ -2696,7 +3168,7 @@ static inline void dp_monitor_peer_tx_capture_filter_check(struct dp_pdev *pdev,
  * @soc: point to soc
  * @desc: point to tx desc
  * @ts: Tx completion status from HAL/HTT descriptor
- * @peer id: DP peer id
+ * @peer_id: DP peer id
  *
  * Return: QDF_STATUS
  *
@@ -2749,7 +3221,7 @@ QDF_STATUS monitor_update_msdu_to_list(struct dp_soc *soc,
 						    peer, ts, netbuf);
 }
 
-/*
+/**
  * dp_monitor_peer_tx_capture_get_stats - to get Peer Tx Capture stats
  * @soc: DP SOC handle
  * @peer: DP PEER handle
@@ -2778,7 +3250,7 @@ dp_monitor_peer_tx_capture_get_stats(struct dp_soc *soc, struct dp_peer *peer,
 	return monitor_ops->mon_peer_tx_capture_get_stats(peer, stats);
 }
 
-/*
+/**
  * dp_monitor_pdev_tx_capture_get_stats - to get pdev tx capture stats
  * @soc: DP SOC handle
  * @pdev: DP PDEV handle
@@ -2867,16 +3339,17 @@ dp_monitor_pdev_tx_capture_get_stats(struct dp_soc *soc, struct dp_pdev *pdev,
 }
 #endif
 
-/*
+/**
  * dp_monitor_ppdu_stats_ind_handler() - PPDU stats msg handler
- * @htt_soc:     HTT SOC handle
+ * @soc:     HTT SOC handle
  * @msg_word:    Pointer to payload
  * @htt_t2h_msg: HTT msg nbuf
  *
  * Return: True if buffer should be freed by caller.
  */
 #if defined(WDI_EVENT_ENABLE) &&\
-	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG))
+	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG) ||\
+	 defined(WLAN_FEATURE_PKT_CAPTURE_V2))
 static inline bool dp_monitor_ppdu_stats_ind_handler(struct htt_soc *soc,
 						     uint32_t *msg_word,
 						     qdf_nbuf_t htt_t2h_msg)
@@ -2907,7 +3380,7 @@ static inline bool dp_monitor_ppdu_stats_ind_handler(struct htt_soc *soc,
 }
 #endif
 
-/*
+/**
  * dp_monitor_htt_ppdu_stats_attach() - attach resources for HTT PPDU
  * stats processing
  * @pdev: Datapath PDEV handle
@@ -2933,7 +3406,7 @@ static inline QDF_STATUS dp_monitor_htt_ppdu_stats_attach(struct dp_pdev *pdev)
 	return monitor_ops->mon_htt_ppdu_stats_attach(pdev);
 }
 
-/*
+/**
  * dp_monitor_htt_ppdu_stats_detach() - detach stats resources
  * @pdev: Datapath PDEV handle
  *
@@ -2958,7 +3431,7 @@ static inline void dp_monitor_htt_ppdu_stats_detach(struct dp_pdev *pdev)
 	return monitor_ops->mon_htt_ppdu_stats_detach(pdev);
 }
 
-/*
+/**
  * dp_monitor_print_pdev_rx_mon_stats() - print rx mon stats
  * @pdev: Datapath PDEV handle
  *
@@ -2984,7 +3457,7 @@ static inline void dp_monitor_print_pdev_rx_mon_stats(struct dp_pdev *pdev)
 }
 
 #ifdef WIFI_MONITOR_SUPPORT
-/*
+/**
  * dp_monitor_print_pdev_tx_capture_stats() - print tx capture stats
  * @pdev: Datapath PDEV handle
  *
@@ -3013,11 +3486,13 @@ static inline void dp_monitor_print_pdev_tx_capture_stats(struct dp_pdev *pdev)
  * dp_monitor_config_enh_tx_capture() - configure tx capture
  * @pdev: Datapath PDEV handle
  * @val: mode
+ * @mac_id: LMAC ID
  *
  * Return: status
  */
 static inline QDF_STATUS dp_monitor_config_enh_tx_capture(struct dp_pdev *pdev,
-							  uint32_t val)
+							  uint32_t val,
+							  uint8_t mac_id)
 {
 	struct dp_mon_ops *monitor_ops;
 	struct dp_mon_soc *mon_soc = pdev->soc->monitor_soc;
@@ -3033,7 +3508,26 @@ static inline QDF_STATUS dp_monitor_config_enh_tx_capture(struct dp_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	return monitor_ops->mon_config_enh_tx_capture(pdev, val);
+	return monitor_ops->mon_config_enh_tx_capture(pdev, val, mac_id);
+}
+
+/**
+ * dp_mon_enh_tx_capt_wrapper() - configure tx capture wrapper
+ * @pdev: Datapath PDEV handle
+ * @val: mode
+ *
+ * Return: status
+ */
+static inline QDF_STATUS
+dp_mon_enh_tx_capt_wrapper(struct dp_pdev *pdev, cdp_config_param_type val)
+{
+	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
+
+	mon_pdev->mon_version = val.cdp_monitor_version;
+
+	return dp_monitor_config_enh_tx_capture(pdev,
+						val.cdp_pdev_param_en_tx_cap,
+						0);
 }
 
 /**
@@ -3376,6 +3870,12 @@ static inline QDF_STATUS dp_monitor_filter_neighbour_peer(struct dp_pdev *pdev,
 
 	return monitor_ops->mon_filter_neighbour_peer(pdev, rx_pkt_hdr);
 }
+#else
+static inline QDF_STATUS dp_monitor_filter_neighbour_peer(struct dp_pdev *pdev,
+							  uint8_t *rx_pkt_hdr)
+{
+	return QDF_STATUS_E_FAILURE;
+}
 #endif
 
 static inline
@@ -3587,7 +4087,7 @@ QDF_STATUS dp_monitor_mcopy_check_deliver(struct dp_pdev *pdev,
 }
 #endif
 
-/*
+/**
  * dp_monitor_neighbour_peer_add_ast() - Add ast entry
  * @pdev: point to dp pdev
  * @ta_peer: point to peer
@@ -3622,7 +4122,7 @@ dp_monitor_neighbour_peer_add_ast(struct dp_pdev *pdev,
 						       nbuf, flags);
 }
 
-/*
+/**
  * dp_monitor_vdev_delete() - delete monitor vdev
  * @soc: point to dp soc
  * @vdev: point to dp vdev
@@ -3634,20 +4134,20 @@ static inline void dp_monitor_vdev_delete(struct dp_soc *soc,
 {
 	if (soc->intr_mode == DP_INTR_POLL) {
 		qdf_timer_sync_cancel(&soc->int_timer);
-		dp_monitor_flush_rings(soc);
+		dp_monitor_flush_rings(soc, vdev);
 	} else if (soc->intr_mode == DP_INTR_MSI) {
-		if (dp_monitor_vdev_timer_stop(soc))
-			dp_monitor_flush_rings(soc);
+		dp_monitor_vdev_timer_stop(soc);
+		dp_monitor_flush_rings(soc, vdev);
 	}
 
 	dp_monitor_vdev_detach(vdev);
 }
 
 #ifdef DP_POWER_SAVE
-/*
+/**
  * dp_monitor_reap_timer_suspend() - Stop monitor reap timer
  * and reap any pending frames in ring
- * @pdev: point to dp pdev
+ * @soc: DP soc context
  *
  * Return: void
  */
@@ -3660,7 +4160,7 @@ dp_monitor_reap_timer_suspend(struct dp_soc *soc)
 
 #endif
 
-/*
+/**
  * dp_monitor_neighbour_peer_list_remove() - remove neighbour peer list
  * @pdev: point to dp pdev
  * @vdev: point to dp vdev
@@ -3703,10 +4203,29 @@ void dp_monitor_neighbour_peer_list_remove(struct dp_pdev *pdev,
 static inline
 void dp_monitor_pdev_set_mon_vdev(struct dp_vdev *vdev)
 {
+	/* Set mov vdev for 1st vdev only as this is done
+	 * during vdev attach and per vdev mac information
+	 * is not available during this time.
+	 *
+	 * vdev - mac mapping will be updated during vdev start.
+	 **/
+	uint8_t mac_id;
+	struct dp_mon_mac *mon_mac;
+
 	if (!vdev->pdev->monitor_pdev)
 		return;
 
-	vdev->pdev->monitor_pdev->mvdev = vdev;
+	/* Need to initialize both mon_mac to same vdev for ML LPC */
+	for (mac_id = 0; mac_id < MAX_NUM_LMAC_HW; mac_id++) {
+		mon_mac = dp_get_mon_mac(vdev->pdev, mac_id);
+		if (!mon_mac->mvdev) {
+			mon_mac->mvdev = vdev;
+			mon_mac->vdev_id = vdev->vdev_id;
+		} else {
+			dp_info("skip to set mvdev - vdev_id: %u, mac_id: %u",
+				vdev->vdev_id, mac_id);
+		}
+	}
 }
 
 static inline
@@ -3736,8 +4255,10 @@ void dp_monitor_pdev_reset_scan_spcl_vap_stats_enable(struct dp_pdev *pdev,
 }
 #endif
 
+#if defined(CONFIG_MON_WORD_BASED_TLV)
 static inline void
-dp_mon_rx_wmask_subscribe(struct dp_soc *soc, uint32_t *msg_word,
+dp_mon_rx_wmask_subscribe(struct dp_soc *soc,
+			  uint32_t *msg_word, int pdev_id,
 			  struct htt_rx_ring_tlv_filter *tlv_filter)
 {
 	struct dp_mon_soc *mon_soc = soc->monitor_soc;
@@ -3755,7 +4276,36 @@ dp_mon_rx_wmask_subscribe(struct dp_soc *soc, uint32_t *msg_word,
 		return;
 	}
 
-	monitor_ops->rx_wmask_subscribe(msg_word, tlv_filter);
+	monitor_ops->rx_wmask_subscribe(soc, msg_word, pdev_id, tlv_filter);
+}
+#else
+static inline void
+dp_mon_rx_wmask_subscribe(struct dp_soc *soc,
+			  uint32_t *msg_word, int pdev_id,
+			  struct htt_rx_ring_tlv_filter *tlv_filter)
+{
+}
+#endif
+
+static inline void
+dp_mon_rx_enable_pkt_tlv_offset(struct dp_soc *soc, uint32_t *msg_word,
+				struct htt_rx_ring_tlv_filter *tlv_filter)
+{
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("mon soc is NULL");
+		return;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->rx_pkt_tlv_offset) {
+		dp_mon_debug("callback not registered");
+		return;
+	}
+
+	monitor_ops->rx_pkt_tlv_offset(msg_word, tlv_filter);
 }
 
 static inline void
@@ -3780,7 +4330,40 @@ dp_mon_rx_enable_mpdu_logging(struct dp_soc *soc, uint32_t *msg_word,
 	monitor_ops->rx_enable_mpdu_logging(msg_word, tlv_filter);
 }
 
-/*
+/**
+ * dp_mon_rx_config_packet_type_subtype() - set packet type subtype
+ * filters
+ * @soc: dp soc handle
+ * @msg_word: msg word
+ * @tlv_filter: rx fing filter config
+ * @htt_ring_id: ring id
+ *
+ * Return: void
+ */
+static inline void
+dp_mon_rx_config_packet_type_subtype(struct dp_soc *soc,
+				     uint32_t *msg_word,
+				     struct htt_rx_ring_tlv_filter *tlv_filter,
+				     uint32_t htt_ring_id)
+{
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("mon soc is NULL");
+		return;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->rx_config_packet_type_subtype) {
+		dp_mon_debug("callback not registered");
+		return;
+	}
+
+	monitor_ops->rx_config_packet_type_subtype(msg_word, tlv_filter, htt_ring_id);
+}
+
+/**
  * dp_mon_rx_enable_fpmo() - set fpmo filters
  * @soc: dp soc handle
  * @msg_word: msg word
@@ -3809,7 +4392,7 @@ dp_mon_rx_enable_fpmo(struct dp_soc *soc, uint32_t *msg_word,
 	monitor_ops->rx_enable_fpmo(msg_word, tlv_filter);
 }
 
-/*
+/**
  * dp_mon_rx_hdr_length_set() - set rx hdr tlv length
  * @soc: dp soc handle
  * @msg_word: msg word
@@ -3881,12 +4464,33 @@ dp_rx_mon_enable(struct dp_soc *soc, uint32_t *msg_word,
 	monitor_ops->rx_mon_enable(msg_word, tlv_filter);
 }
 
+static inline void
+dp_mon_rx_mac_filter_set(struct dp_soc *soc, uint32_t *msg_word,
+			 struct htt_rx_ring_tlv_filter *tlv_filter)
+{
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("mon soc is NULL");
+		return;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->mon_mac_filter_set) {
+		dp_mon_debug("callback not registered");
+		return;
+	}
+
+	monitor_ops->mon_mac_filter_set(msg_word, tlv_filter);
+}
+
 #ifdef QCA_ENHANCED_STATS_SUPPORT
 QDF_STATUS dp_peer_qos_stats_notify(struct dp_pdev *dp_pdev,
 				    struct cdp_rx_stats_ppdu_user *ppdu_user);
 #endif
 
-/*
+/**
  * dp_print_pdev_rx_mon_stats() - print rx mon stats
  * @pdev: device object
  *
@@ -3910,9 +4514,10 @@ QDF_STATUS dp_mcopy_check_deliver(struct dp_pdev *pdev,
 
 /**
  * dp_pdev_set_advance_monitor_filter() - Set DP PDEV monitor filter
- * @soc: soc handle
+ * @soc_hdl: soc handle
  * @pdev_id: id of Datapath PDEV handle
  * @filter_val: Flag to select Filter for monitor mode
+ *
  * Return: 0 on success, not 0 on failure
  */
 #ifdef QCA_ADVANCE_MON_FILTER_SUPPORT
@@ -3933,6 +4538,9 @@ dp_pdev_set_advance_monitor_filter(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
  * @cdp_soc : data path soc handle
  * @pdev_id : pdev_id
  * @nbuf: Management frame buffer
+ *
+ * Return: QDF_STATUS_SUCCESS on success
+ *	   QDF_STATUS_E_FAILURE on failure
  */
 QDF_STATUS
 dp_deliver_tx_mgmt(struct cdp_soc_t *cdp_soc, uint8_t pdev_id, qdf_nbuf_t nbuf);
@@ -3942,7 +4550,7 @@ dp_deliver_tx_mgmt(struct cdp_soc_t *cdp_soc, uint8_t pdev_id, qdf_nbuf_t nbuf);
  * @pdev : DP pdev handle
  * @rx_pkt_hdr : packet header
  *
- * return: QDF_STATUS_SUCCESS on success
+ * Return: QDF_STATUS_SUCCESS on success
  *	   QDF_STATUS_E_FAILURE on failure
  */
 #ifdef FEATURE_NAC_RSSI
@@ -3957,7 +4565,7 @@ QDF_STATUS dp_filter_neighbour_peer(struct dp_pdev *pdev,
 }
 #endif /* FEATURE_NAC_RSSI */
 
-/*
+/**
  * dp_neighbour_peers_detach() - Detach neighbour peers(nac clients)
  * @pdev: device object
  *
@@ -3977,6 +4585,27 @@ QDF_STATUS dp_reset_monitor_mode(struct cdp_soc_t *soc_hdl,
 				 uint8_t pdev_id,
 				 uint8_t smart_monitor);
 
+/**
+ * dp_reset_monitor_mode_unlock() - Disable monitor mode with no locks
+ * @soc_hdl: Datapath soc handle
+ * @pdev_id: id of datapath PDEV handle
+ * @smart_monitor: smart monitor flag
+ *
+ * Return: QDF_STATUS
+ */
+#ifdef WIFI_MONITOR_SUPPORT
+QDF_STATUS dp_reset_monitor_mode_unlock(struct cdp_soc_t *soc_hdl,
+					uint8_t pdev_id,
+					uint8_t smart_monitor);
+#else
+QDF_STATUS dp_reset_monitor_mode_unlock(struct cdp_soc_t *soc_hdl,
+					uint8_t pdev_id,
+					uint8_t smart_monitor)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 static inline
 struct dp_mon_ops *dp_mon_ops_get(struct dp_soc *soc)
 {
@@ -3995,6 +4624,44 @@ struct cdp_mon_ops *dp_mon_cdp_ops_get(struct dp_soc *soc)
 }
 
 /**
+ * dp_monitor_soc_attach() - Monitor SOC attach
+ * @soc: DP soc handle
+ *
+ * Return: void
+ */
+static inline void dp_monitor_soc_attach(struct dp_soc *soc)
+{
+	struct dp_mon_ops *mon_ops;
+
+	mon_ops = dp_mon_ops_get(soc);
+
+	if (mon_ops && mon_ops->mon_soc_attach[0])
+		mon_ops->mon_soc_attach[0](soc);
+
+	if (mon_ops && mon_ops->mon_soc_attach[1])
+		mon_ops->mon_soc_attach[1](soc);
+}
+
+/**
+ * dp_monitor_soc_detach() - Monitor SOC detach
+ * @soc: DP soc handle
+ *
+ * Return: void
+ */
+static inline void dp_monitor_soc_detach(struct dp_soc *soc)
+{
+	struct dp_mon_ops *mon_ops;
+
+	mon_ops = dp_mon_ops_get(soc);
+
+	if (mon_ops && mon_ops->mon_soc_detach[0])
+		mon_ops->mon_soc_detach[0](soc);
+
+	if (mon_ops && mon_ops->mon_soc_detach[1])
+		mon_ops->mon_soc_detach[1](soc);
+}
+
+/**
  * dp_monitor_soc_init() - Monitor SOC init
  * @soc: DP soc handle
  *
@@ -4006,8 +4673,11 @@ static inline void dp_monitor_soc_init(struct dp_soc *soc)
 
 	mon_ops = dp_mon_ops_get(soc);
 
-	if (mon_ops && mon_ops->mon_soc_init)
-		mon_ops->mon_soc_init(soc);
+	if (mon_ops && mon_ops->mon_soc_init[0])
+		mon_ops->mon_soc_init[0](soc);
+
+	if (mon_ops && mon_ops->mon_soc_init[1])
+		mon_ops->mon_soc_init[1](soc);
 }
 
 /**
@@ -4022,8 +4692,11 @@ static inline void dp_monitor_soc_deinit(struct dp_soc *soc)
 
 	mon_ops = dp_mon_ops_get(soc);
 
-	if (mon_ops && mon_ops->mon_soc_deinit)
-		mon_ops->mon_soc_deinit(soc);
+	if (mon_ops && mon_ops->mon_soc_deinit[0])
+		mon_ops->mon_soc_deinit[0](soc);
+
+	if (mon_ops && mon_ops->mon_soc_deinit[1])
+		mon_ops->mon_soc_deinit[1](soc);
 }
 
 /**
@@ -4031,7 +4704,7 @@ static inline void dp_monitor_soc_deinit(struct dp_soc *soc)
  * @pdev: DP pdev handle
  * @ppdu_info: per PPDU TLV descriptor
  *
- * return: void
+ * Return: void
  */
 #ifdef QCA_ENHANCED_STATS_SUPPORT
 void
@@ -4071,7 +4744,37 @@ void dp_mon_cdp_ops_register_1_0(struct cdp_ops *ops);
 void dp_cfr_filter_register_1_0(struct cdp_ops *ops);
 #endif
 
-#ifdef QCA_MONITOR_2_0_SUPPORT
+QDF_STATUS dp_mon_pdev_htt_srng_setup_2_0(struct dp_soc *soc,
+					  struct dp_pdev *pdev,
+					  int mac_id,
+					  int mac_for_pdev);
+QDF_STATUS dp_mon_soc_htt_srng_setup_2_0(struct dp_soc *soc);
+QDF_STATUS dp_mon_soc_attach_2_0(struct dp_soc *soc);
+QDF_STATUS dp_mon_soc_init_2_0(struct dp_soc *soc);
+void dp_mon_soc_deinit_2_0(struct dp_soc *soc);
+QDF_STATUS dp_mon_soc_detach_2_0(struct dp_soc *soc);
+void dp_pdev_mon_rings_deinit_2_0(struct dp_pdev *pdev);
+QDF_STATUS dp_pdev_mon_rings_init_2_0(struct dp_pdev *pdev);
+void dp_pdev_mon_rings_free_2_0(struct dp_pdev *pdev);
+QDF_STATUS dp_pdev_mon_rings_alloc_2_0(struct dp_pdev *pdev);
+
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
+/**
+ * dp_mon_ops_register_tx_2_0(): register monitor tx ops 2.0
+ * @mon_soc: monitor soc handle
+ *
+ * return: void
+ */
+void dp_mon_ops_register_tx_2_0(struct dp_mon_soc *mon_soc);
+#else
+static inline
+void dp_mon_ops_register_tx_2_0(struct dp_mon_soc *mon_soc)
+{
+}
+#endif /* WLAN_PKT_CAPTURE_TX_2_0 */
+
+#if defined(WLAN_PKT_CAPTURE_TX_2_0) || \
+defined(WLAN_PKT_CAPTURE_RX_2_0)
 /**
  * dp_mon_ops_register_2_0(): register monitor ops
  * @mon_soc: monitor soc handle
@@ -4097,7 +4800,38 @@ void dp_mon_cdp_ops_register_2_0(struct cdp_ops *ops);
  */
 void dp_cfr_filter_register_2_0(struct cdp_ops *ops);
 #endif
-#endif /* QCA_MONITOR_2_0_SUPPORT */
+void dp_mon_ops_register_cmn_2_0(struct dp_mon_soc *mon_soc);
+#else
+static inline void
+dp_mon_ops_register_2_0(struct dp_mon_soc *mon_soc)
+{
+}
+
+static inline void
+dp_mon_cdp_ops_register_2_0(struct cdp_ops *ops)
+{
+}
+
+static inline void
+dp_mon_ops_register_cmn_2_0(struct dp_mon_soc *mon_soc)
+{
+}
+#endif /* WLAN_PKT_CAPTURE_TX_2_0 OR WLAN_PKT_CAPTURE_RX_2_0 */
+
+#ifdef WLAN_PKT_CAPTURE_RX_2_0
+/**
+ * dp_mon_ops_register_rx_2_0(): register monitor rx ops 2.0
+ * @mon_soc: monitor soc handle
+ *
+ * return: void
+ */
+void dp_mon_ops_register_rx_2_0(struct dp_mon_soc *mon_soc);
+#else
+static inline
+void dp_mon_ops_register_rx_2_0(struct dp_mon_soc *mon_soc)
+{
+}
+#endif
 
 /**
  * dp_mon_register_feature_ops(): Register mon feature ops
@@ -4130,7 +4864,7 @@ void dp_mon_register_feature_ops(struct dp_soc *soc)
 QDF_STATUS dp_pdev_get_rx_mon_stats(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 				    struct cdp_pdev_mon_stats *stats);
 
-/*
+/**
  * dp_enable_mon_reap_timer() - enable/disable reap timer
  * @soc_hdl: Datapath soc handle
  * @source: trigger source of the timer
@@ -4140,6 +4874,32 @@ QDF_STATUS dp_pdev_get_rx_mon_stats(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
  */
 bool dp_enable_mon_reap_timer(struct cdp_soc_t *soc_hdl,
 			      enum cdp_mon_reap_source source, bool enable);
+
+QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *dp_soc,
+				    uint8_t vdev_id,
+				    uint8_t special_monitor);
+
+#ifdef QCA_ENHANCED_STATS_SUPPORT
+/**
+ * dp_enable_enhanced_stats() - enable enhanced and MLD Link Peer stats
+ * @soc: Datapath soc handle
+ * @pdev_id: Pdev Id on which stats will get enable
+ *
+ * Return: status success/failure
+ */
+QDF_STATUS
+dp_enable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id);
+
+/**
+ * dp_disable_enhanced_stats() - disable enhanced and MLD Link Peer stats
+ * @soc: Datapath soc handle
+ * @pdev_id: Pdev Id on which stats will get disable
+ *
+ * Return: status success/failure
+ */
+QDF_STATUS
+dp_disable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id);
+#endif /* QCA_ENHANCED_STATS_SUPPORT */
 
 /*
  * dp_monitor_lite_mon_disable_rx() - disables rx lite mon
@@ -4168,6 +4928,34 @@ dp_monitor_lite_mon_disable_rx(struct dp_pdev *pdev)
 	return monitor_ops->mon_lite_mon_disable_rx(pdev);
 }
 
+/*
+ * dp_monitor_lite_mon_is_rx_adv_filter_enable()
+ *   - check if advance mon filter is already applied
+ * @pdev: dp pdev
+ *
+ * Return: bool
+ */
+static inline bool
+dp_monitor_lite_mon_is_rx_adv_filter_enable(struct dp_pdev *pdev)
+{
+	struct dp_mon_ops *monitor_ops;
+	struct dp_mon_soc *mon_soc = pdev->soc->monitor_soc;
+
+	if (!mon_soc) {
+		dp_mon_debug("monitor soc is NULL");
+		return false;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops ||
+	    !monitor_ops->mon_lite_mon_disable_rx) {
+		dp_mon_debug("callback not registered");
+		return false;
+	}
+
+	return monitor_ops->mon_lite_mon_is_rx_adv_filter_enable(pdev);
+}
+
 #ifndef QCA_SUPPORT_LITE_MONITOR
 static inline void
 dp_lite_mon_disable_rx(struct dp_pdev *pdev)
@@ -4177,6 +4965,30 @@ dp_lite_mon_disable_rx(struct dp_pdev *pdev)
 static inline void
 dp_lite_mon_disable_tx(struct dp_pdev *pdev)
 {
+}
+
+static inline bool
+dp_lite_mon_is_rx_adv_filter_enable(struct dp_pdev *pdev)
+{
+	return false;
+}
+
+static inline bool
+dp_lite_mon_get_filter_ucast_data(struct cdp_pdev *pdev_handle)
+{
+	return false;
+}
+
+static inline bool
+dp_lite_mon_get_filter_mcast_data(struct cdp_pdev *pdev_handle)
+{
+	return false;
+}
+
+static inline bool
+dp_lite_mon_get_filter_non_data(struct cdp_pdev *pdev_handle)
+{
+	return false;
 }
 
 static inline int
@@ -4247,9 +5059,17 @@ dp_lite_mon_rx_mpdu_process(struct dp_pdev *pdev,
 {
 	return QDF_STATUS_E_FAILURE;
 }
+
+static inline int
+dp_lite_mon_get_legacy_feature_enabled(struct cdp_soc_t *soc,
+				       uint8_t pdev_id,
+				       uint8_t direction)
+{
+	return 0;
+}
 #endif
 
-#ifdef WLAN_TELEMETRY_STATS_SUPPORT
+#ifdef WLAN_CONFIG_TELEMETRY_AGENT
 static inline
 void dp_monitor_peer_telemetry_stats(struct dp_peer *peer,
 				     struct cdp_peer_telemetry_stats *stats)
@@ -4262,12 +5082,10 @@ void dp_monitor_peer_telemetry_stats(struct dp_peer *peer,
 
 	mon_peer_stats = &peer->monitor_peer->stats;
 	for (ac = 0; ac < WME_AC_MAX; ac++) {
-		/* consumption is in micro seconds, convert it to seconds and
-		 * then calculate %age per sec
-		 */
-		stats->airtime_consumption[ac] =
-			((mon_peer_stats->airtime_consumption[ac].avg_consumption_per_sec * 100) /
-			(1000000));
+		stats->tx_airtime_consumption[ac] =
+			mon_peer_stats->airtime_stats.tx_airtime_consumption[ac].avg_consumption_per_sec;
+		stats->rx_airtime_consumption[ac] =
+			mon_peer_stats->airtime_stats.rx_airtime_consumption[ac].avg_consumption_per_sec;
 	}
 	stats->tx_mpdu_retried = mon_peer_stats->tx.retries;
 	stats->tx_mpdu_total = mon_peer_stats->tx.tx_mpdus_tried;
@@ -4275,10 +5093,24 @@ void dp_monitor_peer_telemetry_stats(struct dp_peer *peer,
 	stats->rx_mpdu_total = mon_peer_stats->rx.rx_mpdus;
 	stats->snr = CDP_SNR_OUT(mon_peer_stats->rx.avg_snr);
 }
+
+static inline
+void dp_monitor_peer_deter_stats(struct dp_peer *peer,
+				 struct cdp_peer_deter_stats *stats)
+{
+	struct dp_mon_peer_stats *mon_peer_stats = NULL;
+	struct cdp_peer_deter_stats *deter_stats;
+
+	if (qdf_unlikely(!peer->monitor_peer))
+		return;
+
+	mon_peer_stats = &peer->monitor_peer->stats;
+	deter_stats = &mon_peer_stats->deter_stats.deter[0];
+	qdf_mem_copy(stats, deter_stats, sizeof(*stats) * CDP_DATA_TID_MAX);
+}
 #endif
 
 /**
-<<<<<<< HEAD
  * dp_monitor_is_tx_cap_enabled() - get tx-cature enabled/disabled
  * @peer: DP peer handle
  *
@@ -4300,10 +5132,11 @@ static inline bool dp_monitor_is_rx_cap_enabled(struct dp_peer *peer)
 	return peer->monitor_peer ? peer->monitor_peer->rx_cap_enabled : 0;
 }
 
-#if !(!defined(DISABLE_MON_CONFIG) && defined(QCA_MONITOR_2_0_SUPPORT))
+#if !(!defined(DISABLE_MON_CONFIG) && (defined(WLAN_PKT_CAPTURE_TX_2_0) || \
+	defined(WLAN_PKT_CAPTURE_RX_2_0)))
 /**
  * dp_mon_get_context_size_be() - get BE specific size for mon pdev/soc
- * @arch_ops: arch ops pointer
+ * @context_type: context type for which the size is needed
  *
  * Return: size in bytes for the context_type
  */
@@ -4321,9 +5154,8 @@ qdf_size_t dp_mon_get_context_size_be(enum dp_context_type context_type)
 }
 #endif
 
-/*
- * dp_mon_rx_print_advanced_stats () - print advanced monitor stats
- *
+/**
+ * dp_mon_rx_print_advanced_stats() - print advanced monitor stats
  * @soc: DP soc handle
  * @pdev: DP pdev handle
  *
@@ -4349,4 +5181,235 @@ dp_mon_rx_print_advanced_stats(struct dp_soc *soc,
 	}
 	return monitor_ops->mon_rx_print_advanced_stats(soc, pdev);
 }
+
+/**
+ * dp_mon_config_mon_fcs_cap() - configure monitor FCS capture
+ * @soc: DP soc handle
+ * @pdev: DP pdev handle
+ * @value: value to configure
+ *
+ * Return: void
+ */
+static inline QDF_STATUS
+dp_mon_config_mon_fcs_cap(struct dp_soc *soc,
+			  struct dp_pdev *pdev,
+			  uint8_t value)
+{
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("mon soc is NULL");
+		return QDF_STATUS_E_FAULT;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops ||
+	    !monitor_ops->mon_config_mon_fcs_cap) {
+		dp_mon_debug("callback not registered");
+		return QDF_STATUS_E_FAULT;
+	}
+	return monitor_ops->mon_config_mon_fcs_cap(pdev, value);
+}
+
+#ifdef WLAN_CONFIG_TELEMETRY_AGENT
+/*
+ * dp_update_pdev_mon_telemetry_airtime_stats() - update telemetry airtime
+ * stats in monitor pdev
+ *
+ *@soc: dp soc handle
+ *@pdev_id: pdev id
+ *
+ * This API is used to update telemetry airtime stats in monitor pdev
+ *
+ * Return: Success if stats are updated, else failure
+ */
+
+QDF_STATUS dp_pdev_update_telemetry_airtime_stats(struct cdp_soc_t *soc,
+						  uint8_t pdev_id);
+#endif
+
+/*
+ * dp_mon_register_lpc_ops_1_0() - set local packet capture 1_0 mon ops
+ * @mon_ops: monitor ops
+ *
+ * This function initializes the mon_ops callbacks.
+ * index [0] is for Monitor 1.0 and index [1] is for Monitor 2.0
+ * based on the @WLAN_FEATURE_LOCAL_PKT_CAPTURE macro, it sets the
+ * appropriate callbacks
+ *
+ * Return: None
+ */
+void dp_mon_register_lpc_ops_1_0(struct dp_mon_ops *mon_ops);
+
+/*
+ * dp_mon_register_tx_pkt_enh_ops_1_0() - set tx pkt enh mon ops
+ * @mon_ops: monitor ops
+ *
+ * Return: None
+ */
+void dp_mon_register_tx_pkt_enh_ops_1_0(struct dp_mon_ops *mon_ops);
+
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+/*
+ * dp_local_pkt_capture_tx_config() - local packet capture tx config
+ * @pdev: physical device handle
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS dp_local_pkt_capture_tx_config(struct dp_pdev *pdev);
+
+/*
+ * dp_mon_mode_local_pkt_capture() - Check if in LPC mode
+ * @soc: DP SOC handle
+ *
+ * Return: True in case of LPC mode else false
+ *
+ */
+static inline bool
+dp_mon_mode_local_pkt_capture(struct dp_soc *soc)
+{
+	/* Currently there is no way to distinguish between
+	 * Local Packet Capture and STA+Mon mode as both mode
+	 * uses same monitor interface. So to distinguish between
+	 * two mode in local_packet_capture enable case use
+	 * mon_flags which can be passed during monitor interface
+	 * add time. If "flags otherbss" is passed during
+	 * monitor interface add driver will consider current mode
+	 * as STA+MON mode, LPC otherwise.
+	 */
+	if (wlan_cfg_get_local_pkt_capture(soc->wlan_cfg_ctx) &&
+	    (soc->cdp_soc.ol_ops->get_con_mode &&
+	     soc->cdp_soc.ol_ops->get_con_mode() ==
+	     QDF_GLOBAL_MISSION_MODE) &&
+	    !(soc->mon_flags & QDF_MONITOR_FLAG_OTHER_BSS))
+		return true;
+
+	return false;
+}
+#else
+static inline
+QDF_STATUS dp_local_pkt_capture_tx_config(struct dp_pdev *pdev)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline bool
+dp_mon_mode_local_pkt_capture(struct dp_soc *soc)
+{
+	return false;
+}
+#endif
+
+#ifdef WIFI_MONITOR_SUPPORT
+void
+dp_check_and_dump_full_mon_info(struct dp_soc *soc, struct dp_pdev *pdev,
+				int mac_id, int war);
+
+/**
+ * dp_mon_rx_ppdu_status_reset() - reset and clear ppdu rx status
+ * @mon_mac: monitor mac
+ *
+ * Return: none
+ */
+static inline void
+dp_mon_rx_ppdu_status_reset(struct dp_mon_mac *mon_mac)
+{
+	mon_mac->mon_ppdu_status = DP_PPDU_STATUS_START;
+	mon_mac->ppdu_info.com_info.num_users = 0;
+	qdf_mem_zero(&mon_mac->ppdu_info.rx_status,
+		     sizeof(mon_mac->ppdu_info.rx_status));
+}
+
+#else
+void
+dp_check_and_dump_full_mon_info(struct dp_soc *soc, struct dp_pdev *pdev,
+				int mac_id, int war);
+
+{
+}
+
+static inline void
+dp_mon_rx_ppdu_status_reset(struct dp_mon_mac *mon_mac)
+{
+}
+#endif
+
+static inline void
+dp_mon_pdev_filter_init(struct dp_mon_pdev *mon_pdev)
+{
+	if (!mon_pdev)
+		return;
+
+	mon_pdev->mon_filter_mode = MON_FILTER_ALL;
+	mon_pdev->fp_mgmt_filter = FP_MGMT_FILTER;
+	mon_pdev->fp_ctrl_filter = FILTER_CTRL_ALL;
+	mon_pdev->fp_data_filter = FILTER_DATA_ALL;
+	mon_pdev->mo_mgmt_filter = FILTER_MGMT_ALL;
+	mon_pdev->mo_ctrl_filter = FILTER_CTRL_ALL;
+	mon_pdev->mo_data_filter = FILTER_DATA_ALL;
+}
+
+/*
+ * dp_convert_enc_to_cdp_enc() - convert encryption type to cdp format
+ *
+ *@ppdu_info: ppdu information
+ *
+ * This API is used to update the encryption type to cdp format
+ *
+ * Return: void
+ */
+static inline void
+dp_convert_enc_to_cdp_enc(struct mon_rx_user_status *rx_user_status,
+			  uint8_t user_idx, uint8_t direction)
+{
+	uint8_t idx;
+
+	idx = rx_user_status[user_idx].enc_type;
+	rx_user_status[user_idx].enc_type = encrypt_map[idx];
+
+	QDF_TRACE(QDF_MODULE_ID_MON,
+		  QDF_TRACE_LEVEL_DEBUG,
+		  "User: %d TLV enc_type = %d map enc_type = %d direction = %d",
+		  user_idx, idx, encrypt_map[idx], direction);
+}
+
+/**
+ * dp_pdev_set_mu_sniffer() - enable mu_sniffer
+ * @soc_hdl: Datapath soc handle
+ * @pdev_id: id of datapath PDEV handle
+ * @mode: enable/disable value
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+dp_pdev_set_mu_sniffer(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
+		       uint32_t mode);
+
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+
+/*
+ * dp_mon_update_nth_beacon() Calculates the value of nth beacon
+ * @pdev: Pointer to data path physical device object
+ *
+ * Return: none
+ */
+static inline void
+dp_mon_update_nth_beacon(struct dp_pdev *pdev)
+{
+	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, 0);
+	struct dp_mon_subfilter *filter = &pdev->monitor_pdev->fp_subfilter;
+
+	if (mon_mac->beacon_interval &&
+	    filter->connected_beacon_interval > mon_mac->beacon_interval) {
+		mon_mac->nth_beacon = (filter->connected_beacon_interval /
+				       mon_mac->beacon_interval) - 1;
+	}
+}
+#else
+static inline void
+dp_mon_update_nth_beacon(struct dp_pdev *pdev)
+{
+}
+#endif
 #endif /* _DP_MON_H_ */

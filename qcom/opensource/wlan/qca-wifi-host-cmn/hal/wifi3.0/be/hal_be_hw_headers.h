@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -28,13 +28,15 @@
 #include "wbm2sw_completion_ring_tx.h"
 #include "wbm2sw_completion_ring_rx.h"
 
-#if defined(QCA_WIFI_KIWI)
+#if defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_WCN7750) || \
+	defined(QCA_WIFI_QCC2072)
 #include "msmhwioreg.h"
 #endif
 #include "phyrx_common_user_info.h"
 
 /* TX MONITOR */
-#ifdef QCA_MONITOR_2_0_SUPPORT
+#if  defined(WLAN_PKT_CAPTURE_TX_2_0) || \
+defined(WLAN_PKT_CAPTURE_RX_2_0)
 #include "mon_buffer_addr.h"
 /* FES WINDOW OPEN */
 #include "tx_fes_setup.h"
@@ -99,7 +101,6 @@
 #include "coex_tx_status.h"
 /* WIFIR2R_STATUS_END_E */
 #include "rx_preamble.h"
-#include "mactx_service.h"
 #include "mactx_u_sig_eht_su_mu.h"
 #include "mactx_u_sig_eht_tb.h"
 #include "mactx_eht_sig_usr_ofdma.h"
@@ -139,13 +140,18 @@
 #include "rx_trig_info.h"
 #include "expected_response.h"
 /* WIFITRIGGER_RESPONSE_TX_DONE_E */
-#endif /* QCA_MONITOR_2_0_SUPPORT */
+#endif /* WLAN_PKT_CAPTURE_TX_2_0 */
 
 #include <reo_descriptor_threshold_reached_status.h>
 #include <reo_flush_queue.h>
 #ifdef REO_SHARED_QREF_TABLE_EN
 #include "rx_reo_queue_reference.h"
 #endif
+
+#ifdef QCA_WIFI_PEACH
+#include "phytx_pkt_end.h"
+#endif
+
 #define HAL_DESC_64_SET_FIELD(_desc, _word, _fld, _value) do { \
 	((uint64_t *)(_desc))[(_word ## _ ## _fld ## _OFFSET) >> 3] &= \
 		~(_word ## _ ## _fld ## _MASK); \

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,7 +18,7 @@
  */
 
 /**
- * Doc: wlan_cp_stats_om_handler.c
+ * DOC: wlan_cp_stats_om_handler.c
  *
  * This file provide definitions to APIs invoked on receiving common object
  * respective create/destroy event notifications, which further
@@ -32,6 +32,204 @@
 #include "wlan_cp_stats_utils_api.h"
 #include <target_if_cp_stats.h>
 #include <wlan_twt_public_structs.h>
+#include <wlan_cp_stats_chipset_stats.h>
+#include <cfg_ucfg_api.h>
+
+#ifdef WLAN_CHIPSET_STATS
+int wlan_cp_stats_cstats_qmi_event_handler(void *cb_ctx, uint16_t type,
+					   void *event, int event_len)
+{
+	if (type == CSTATS_QMI_EVENT_TYPE)
+		wlan_cstats_fw_stats(event_len, event);
+
+	return 0;
+}
+
+static void
+wlan_cp_stats_cstats_register_qmi_event_handler(struct cp_stats_context *csc)
+{
+	QDF_STATUS status;
+
+	status =
+	    qdf_reg_qmi_indication(csc, wlan_cp_stats_cstats_qmi_event_handler);
+
+	if (QDF_IS_STATUS_ERROR(status))
+		cp_stats_err("cstats QMI evt handler registration failed");
+}
+
+void wlan_cp_stats_init_cfg(struct wlan_objmgr_psoc *psoc,
+			    struct cp_stats_context *csc)
+{
+	if (!psoc) {
+		cp_stats_err("psoc is NULL");
+		return;
+	}
+
+	csc->host_params.chipset_stats_enable =
+				cfg_get(psoc, CHIPSET_STATS_ENABLE);
+	csc->host_params.is_cp_stats_logging_enabled =
+			cfg_get(psoc, CHIPSET_STATS_DEBUG_LOGGING_ENABLE);
+}
+
+void wlan_cp_stats_init_user_delay_value_ms_cfg(struct wlan_objmgr_psoc *psoc,
+						struct cp_stats_context *csc)
+{
+	if (!psoc) {
+		cp_stats_err("psoc is NULL");
+		return;
+	}
+
+	csc->host_params.chipset_stats_push_rbs_delay_val_ms =
+		cfg_get(psoc, CFG_CHIPSET_STATS_PUSH_RBS_DELAY_VAL_MS);
+}
+
+void wlan_cp_stats_init_user_delay_interval_cfg(struct wlan_objmgr_psoc *psoc,
+						struct cp_stats_context *csc)
+{
+	if (!psoc) {
+		cp_stats_err("psoc is NULL");
+		return;
+	}
+
+	csc->host_params.chipset_stats_push_rbs_delay_interval =
+		cfg_get(psoc, CFG_CHIPSET_STATS_PUSH_RBS_DELAY_VAL_MS);
+}
+
+bool wlan_cp_stats_get_chipset_stats_enable(struct wlan_objmgr_psoc *psoc)
+{
+	struct cp_stats_context *csc;
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						    WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return false;
+	}
+
+	return csc->host_params.chipset_stats_enable;
+}
+
+bool wlan_cp_stats_is_debug_logging_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	struct cp_stats_context *csc;
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						    WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return false;
+	}
+
+	return csc->host_params.is_cp_stats_logging_enabled;
+}
+
+size_t wlan_cp_stats_get_user_delay_value_ms(struct wlan_objmgr_psoc *psoc)
+{
+	struct cp_stats_context *csc;
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						    WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return false;
+	}
+
+	return csc->host_params.chipset_stats_push_rbs_delay_val_ms;
+}
+
+size_t wlan_cp_stats_get_user_delay_interval(struct wlan_objmgr_psoc *psoc)
+{
+	struct cp_stats_context *csc;
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						    WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return false;
+	}
+
+	return csc->host_params.chipset_stats_push_rbs_delay_interval;
+}
+
+static void wlan_cp_stats_enable_init_cstats(struct wlan_objmgr_pdev *pdev)
+{
+	bool fw_support = false;
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_lmac_if_cp_stats_tx_ops *tx_ops;
+	struct cp_stats_context *csc;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		cp_stats_err("PSOC is NULL");
+		return;
+	}
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						    WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return;
+	}
+
+	target_if_cp_stats_is_service_cstats_enabled(psoc, &fw_support);
+
+	/* If feature is enabled in INI and FW also supports this feature
+	 * Then send WMI_PDEV_PARAM_ENABLE_CHIPSET_LOGGING to enable
+	 * the functionality in FW
+	 */
+	if (!fw_support || !wlan_cp_stats_get_chipset_stats_enable(psoc)) {
+		cp_stats_debug("Chipset Stats is disabled");
+		return;
+	}
+
+	tx_ops = target_if_cp_stats_get_tx_ops(psoc);
+	if (!tx_ops) {
+		cp_stats_err("could not get tx_ops");
+		return;
+	}
+
+	if (!tx_ops->send_cstats_enable) {
+		cp_stats_err("could not get send_cstats_enable");
+		return;
+	}
+
+	wlan_cp_stats_cstats_register_qmi_event_handler(csc);
+
+	/* Send WMI PDEV command to enable chipset stats with SOC ID
+	 * a valid pdev id for this command will not work. This command
+	 * always expects SOC ID to be sent. Chipset Stats logging enabled
+	 * for all the PDEVs.
+	 */
+	tx_ops->send_cstats_enable(psoc, CSTATS_QMI_EVENT_TYPE,
+				   WMI_PDEV_ID_SOC);
+}
+#else
+static inline
+void wlan_cp_stats_enable_init_cstats(struct wlan_objmgr_pdev *pdev)
+{
+}
+#endif /* WLAN_CHIPSET_STATS */
+
+/**
+ * wlan_cp_stats_init_bcn_histroy_report_cfg() - Beacon history report
+ * cfg
+ * @psoc: pointer to psoc object
+ * @csc: pointer to cp_stats_context structure
+ *
+ * Return: None
+ */
+static void wlan_cp_stats_init_bcn_histroy_report_cfg(
+				struct wlan_objmgr_psoc *psoc,
+				struct cp_stats_context *csc)
+{
+	if (!psoc) {
+		cp_stats_err("psoc is NULL");
+		return;
+	}
+
+	csc->host_params.bcn_rssi_history_report_enable =
+			cfg_get(psoc, CFG_ENABLE_BCN_RSSI_HISTORY_REPORT);
+}
 
 QDF_STATUS
 wlan_cp_stats_psoc_obj_create_handler(struct wlan_objmgr_psoc *psoc, void *arg)
@@ -89,6 +287,13 @@ wlan_cp_stats_psoc_obj_create_handler(struct wlan_objmgr_psoc *psoc, void *arg)
 						       WLAN_UMAC_COMP_CP_STATS,
 						       csc,
 						       QDF_STATUS_SUCCESS);
+	if (QDF_IS_STATUS_SUCCESS(status)) {
+		wlan_cp_stats_init_cfg(psoc, csc);
+		wlan_cp_stats_init_user_delay_value_ms_cfg(psoc, csc);
+		wlan_cp_stats_init_user_delay_interval_cfg(psoc, csc);
+		wlan_cp_stats_cstats_init(psoc);
+		wlan_cp_stats_init_bcn_histroy_report_cfg(psoc, csc);
+	}
 
 wlan_cp_stats_psoc_obj_create_handler_return:
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -129,6 +334,8 @@ wlan_cp_stats_psoc_obj_destroy_handler(struct wlan_objmgr_psoc *psoc, void *arg)
 		cp_stats_err("cp_stats context is NULL!");
 		return QDF_STATUS_E_INVAL;
 	}
+
+	wlan_cp_stats_cstats_deinit();
 
 	wlan_objmgr_psoc_component_obj_detach(psoc,
 					      WLAN_UMAC_COMP_CP_STATS, csc);
@@ -181,6 +388,7 @@ wlan_cp_stats_pdev_obj_create_handler(struct wlan_objmgr_pdev *pdev, void *arg)
 						       pdev_cs,
 						       QDF_STATUS_SUCCESS);
 
+	wlan_cp_stats_enable_init_cstats(pdev);
 	cp_stats_debug("pdev cp stats object attached");
 wlan_cp_stats_pdev_obj_create_handler_return:
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -236,6 +444,7 @@ wlan_cp_stats_vdev_obj_create_handler(struct wlan_objmgr_vdev *vdev, void *arg)
 	struct cp_stats_context *csc = NULL;
 	struct vdev_cp_stats *vdev_cs = NULL;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	uint8_t i;
 
 	if (!vdev) {
 		cp_stats_err("vdev is NULL");
@@ -277,6 +486,10 @@ wlan_cp_stats_vdev_obj_create_handler_return:
 
 		if (vdev_cs)
 			qdf_mem_free(vdev_cs);
+	} else {
+		for (i = 0; i < WLAN_UMAC_MLO_MAX_VDEVS; i++)
+			vdev_cs->vdev_stats->bcn_stats[i].vdev_id =
+						WLAN_INVALID_VDEV_ID;
 	}
 
 	cp_stats_debug("vdev cp stats object attach");
@@ -426,6 +639,25 @@ wlan_cp_stats_infra_cp_register_resp_cb(struct wlan_objmgr_psoc *psoc,
 }
 
 QDF_STATUS
+wlan_cp_stats_infra_cp_deregister_resp_cb(struct wlan_objmgr_psoc *psoc)
+{
+	struct psoc_cp_stats *psoc_cp_stats_priv;
+
+	psoc_cp_stats_priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
+	if (!psoc_cp_stats_priv) {
+		cp_stats_err("psoc cp stats object is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
+	if (psoc_cp_stats_priv->get_infra_cp_stats)
+		psoc_cp_stats_priv->get_infra_cp_stats = NULL;
+	wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
 wlan_cp_stats_infra_cp_get_context(struct wlan_objmgr_psoc *psoc,
 				   get_infra_cp_stats_cb *resp_cb,
 				   void **context)
@@ -439,8 +671,10 @@ wlan_cp_stats_infra_cp_get_context(struct wlan_objmgr_psoc *psoc,
 	}
 
 	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
-	*resp_cb = psoc_cp_stats_priv->get_infra_cp_stats;
-	*context = psoc_cp_stats_priv->infra_cp_stats_req_context;
+	if (psoc_cp_stats_priv->get_infra_cp_stats)
+		*resp_cb = psoc_cp_stats_priv->get_infra_cp_stats;
+	if (psoc_cp_stats_priv->infra_cp_stats_req_context)
+		*context = psoc_cp_stats_priv->infra_cp_stats_req_context;
 	wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
 
 	return QDF_STATUS_SUCCESS;
@@ -466,13 +700,34 @@ wlan_cp_stats_send_infra_cp_req(struct wlan_objmgr_psoc *psoc,
 }
 #endif /* WLAN_SUPPORT_INFRA_CTRL_PATH_STATS */
 
+#ifdef WLAN_CONFIG_TELEMETRY_AGENT
+QDF_STATUS
+wlan_cp_stats_send_telemetry_cp_req(struct wlan_objmgr_pdev *pdev,
+				    struct infra_cp_stats_cmd_info *req)
+{
+	struct wlan_lmac_if_cp_stats_tx_ops *tx_ops;
+
+	tx_ops = target_if_cp_stats_get_tx_ops(wlan_pdev_get_psoc(pdev));
+	if (!tx_ops) {
+		cp_stats_err("could not get tx_ops");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!tx_ops->send_req_telemetry_cp_stats) {
+		cp_stats_err("could not get send_req_infra_twt_stats");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	return tx_ops->send_req_telemetry_cp_stats(pdev, req);
+}
+#endif
+
 #if defined(WLAN_SUPPORT_TWT) && defined (WLAN_TWT_CONV_SUPPORTED)
 /**
  * wlan_cp_stats_twt_get_peer_session_param() - Obtains twt session parameters
  * of a peer if twt session is valid
- * @mc_cp_stats: pointer to peer specific stats
- * @param: Pointer to copy twt session parameters
- * @num_twt_sessions Pointer holding total number of valid twt sessions
+ * @peer_cp_stat_prv: pointer to peer specific stats
+ * @params: Pointer to copy twt session parameters
+ * @num_twt_session: Pointer holding total number of valid twt sessions
  *
  * Return: QDF_STATUS success if valid twt session parameters are obtained
  * else other qdf error values
@@ -512,7 +767,7 @@ wlan_cp_stats_twt_get_peer_session_param(struct peer_cp_stats *peer_cp_stat_prv,
  * wlan_cp_stats_twt_get_all_peer_session_params()- Retrieves twt session
  * parameters of all peers with valid twt session
  * @psoc_obj: psoc object
- * @vdvev_id: vdev_id
+ * @vdev_id: vdev_id
  * @params: array of pointer to store peer twt session parameters
  *
  * Return: total number of valid twt sessions
@@ -735,4 +990,3 @@ wlan_cp_stats_twt_get_peer_session_params(struct wlan_objmgr_psoc *psoc,
 	return num_twt_session;
 }
 #endif /* WLAN_SUPPORT_TWT */
-

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -38,13 +38,20 @@
  */
 static QDF_STATUS dp_mon_filter_check_co_exist(struct dp_pdev *pdev)
 {
+	/*
+	 * mac_id value is required in case where per MAC mon_mac handle
+	 * is required in single pdev multiple MAC case.
+	 */
+	uint8_t mac_id = 0;
 	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
+	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, mac_id);
+
 	/*
 	 * Check if the Rx Enhanced capture mode, monitor mode,
 	 * smart_monitor_mode and mcopy mode can co-exist together.
 	 */
 	if ((mon_pdev->rx_enh_capture_mode != CDP_RX_ENH_CAPTURE_DISABLED) &&
-	    ((mon_pdev->neighbour_peers_added && mon_pdev->mvdev) ||
+	    ((mon_pdev->neighbour_peers_added && mon_mac->mvdev) ||
 		 mon_pdev->mcopy_mode)) {
 		dp_mon_filter_err("%pK:Rx Capture mode can't exist with modes:\n"
 				  "Smart Monitor Mode:%d\n"
@@ -57,7 +64,7 @@ static QDF_STATUS dp_mon_filter_check_co_exist(struct dp_pdev *pdev)
 	/*
 	 * Check if the monitor mode cannot co-exist with any other mode.
 	 */
-	if ((mon_pdev->mvdev && mon_pdev->monitor_configured) &&
+	if ((mon_mac->mvdev && mon_pdev->monitor_configured) &&
 	    (mon_pdev->mcopy_mode || mon_pdev->neighbour_peers_added)) {
 		dp_mon_filter_err("%pK: Monitor mode can't exist with modes\n"
 				  "M_Copy Mode:%d\n"
@@ -85,11 +92,11 @@ static QDF_STATUS dp_mon_filter_check_co_exist(struct dp_pdev *pdev)
 	 * can co-exist together.
 	 */
 	if (mon_pdev->mcopy_mode &&
-	    (mon_pdev->mvdev || mon_pdev->neighbour_peers_added)) {
+	    (mon_mac->mvdev || mon_pdev->neighbour_peers_added)) {
 		dp_mon_filter_err("%pK: mcopy mode can't exist with modes\n"
 				  "Monitor Mode:%pK\n"
 				  "Smart Monitor Mode:%d",
-				  pdev->soc, mon_pdev->mvdev,
+				  pdev->soc, mon_mac->mvdev,
 				  mon_pdev->neighbour_peers_added);
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -100,7 +107,7 @@ static QDF_STATUS dp_mon_filter_check_co_exist(struct dp_pdev *pdev)
 	 */
 	if ((mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_DISABLED) &&
 	    !mon_pdev->rx_pktlog_cbf &&
-	    (mon_pdev->mvdev || mon_pdev->monitor_configured)) {
+	    (mon_mac->mvdev || mon_pdev->monitor_configured)) {
 		dp_mon_filter_err("%pK: Rx pktlog full/lite can't exist with modes\n"
 				  "Monitor Mode:%d", pdev->soc,
 				  mon_pdev->monitor_configured);
@@ -111,13 +118,19 @@ static QDF_STATUS dp_mon_filter_check_co_exist(struct dp_pdev *pdev)
 #else
 static QDF_STATUS dp_mon_filter_check_co_exist(struct dp_pdev *pdev)
 {
+	/*
+	 * mac_id value is required in case where per MAC mon_mac handle
+	 * is required in single pdev multiple MAC case.
+	 */
+	uint8_t mac_id = 0;
 	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
+	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, mac_id);
 	/*
 	 * Check if the Rx packet log lite or full can co-exist with
 	 * the enable modes.
 	 */
 	if ((mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_DISABLED) &&
-	    (mon_pdev->mvdev || mon_pdev->monitor_configured)) {
+	    (mon_mac->mvdev || mon_pdev->monitor_configured)) {
 		 dp_mon_filter_err("%pK: Rx pktlog full/lite can't exist with modes\n"
 				   "Monitor Mode:%d", pdev->soc,
 				   mon_pdev->monitor_configured);
@@ -157,10 +170,6 @@ void dp_mon_filter_setup_enhanced_stats_1_0(struct dp_pdev *pdev)
 	mon_pdev->filter[mode][srng_type] = filter;
 }
 
-/**
- * dp_mon_filter_reset_enhanced_stats() - Reset the enhanced stats filter
- * @pdev: DP pdev handle
- */
 void dp_mon_filter_reset_enhanced_stats_1_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter filter = {0};
@@ -180,11 +189,6 @@ void dp_mon_filter_reset_enhanced_stats_1_0(struct dp_pdev *pdev)
 #endif /* QCA_ENHANCED_STATS_SUPPORT */
 
 #ifdef QCA_UNDECODED_METADATA_SUPPORT
-/**
- * mon_filter_setup_undecoded_metadata_capture() - Setup undecoded frame
- * capture phyrx aborted frame filter setup
- * @pdev: DP pdev handle
- */
 void dp_mon_filter_setup_undecoded_metadata_capture_1_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter filter = {0};
@@ -224,11 +228,6 @@ void dp_mon_filter_setup_undecoded_metadata_capture_1_0(struct dp_pdev *pdev)
 	mon_pdev->filter[mode][srng_type] = filter;
 }
 
-/**
- * mon_filter_reset_undecoded_metadata_capture() - Reset undecoded frame
- * capture phyrx aborted frame filter
- * @pdev: DP pdev handle
- */
 void dp_mon_filter_reset_undecoded_metadata_capture_1_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter filter = {0};
@@ -279,7 +278,7 @@ static void dp_mon_filter_set_reset_mcopy_dest(struct dp_pdev *pdev,
 
 	/* Set the filter */
 	if (pfilter->valid) {
-		dp_mon_filter_set_mon_cmn(mon_pdev, pfilter);
+		dp_mon_filter_set_mon_cmn(pdev, pfilter);
 
 		pfilter->tlv_filter.fp_data_filter = 0;
 		pfilter->tlv_filter.mo_data_filter = 0;
@@ -373,10 +372,6 @@ void dp_mon_filter_reset_mcopy_mode_1_0(struct dp_pdev *pdev)
 #endif
 
 #if defined(ATH_SUPPORT_NAC_RSSI) || defined(ATH_SUPPORT_NAC)
-/**
- * dp_mon_filter_setup_smart_monitor() - Setup the smart monitor mode filter
- * @pdev: DP pdev handle
- */
 void dp_mon_filter_setup_smart_monitor_1_0(struct dp_pdev *pdev)
 {
 	struct dp_mon_filter filter = {0};
@@ -456,7 +451,7 @@ void dp_mon_filter_set_reset_rx_enh_capture_dest(struct dp_pdev *pdev,
 
 	/* Set the filter */
 	if (pfilter->valid) {
-		dp_mon_filter_set_mon_cmn(mon_pdev, pfilter);
+		dp_mon_filter_set_mon_cmn(pdev, pfilter);
 
 		pfilter->tlv_filter.fp_mgmt_filter = 0;
 		pfilter->tlv_filter.fp_ctrl_filter = 0;
@@ -581,7 +576,7 @@ static void dp_mon_filter_set_reset_mon_dest(struct dp_pdev *pdev,
 
 	/* set the filter */
 	if (pfilter->valid) {
-		dp_mon_filter_set_mon_cmn(mon_pdev, pfilter);
+		dp_mon_filter_set_mon_cmn(pdev, pfilter);
 
 		dp_mon_filter_show_filter(mon_pdev, mode, pfilter);
 		mon_pdev->filter[mode][srng_type] = *pfilter;
@@ -680,14 +675,6 @@ static void dp_mon_set_reset_mon_filter(struct dp_mon_filter *filter, bool val)
 	}
 }
 
-/**
- * dp_mon_set_reset_mon_mac_filter_1_0() - Set/Reset monitor buffer and status
- * filter
- * @pdev: DP pdev handle
- * @val: Set or reset the filter
- *
- * Return: void
- */
 void dp_mon_set_reset_mon_mac_filter_1_0(struct dp_pdev *pdev, bool val)
 {
 	struct dp_mon_filter filter = {0};
@@ -919,11 +906,18 @@ void dp_mon_filter_reset_rx_pktlog_cbf_1_0(struct dp_pdev *pdev)
  * This function is used as WAR till WIN cleans up the monitor mode
  * function for targets where monitor mode is not enabled.
  *
- * Returns: true
+ * Return: true
  */
 static inline bool dp_mon_should_reset_buf_ring_filter(struct dp_pdev *pdev)
 {
-	return (pdev->monitor_pdev->mvdev) ? true : false;
+	/*
+	 * mac_id value is required in case where per MAC mon_mac handle
+	 * is required in single pdev multiple MAC case.
+	 */
+	uint8_t mac_id = 0;
+	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, mac_id);
+
+	return (mon_mac->mvdev) ? true : false;
 }
 #else
 static inline bool dp_mon_should_reset_buf_ring_filter(struct dp_pdev *pdev)
@@ -933,6 +927,26 @@ static inline bool dp_mon_should_reset_buf_ring_filter(struct dp_pdev *pdev)
 #endif
 
 #ifdef QCA_MONITOR_PKT_SUPPORT
+/**
+ * dp_mon_filter_dest_for_mm_rx_mon - check if mission mode + RX monitor
+ * @soc: SOC handler
+ *
+ * Check if current monitor destination ring update operation is for
+ * mission mode + RX monitor
+ *
+ * Return: true - yes, false - not
+ */
+static inline
+bool dp_mon_filter_dest_for_mm_rx_mon(struct dp_soc *soc)
+{
+	if (soc->cdp_soc.ol_ops->get_con_mode &&
+	    soc->cdp_soc.ol_ops->get_con_mode() == QDF_GLOBAL_MISSION_MODE &&
+	    QDF_MONITOR_FLAG_OTHER_BSS & soc->mon_flags)
+		return true;
+
+	return false;
+}
+
 static QDF_STATUS dp_mon_filter_dest_update(struct dp_pdev *pdev,
 					    struct dp_mon_filter *pfilter,
 					    bool *pmon_mode_set)
@@ -941,24 +955,35 @@ static QDF_STATUS dp_mon_filter_dest_update(struct dp_pdev *pdev,
 	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
 	enum dp_mon_filter_srng_type srng_type;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	uint32_t target_type = hal_get_target_type(soc->hal_soc);
 
 	srng_type = ((soc->wlan_cfg_ctx->rxdma1_enable) ?
 			DP_MON_FILTER_SRNG_TYPE_RXDMA_MON_BUF :
 			DP_MON_FILTER_SRNG_TYPE_RXDMA_BUF);
 
 	dp_mon_filter_h2t_setup(soc, pdev, srng_type, pfilter);
-
 	*pmon_mode_set = pfilter->valid;
-	if (dp_mon_should_reset_buf_ring_filter(pdev) || *pmon_mode_set) {
+
+	if (*pmon_mode_set) {
 		status = dp_mon_ht2_rx_ring_cfg(soc, pdev,
 						srng_type,
 						&pfilter->tlv_filter);
+	} else if (dp_mon_should_reset_buf_ring_filter(pdev)) {
+		if (dp_mon_filter_dest_for_mm_rx_mon(soc)) {
+			dp_info("Reset rxdma buffer to regular filter");
+			status = soc->arch_ops.dp_rxdma_ring_sel_cfg(soc);
+		} else {
+			status = dp_mon_ht2_rx_ring_cfg(soc, pdev,
+							srng_type,
+							&pfilter->tlv_filter);
+		}
 	} else {
 		/*
 		 * For WIN case the monitor buffer ring is used and it does need
 		 * reset when monitor mode gets enabled/disabled.
 		 */
-		if (soc->wlan_cfg_ctx->rxdma1_enable) {
+		if (soc->wlan_cfg_ctx->rxdma1_enable ||
+		    target_type == TARGET_TYPE_QCN9160) {
 			if (mon_pdev->monitor_configured || *pmon_mode_set) {
 				status = dp_mon_ht2_rx_ring_cfg(soc, pdev,
 								srng_type,
@@ -1000,14 +1025,12 @@ QDF_STATUS dp_mon_filter_update_1_0(struct dp_pdev *pdev)
 	bool mon_mode_set = false;
 	struct dp_mon_filter filter = {0};
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct dp_mon_pdev *mon_pdev;
 
 	if (!pdev) {
 		dp_mon_filter_err("pdev Context is null");
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	mon_pdev = pdev->monitor_pdev;
 	soc = pdev->soc;
 	if (!soc) {
 		dp_mon_filter_err("Soc Context is null");
@@ -1059,6 +1082,20 @@ QDF_STATUS dp_mon_filter_update_1_0(struct dp_pdev *pdev)
 	return status;
 }
 
+#ifdef QCA_MAC_FILTER_FW_SUPPORT
+void dp_mon_mac_filter_set(uint32_t *msg_word,
+			   struct htt_rx_ring_tlv_filter *tlv_filter)
+{
+	if (!msg_word || !tlv_filter)
+		return;
+
+	if (tlv_filter->enable_mon_mac_filter > 0)
+		HTT_RX_RING_SELECTION_CFG_RXPCU_FILTER_SET(*msg_word, 1);
+	else
+		HTT_RX_RING_SELECTION_CFG_RXPCU_FILTER_SET(*msg_word, 0);
+}
+#endif
+
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
 /*
  * dp_cfr_filter_1_0() -  Configure HOST RX monitor status ring for CFR
@@ -1084,6 +1121,7 @@ static void dp_cfr_filter_1_0(struct cdp_soc_t *soc_hdl,
 	int max_mac_rings;
 	uint8_t mac_id = 0;
 	struct dp_mon_pdev *mon_pdev;
+	struct dp_mon_mac *mon_mac;
 
 	pdev = dp_get_pdev_from_soc_pdev_id_wifi3(soc, pdev_id);
 	if (!pdev) {
@@ -1092,8 +1130,9 @@ static void dp_cfr_filter_1_0(struct cdp_soc_t *soc_hdl,
 	}
 
 	mon_pdev = pdev->monitor_pdev;
+	mon_mac = dp_get_mon_mac(pdev, mac_id);
 
-	if (mon_pdev->mvdev) {
+	if (mon_mac->mvdev) {
 		if (enable && cfr_enable_monitor_mode)
 			pdev->cfr_rcc_mode = true;
 		else
@@ -1150,6 +1189,6 @@ static void dp_cfr_filter_1_0(struct cdp_soc_t *soc_hdl,
 
 void dp_cfr_filter_register_1_0(struct cdp_ops *ops)
 {
-	ops->cfr_ops->txrx_cfr_filter = dp_cfr_filter_1_0;
+	ops->mon_ops->txrx_cfr_filter = dp_cfr_filter_1_0;
 }
 #endif

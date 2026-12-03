@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -21,7 +21,6 @@
 #define WLAN_HDD_TX_RX_H
 
 /**
- *
  * DOC: wlan_hdd_tx_rx.h
  *
  * Linux HDD Tx/RX APIs
@@ -96,7 +95,7 @@ netdev_tx_t hdd_hard_start_xmit(struct sk_buff *skb, struct net_device *dev);
 
 /**
  * hdd_tx_timeout() - Wrapper function to protect __hdd_tx_timeout from SSR
- * @net_dev: pointer to net_device structure
+ * @dev: pointer to net_device structure
  * @txqueue: tx queue
  *
  * Function called by OS if there is any timeout during transmission.
@@ -115,7 +114,7 @@ void hdd_tx_timeout(struct net_device *dev);
 /**
  * hdd_tsf_timestamp_rx() - HDD function to set rx packet timestamp
  * @ctx: pointer to HDD context
- * @nbuf: pointer to skb
+ * @netbuf: pointer to skb
  *
  * Return: None
  */
@@ -123,27 +122,29 @@ void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf);
 
 /**
  * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
- * @vdev_id: vdev id mapped to adapter
+ * @netdev: netdev
  * @input_time: Input time
  * @tsf_time: time from TFS module
  *
  * Return: None
  */
-void hdd_get_tsf_time_cb(uint8_t vdev_id, uint64_t input_time,
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
 			 uint64_t *tsf_time);
 #else
 static inline
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf) { }
 
 static inline
-void hdd_get_tsf_time_cb(uint8_t vdev_id, uint64_t input_time,
-			 uint64_t *tsf_time) { }
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
+			 uint64_t *tsf_time)
+{
+}
 #endif
 
 /**
  * hdd_legacy_gro_get_napi() - HDD function to get napi in legacy gro case
  * @nbuf: n/w buffer pointer
- * @enabled_rxthread: Rx thread enabled/disabled
+ * @enable_rxthread: Rx thread enabled/disabled
  *
  * Return: qdf napi struct on success, NULL on failure
  */
@@ -151,9 +152,9 @@ qdf_napi_struct
 *hdd_legacy_gro_get_napi(qdf_nbuf_t nbuf, bool enable_rxthread);
 
 /**
- * hdd_rx_handle_concurrency() - Handle concurrency related operations
+ * hdd_disable_rx_ol_in_concurrency() - Disable RX Offload in concurrency
  *  for rx
- * @is_concurrency: true if there are concurrenct connections else false
+ * @disable: true if rx offload should be disabled in concurrency
  *
  * Return: none
  */
@@ -195,7 +196,7 @@ bool hdd_tx_flow_control_is_pause(void *adapter_context);
 void hdd_register_tx_flow_control(struct hdd_adapter *adapter,
 		qdf_mc_timer_callback_t timer_callback,
 		ol_txrx_tx_flow_control_fp flow_control_fp,
-		ol_txrx_tx_flow_control_is_pause_fp flow_control_is_pause);
+		ol_txrx_tx_flow_control_is_pause_fp flow_control_is_pause_fp);
 void hdd_deregister_tx_flow_control(struct hdd_adapter *adapter);
 
 /**
@@ -210,13 +211,13 @@ void hdd_get_tx_resource(uint8_t vdev_id,
 
 /**
  * hdd_get_tx_flow_low_watermark() - Get TX flow low watermark info
- * @hdd_cb_handle: HDD opaque ctx
- * @intf_id: HDD adapter id
+ * @cb_ctx: HDD opaque ctx
+ * @netdev: netdev
  *
  * Return: flow low watermark value
  */
 unsigned int
-hdd_get_tx_flow_low_watermark(hdd_cb_handle cb_ctx, uint8_t intf_id);
+hdd_get_tx_flow_low_watermark(hdd_cb_handle cb_ctx, qdf_netdev_t netdev);
 #else
 static inline void hdd_tx_resume_cb(void *adapter_context, bool tx_resume)
 {
@@ -247,7 +248,7 @@ void hdd_get_tx_resource(uint8_t vdev_id,
 			 struct qdf_mac_addr *mac_addr) { }
 
 static inline unsigned int
-hdd_get_tx_flow_low_watermark(hdd_cb_handle cb_ctx, uint8_t intf_id)
+hdd_get_tx_flow_low_watermark(hdd_cb_handle cb_ctx, qdf_netdev_t netdev)
 {
 	return 0;
 }
@@ -284,8 +285,31 @@ void wlan_hdd_netif_queue_control(struct hdd_adapter *adapter,
 		enum netif_action_type action, enum netif_reason_type reason);
 
 #ifdef FEATURE_MONITOR_MODE_SUPPORT
+/**
+ * wlan_hdd_init_mon_link() -Initialize mon link
+ * @hdd_ctx: HDD Context handle
+ * @link_info: Link Information.
+ *
+ * Return: 0 for success; non-zero for failure
+ */
+QDF_STATUS wlan_hdd_init_mon_link(struct hdd_context *hdd_ctx,
+				  struct wlan_hdd_link_info *link_info);
+
+/**
+ * hdd_set_mon_rx_cb() - Set Monitor mode Rx callback
+ * @dev:        Pointer to net_device structure
+ *
+ * Return: 0 for success; non-zero for failure
+ */
 int hdd_set_mon_rx_cb(struct net_device *dev);
 #else
+static inline
+QDF_STATUS wlan_hdd_init_mon_link(struct hdd_context *hdd_ctx,
+				  struct wlan_hdd_link_info *link_info)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
 static inline
 int hdd_set_mon_rx_cb(struct net_device *dev)
 {
@@ -326,14 +350,6 @@ static inline void netif_trans_update(struct net_device *dev)
 #endif
 
 /**
- * hdd_txrx_get_tx_ack_count() - get tx acked count
- * @adapter: Pointer to adapter
- *
- * Return: tx acked count
- */
-uint32_t hdd_txrx_get_tx_ack_count(struct hdd_adapter *adapter);
-
-/**
  * hdd_dp_cfg_update() - update hdd config for HDD DP INIs
  * @psoc: Pointer to psoc obj
  * @hdd_ctx: Pointer to hdd context
@@ -356,6 +372,7 @@ void hdd_print_netdev_txq_status(struct net_device *dev);
 /**
  * wlan_hdd_dump_queue_history_state() - Dump hdd queue history states
  * @q_hist: pointer to hdd queue history structure
+ * @num_tx_queues: number of tx queues
  * @buf: buffer where the queue history string is dumped
  * @size: size of the buffer
  *
@@ -365,5 +382,21 @@ void hdd_print_netdev_txq_status(struct net_device *dev);
  */
 uint32_t
 wlan_hdd_dump_queue_history_state(struct hdd_netif_queue_history *q_hist,
-				  char *buf, uint32_t size);
+				  uint8_t num_tx_queues, char *buf,
+				  uint32_t size);
+
+#ifdef QCA_LL_LEGACY_TX_FLOW_CONTROL
+/**
+ * wlan_hdd_set_tx_flow_info() - To set TX flow info
+ *
+ * This routine is called to set TX flow info
+ *
+ * Return: None
+ */
+void wlan_hdd_set_tx_flow_info(void);
+#else
+static inline void wlan_hdd_set_tx_flow_info(void)
+{
+}
+#endif
 #endif /* end #if !defined(WLAN_HDD_TX_RX_H) */

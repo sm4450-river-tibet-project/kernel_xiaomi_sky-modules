@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2018, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -26,6 +26,7 @@
 
 #include "wlan_p2p_cfg_api.h"
 #include <qdf_types.h>
+#include "wlan_p2p_tgt_api.h"
 
 struct wlan_objmgr_psoc;
 struct p2p_roc_req;
@@ -40,7 +41,7 @@ struct p2p_protocol_callbacks;
 struct mcc_quota_info;
 
 /**
- * p2p_rx_callback() - Callback for rx mgmt frame
+ * typedef p2p_rx_callback() - Callback for rx mgmt frame
  * @user_data: user data associated to this rx mgmt frame.
  * @rx_frame: RX mgmt frame
  *
@@ -52,7 +53,7 @@ typedef void (*p2p_rx_callback)(void *user_data,
 	struct p2p_rx_mgmt_frame *rx_frame);
 
 /**
- * p2p_action_tx_cnf_callback() - Callback for tx confirmation
+ * typedef p2p_action_tx_cnf_callback() - Callback for tx confirmation
  * @user_data: user data associated to this tx confirmation
  * @tx_cnf: tx confirmation information
  *
@@ -65,7 +66,7 @@ typedef void (*p2p_action_tx_cnf_callback)(void *user_data,
 	struct p2p_tx_cnf *tx_cnf);
 
 /**
- * p2p_lo_event_callback() - Callback for listen offload event
+ * typedef p2p_lo_event_callback() - Callback for listen offload event
  * @user_data: user data associated to this lo event
  * @p2p_lo_event: listen offload event information
  *
@@ -77,7 +78,7 @@ typedef void (*p2p_lo_event_callback)(void *user_data,
 	struct p2p_lo_event *p2p_lo_event);
 
 /**
- * p2p_event_callback() - Callback for P2P event
+ * typedef p2p_event_callback() - Callback for P2P event
  * @user_data: user data associated to this p2p event
  * @p2p_event: p2p event information
  *
@@ -89,7 +90,7 @@ typedef void (*p2p_event_callback)(void *user_data,
 	struct p2p_event *p2p_event);
 
 /**
- * mcc_quota_event_callback() - Callback for mcc quota
+ * typedef mcc_quota_event_callback() - Callback for mcc quota
  * @psoc: psoc object
  * @vdev: vdev object
  * @mcc_quota: mcc quota event information
@@ -105,10 +106,10 @@ typedef QDF_STATUS (*mcc_quota_event_callback)(struct wlan_objmgr_psoc *psoc,
 /**
  * struct p2p_start_param - p2p soc start parameters. Below callbacks
  *                          will be registered by the HDD
- * @rx_callback:      Function pointer to hdd rx callback. This
+ * @rx_cb:            Function pointer to hdd rx callback. This
  *                    function will be used to give rx frames to hdd
  * @rx_cb_data:       RX callback user data
- * @event_cb:         Founction pointer to hdd p2p event callback.
+ * @event_cb:         Function pointer to hdd p2p event callback.
  *                    This function will be used to give p2p event
  *                    to hdd
  * @event_cb_data:    Pointer to p2p event callback user data
@@ -116,7 +117,7 @@ typedef QDF_STATUS (*mcc_quota_event_callback)(struct wlan_objmgr_psoc *psoc,
  *                    This function will be used to give tx confirm
  *                    to hdd
  * @tx_cnf_cb_data:   Pointer to p2p tx confirm callback user data
- * @lo_event_cb:      Founction pointer to p2p listen offload
+ * @lo_event_cb:      Function pointer to p2p listen offload
  *                    callback. This function will be used to give
  *                    listen offload stopped event to hdd
  * @lo_event_cb_data: Pointer to p2p listen offload callback user data
@@ -199,25 +200,32 @@ QDF_STATUS ucfg_p2p_psoc_stop(struct wlan_objmgr_psoc *soc);
  * @soc: soc context
  * @roc_req: Roc request parameters
  * @cookie: return cookie to caller
+ * @opmode: interface type
  *
  * This function delivers roc request to P2P component.
  *
  * Return: QDF_STATUS_SUCCESS - in case of success
  */
 QDF_STATUS ucfg_p2p_roc_req(struct wlan_objmgr_psoc *soc,
-	struct p2p_roc_req *roc_req, uint64_t *cookie);
+			    struct p2p_roc_req *roc_req,
+			    uint64_t *cookie,
+			    enum QDF_OPMODE opmode);
 
 /**
  * ucfg_p2p_roc_cancel_req() - Cancel roc request
  * @soc: soc context
+ * @vdev: pointer to vdev object
  * @cookie: Find out the roc request by cookie
+ * @opmode: OPMODE for which the current roc_cancel is issued
  *
  * This function delivers cancel roc request to P2P component.
  *
  * Return: QDF_STATUS_SUCCESS - in case of success
  */
 QDF_STATUS ucfg_p2p_roc_cancel_req(struct wlan_objmgr_psoc *soc,
-	uint64_t cookie);
+				   struct wlan_objmgr_vdev *vdev,
+				   uint64_t cookie,
+				   enum QDF_OPMODE opmode);
 
 /**
  * ucfg_p2p_cleanup_roc_by_vdev() - Cleanup roc request by vdev
@@ -230,7 +238,7 @@ QDF_STATUS ucfg_p2p_roc_cancel_req(struct wlan_objmgr_psoc *soc,
 QDF_STATUS ucfg_p2p_cleanup_roc_by_vdev(struct wlan_objmgr_vdev *vdev);
 
 /**
- * ucfg_p2p_cleanup_roc_by_poc() - Cleanup roc request by psoc
+ * ucfg_p2p_cleanup_roc_by_psoc() - Cleanup roc request by psoc
  * @psoc: pointer to psoc object
  *
  * This function call P2P API to cleanup roc request by psoc
@@ -250,7 +258,7 @@ QDF_STATUS ucfg_p2p_cleanup_roc_by_psoc(struct wlan_objmgr_psoc *psoc);
 QDF_STATUS ucfg_p2p_cleanup_tx_by_vdev(struct wlan_objmgr_vdev *vdev);
 
 /**
- * ucfg_p2p_cleanup_tx_by_poc() - Cleanup tx request by psoc
+ * ucfg_p2p_cleanup_tx_by_psoc() - Cleanup tx request by psoc
  * @psoc: pointer to psoc object
  *
  * This function call P2P API to cleanup tx action frame request by psoc
@@ -280,6 +288,7 @@ QDF_STATUS ucfg_p2p_mgmt_tx(struct wlan_objmgr_psoc *soc,
  * @soc: soc context
  * @vdev: vdev object
  * @cookie: Find out the mgmt tx request by cookie
+ * @opmode: OPMODE for which the current mgmt_tx_cancel is issued
  *
  * This function delivers cancel mgmt frame tx request request to P2P
  * component.
@@ -287,7 +296,9 @@ QDF_STATUS ucfg_p2p_mgmt_tx(struct wlan_objmgr_psoc *soc,
  * Return: QDF_STATUS_SUCCESS - in case of success
  */
 QDF_STATUS ucfg_p2p_mgmt_tx_cancel(struct wlan_objmgr_psoc *soc,
-	struct wlan_objmgr_vdev *vdev, uint64_t cookie);
+				   struct wlan_objmgr_vdev *vdev,
+				   uint64_t cookie,
+				   enum QDF_OPMODE opmode);
 
 /**
  * ucfg_p2p_set_ps() - P2P set power save
@@ -327,6 +338,22 @@ QDF_STATUS ucfg_p2p_lo_start(struct wlan_objmgr_psoc *soc,
 QDF_STATUS ucfg_p2p_lo_stop(struct wlan_objmgr_psoc *soc,
 	uint32_t vdev_id);
 #endif
+
+/**
+ * ucfg_p2p_send_chan_switch_req() - OSIF wrapper API to send channel switch
+ * request params to P2P module
+ * @psoc: PSOC object manager
+ * @vdev_id: VDEV ID of p2p entity for channel switch request
+ * @channel: Channel number of requested channel
+ * @opclass: Operating class of request channel
+ *
+ * Posts command to P2P module for channel switch request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_p2p_send_chan_switch_req(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint8_t channel,
+					 uint8_t opclass);
 
 /**
  * p2p_peer_authorized() - Process peer authorized event
@@ -464,4 +491,211 @@ bool ucfg_p2p_is_roam_config_disabled(struct wlan_objmgr_psoc *psoc)
 {
 	return cfg_p2p_is_roam_config_disabled(psoc);
 }
+
+/**
+ * ucfg_p2p_get_indoor_ch_support() - Get indoor channel support
+ * for P2P GO
+ *
+ * @psoc: pointer to psoc obj
+ *
+ * Get the indoor channel support for P2P GO
+ *
+ * Return: p2p go supported on indoor channel
+ */
+bool ucfg_p2p_get_indoor_ch_support(struct wlan_objmgr_psoc *psoc);
+
+#ifdef WLAN_FEATURE_DYNAMIC_MAC_ADDR_UPDATE
+/**
+ * ucfg_is_p2p_device_dynamic_set_mac_addr_supported() - API to check P2P device
+ * dynamic MAC address update is supported or not
+ *
+ * @psoc: Pointer to psoc
+ *
+ * Return: true or false
+ */
+bool
+ucfg_is_p2p_device_dynamic_set_mac_addr_supported(struct wlan_objmgr_psoc *psoc);
+#else
+static inline bool
+ucfg_is_p2p_device_dynamic_set_mac_addr_supported(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+#endif
+
+#ifdef FEATURE_WLAN_SUPPORT_USD
+/**
+ * ucfg_p2p_send_usd_params() - Sent USD parameters to target
+ * @psoc: pointer to PSOC object
+ * @param: pointer to USD attributes parameters structure
+ *
+ * Return: QDF status
+ */
+QDF_STATUS ucfg_p2p_send_usd_params(struct wlan_objmgr_psoc *psoc,
+				    struct p2p_usd_attr_params *param);
+
+/**
+ * ucfg_p2p_is_fw_support_usd() - wrapper API for API
+ * p2p_is_fw_support_usd()
+ * @psoc: pointer to PSOC object
+ *
+ * Return: true if USD is supported by FW else false
+ */
+bool ucfg_p2p_is_fw_support_usd(struct wlan_objmgr_psoc *psoc);
+#endif /* FEATURE_WLAN_SUPPORT_USD */
+
+/**
+ * ucfg_p2p_is_vdev_wfd_r2_mode() - Wrapper API to get VDEV WFD mode of
+ * operation
+ * @vdev: VDEV object manager
+ *
+ * Returns %true if current mode support WFD-R2 else %false
+ *
+ * Return: bool
+ */
+bool ucfg_p2p_is_vdev_wfd_r2_mode(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * ucfg_p2p_fw_support_ap_assist_dfs_group() - Wrapper API to get the FW
+ * support for assisted AP DFS P2P group operation
+ * @psoc: PSOC object manager
+ *
+ * Return: bool
+ */
+bool ucfg_p2p_fw_support_ap_assist_dfs_group(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_p2p_extract_ap_assist_dfs_params() - Wrapper API to parse the P2P2 IE
+ * and save the assisted DFS params in VDEV
+ * @vdev: VDEV object manager pointer
+ * @ie: Pointer to IE buffer
+ * @ie_len: Length go bytes pointed by @ie
+ * @is_connected: If set to %true only connected APs are extracted
+ * @freq: Frequency to filter out APs from the WLAN AP info attr
+ * @is_self: If set to %true, the extracted AP info is filled in VDEV priv
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_p2p_extract_ap_assist_dfs_params(struct wlan_objmgr_vdev *vdev,
+				      const uint8_t *ie, uint16_t ie_len,
+				      bool is_connected, qdf_freq_t freq,
+				      bool is_self);
+
+/**
+ * ucfg_p2p_get_ap_assist_dfs_params() - Wrapper API to get the parsed DFS
+ * operation P2P group assisted AP params
+ * @vdev: VDEV object manager
+ * @is_dfs_owner: Pointer to get the DFS owner cap
+ * @is_valid_ap_assist: Is valid AP assist params
+ * @is_usr_restrict_csa: Is CSA restricted by user
+ * @ap_bssid: BSSID of the assisted AP
+ * @opclass: Operating class of the assisted AP
+ * @chan: Channel number of assisted AP
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_p2p_get_ap_assist_dfs_params(struct wlan_objmgr_vdev *vdev,
+					     bool *is_dfs_owner,
+					     bool *is_valid_ap_assist,
+					     bool *is_usr_restrict_csa,
+					     struct qdf_mac_addr *ap_bssid,
+					     uint8_t *opclass, uint8_t *chan);
+
+/**
+ * ucfg_p2p_check_ap_assist_dfs_group_go() - Check DFS P2P GO operation under
+ * assisted AP mode requirements.
+ * @vdev: VDEV object manager for P2P GO
+ *
+ * Validates the conditions for P2P GO operation in DFS channel in AP assisted
+ * mode without triggering CSA if conditions didn't meet.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_p2p_check_ap_assist_dfs_group_go(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * ucfg_is_sta_vdev_for_p2p_device_supported() - Check whether use of STA vdev
+ * for P2P device operation allowed or not
+ * @psoc: pointer to psoc
+ *
+ * Return: True/False
+ */
+bool
+ucfg_is_sta_vdev_for_p2p_device_supported(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_p2p_get_sta_vdev_for_p2p_dev_upon_vdev_exhaust_cap()
+ * @psoc: pointer to psoc
+ *
+ * return: True/False
+ */
+bool ucfg_p2p_get_sta_vdev_for_p2p_dev_upon_vdev_exhaust_cap(
+					struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_p2p_set_sta_vdev_for_p2p_dev_operations()
+ * @psoc: pointer to psoc
+ * @val: value
+ *
+ * ucfg wrapper for p2p_set_sta_vdev_for_p2p_dev_operations
+ *
+ * Return: None
+ */
+void
+ucfg_p2p_set_sta_vdev_for_p2p_dev_operations(struct wlan_objmgr_psoc *psoc,
+					     bool val);
+
+/**
+ * ucfg_p2p_is_sta_vdev_usage_allowed_for_p2p_dev()
+ * @psoc: pointer to psoc
+ *
+ * ucfg wrapper for p2p_is_sta_vdev_usage_allowed_for_p2p_dev()
+ *
+ * Return: True/False
+ */
+bool
+ucfg_p2p_is_sta_vdev_usage_allowed_for_p2p_dev(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_p2p_psoc_priv_set_sta_vdev_id()
+ * @psoc: pointer to psoc
+ * @vdev_id: vdev id to set
+ *
+ * ucfg wrapper for p2p_psoc_priv_set_sta_vdev_id()
+ *
+ * Return: None
+ */
+void ucfg_p2p_psoc_priv_set_sta_vdev_id(struct wlan_objmgr_psoc *psoc,
+					uint8_t vdev_id);
+
+/**
+ * ucfg_p2p_psoc_priv_get_sta_vdev_id()
+ * @psoc: pointer to psoc
+ *
+ * ucfg wrapper for p2p_psoc_priv_get_sta_vdev_id()
+ *
+ * Return: vdev_id
+ */
+uint8_t ucfg_p2p_psoc_priv_get_sta_vdev_id(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_p2p_force_restrict_dfs_go_csa() - User restricted CSA for assisted P2P
+ * group operation
+ * @vdev: VDEV object manager
+ * @val: Value from user.
+ *
+ * Test configuration to restrict CSA from happening via assisted P2P group
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_p2p_force_restrict_dfs_go_csa(struct wlan_objmgr_vdev *vdev, bool val);
+
+static inline
+bool ucfg_p2p_is_fw_cancel_one_shot_noa_supported(struct wlan_objmgr_psoc *psoc)
+{
+	return tgt_p2p_is_fw_cancel_one_shot_noa_supported(psoc);
+}
+
 #endif /* _WLAN_P2P_UCFG_API_H_ */

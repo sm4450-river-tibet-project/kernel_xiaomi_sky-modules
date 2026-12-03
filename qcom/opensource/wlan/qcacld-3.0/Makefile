@@ -12,8 +12,14 @@ KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 M ?= $(shell pwd)
 
 ifeq ($(WLAN_ROOT),)
+
+ifeq ($(WLAN_ROOT_MODULE_SOURCE_PATH),)
 # WLAN_ROOT must contain an absolute path (i.e. not a relative path)
 KBUILD_OPTIONS := WLAN_ROOT=$(shell cd $(KERNEL_SRC); readlink -e $(M))
+else
+# Honor what is passed from Make variable $(M), which could be a relative path.
+KBUILD_OPTIONS := WLAN_ROOT=$(M)
+endif
 
 # MODNAME should be qca_cld3_wlan for helium based wear target
 ifeq (qca_cld3, $(WLAN_WEAR_CHIPSET))
@@ -21,6 +27,31 @@ KBUILD_OPTIONS += MODNAME?=$(WLAN_WEAR_CHIPSET)_wlan
 else
 KBUILD_OPTIONS += MODNAME?=wlan
 endif
+
+WLAN_CHIPSET := qca_cld3
+LOCAL_DEV_NAME := $(patsubst .%,%,\
+	$(lastword $(strip $(subst /, ,$(M)))))
+
+ifneq ($(filter qcacld-3.0,$(LOCAL_DEV_NAME)),)
+WLAN_VARIANT := peach_v2
+WLAN_MODULE_ROOT := $(M)
+else
+WLAN_VARIANT := $(LOCAL_DEV_NAME)
+WLAN_MODULE_ROOT := $(patsubst %/,%,$(dir $(M)))
+endif
+
+WLAN_CONFIG_PROFILE := $(subst _,-,$(WLAN_VARIANT))
+
+KBUILD_EXTRA := \
+    CONFIG_IPA_OUT_OF_TREE=y \
+    CONFIG_QCA_CLD_WLAN_PROFILE=sun_gki_$(WLAN_CONFIG_PROFILE) \
+    WLAN_PROFILE=$(WLAN_VARIANT) \
+    DYNAMIC_SINGLE_CHIP=$(WLAN_VARIANT) \
+    MODNAME=$(WLAN_CHIPSET)_$(WLAN_VARIANT) \
+    DEVNAME=$(WLAN_VARIANT)
+KBUILD_OPTIONS += \
+    KBUILD_EXTRA_SYMBOLS=$(WLAN_MODULE_ROOT)/../../dataipa/drivers/platform/msm/Module.symvers \
+    KBUILD_EXTRA_SYMBOLS+=$(WLAN_MODULE_ROOT)/../platform/Module.symvers
 
 #By default build for CLD
 WLAN_SELECT := CONFIG_QCA_CLD_WLAN=m

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -39,7 +39,8 @@
 #include <uniform_reo_status_header.h>
 #include <wbm_release_ring_tx.h>
 #include <phyrx_location.h>
-#ifdef QCA_MONITOR_2_0_SUPPORT
+#if defined(WLAN_PKT_CAPTURE_TX_2_0) || \
+defined(WLAN_PKT_CAPTURE_RX_2_0)
 #include <mon_ingress_ring.h>
 #include <mon_destination_ring.h>
 #endif
@@ -98,7 +99,9 @@
 #define UNIFIED_WBM_RELEASE_RING_6_TX_RATE_STATS_INFO_TX_RATE_STATS_LSB \
 	WBM_RELEASE_RING_TX_TX_RATE_STATS_PPDU_TRANSMISSION_TSF_LSB
 
+#if defined(WLAN_PKT_CAPTURE_TX_2_0) || defined(WLAN_PKT_CAPTURE_RX_2_0)
 #include "hal_be_api_mon.h"
+#endif
 
 #ifdef CONFIG_WIFI_EMULATION_WIFI_3_0
 #define CMEM_REG_BASE 0x0010e000
@@ -134,31 +137,20 @@
 #include "hal_be_rx_tlv.h"
 #include <hal_be_generic_api.h>
 
-#define PMM_REG_BASE_QCN9224 0xB500F8
-
-/* Enum to indicate which scratch registers hold which value */
-enum hal_scratch_reg_enum {
-	PMM_QTIMER_GLOBAL_OFFSET_LO_US,
-	PMM_QTIMER_GLOBAL_OFFSET_HI_US,
-	PMM_MAC0_TSF1_OFFSET_LO_US,
-	PMM_MAC0_TSF1_OFFSET_HI_US,
-	PMM_MAC0_TSF2_OFFSET_LO_US,
-	PMM_MAC0_TSF2_OFFSET_HI_US,
-	PMM_MAC1_TSF1_OFFSET_LO_US,
-	PMM_MAC1_TSF1_OFFSET_HI_US,
-	PMM_MAC1_TSF2_OFFSET_LO_US,
-	PMM_MAC1_TSF2_OFFSET_HI_US,
-	PMM_MLO_OFFSET_LO_US,
-	PMM_MLO_OFFSET_HI_US,
-	PMM_TQM_CLOCK_OFFSET_LO_US,
-	PMM_TQM_CLOCK_OFFSET_HI_US,
-	PMM_Q6_CRASH_REASON,
-	PMM_PMM_REG_MAX
+enum hal_all_sigb_pkt_type {
+	HAL_SIGB_RX_PKT_TYPE_11A = 0,
+	HAL_SIGB_RX_PKT_TYPE_11B,
+	HAL_SIGB_RX_PKT_TYPE_HT_MM,
+	HAL_SIGB_RX_PKT_TYPE_11AC,
+	HAL_SIGB_RX_PKT_TYPE_11AX,
+	HAL_SIGB_RX_PKT_TYPE_HT_GF,
+	HAL_SIGB_RX_PKT_TYPE_11BE,
 };
 
+#define PMM_REG_BASE_QCN9224 0xB500F8
+
 /**
- * hal_read_pmm_scratch_reg(): API to read PMM Scratch register
- *
+ * hal_read_pmm_scratch_reg() - API to read PMM Scratch register
  * @soc: HAL soc
  * @base_addr: Base PMM register
  * @reg_enum: Enum of the scratch register
@@ -177,31 +169,7 @@ uint32_t hal_read_pmm_scratch_reg(struct hal_soc *soc,
 }
 
 /**
- * hal_get_tsf2_enum(): API to get the enum corresponding to the mac id
- *
- * @mac_id: mac id
- * @enum_lo: Pointer to update low scratch register
- * @enum_hi: Pointer to update hi scratch register
- *
- * Return: void
- */
-static inline
-void hal_get_tsf2_enum(uint8_t mac_id,
-		       enum hal_scratch_reg_enum *enum_lo,
-		       enum hal_scratch_reg_enum *enum_hi)
-{
-	if (mac_id == 1) {
-		*enum_lo = PMM_MAC1_TSF2_OFFSET_LO_US;
-		*enum_hi = PMM_MAC1_TSF2_OFFSET_HI_US;
-	} else {
-		*enum_lo = PMM_MAC0_TSF2_OFFSET_LO_US;
-		*enum_hi = PMM_MAC0_TSF2_OFFSET_HI_US;
-	}
-}
-
-/**
- * hal_get_tsf2_scratch_reg_qcn9224(): API to read tsf2 scratch register
- *
+ * hal_get_tsf2_scratch_reg_qcn9224() - API to read tsf2 scratch register
  * @hal_soc_hdl: HAL soc context
  * @mac_id: mac id
  * @value: Pointer to update tsf2 value
@@ -215,7 +183,7 @@ static void hal_get_tsf2_scratch_reg_qcn9224(hal_soc_handle_t hal_soc_hdl,
 	uint32_t offset_lo, offset_hi;
 	enum hal_scratch_reg_enum enum_lo, enum_hi;
 
-	hal_get_tsf2_enum(mac_id, &enum_lo, &enum_hi);
+	hal_get_tsf_enum(DEFAULT_TSF_ID, mac_id, &enum_lo, &enum_hi);
 
 	offset_lo = hal_read_pmm_scratch_reg(soc,
 					     PMM_REG_BASE_QCN9224,
@@ -229,8 +197,7 @@ static void hal_get_tsf2_scratch_reg_qcn9224(hal_soc_handle_t hal_soc_hdl,
 }
 
 /**
- * hal_get_tqm_scratch_reg_qcn9224(): API to read tqm scratch register
- *
+ * hal_get_tqm_scratch_reg_qcn9224() - API to read tqm scratch register
  * @hal_soc_hdl: HAL soc context
  * @value: Pointer to update tqm value
  *
@@ -255,8 +222,10 @@ static void hal_get_tqm_scratch_reg_qcn9224(hal_soc_handle_t hal_soc_hdl,
 
 #define LINK_DESC_SIZE (NUM_OF_DWORDS_RX_MSDU_LINK << 2)
 #define HAL_PPE_VP_ENTRIES_MAX 32
+#define HAL_PPE_VP_SEARCH_IDX_REG_MAX 8
+
 /**
- * hal_get_link_desc_size_9224(): API to get the link desc size
+ * hal_get_link_desc_size_9224() - API to get the link desc size
  *
  * Return: uint32_t
  */
@@ -266,9 +235,9 @@ static uint32_t hal_get_link_desc_size_9224(void)
 }
 
 /**
- * hal_rx_get_tlv_9224(): API to get the tlv
- *
+ * hal_rx_get_tlv_9224() - API to get the tlv
  * @rx_tlv: TLV data extracted from the rx packet
+ *
  * Return: uint8_t
  */
 static uint8_t hal_rx_get_tlv_9224(void *rx_tlv)
@@ -277,10 +246,9 @@ static uint8_t hal_rx_get_tlv_9224(void *rx_tlv)
 }
 
 /**
- * hal_rx_wbm_err_msdu_continuation_get_9224 () - API to check if WBM
- * msdu continuation bit is set
- *
- *@wbm_desc: wbm release ring descriptor
+ * hal_rx_wbm_err_msdu_continuation_get_9224() - API to check if WBM msdu
+ *                                               continuation bit is set
+ * @wbm_desc: wbm release ring descriptor
  *
  * Return: true if msdu continuation bit is set.
  */
@@ -295,122 +263,466 @@ uint8_t hal_rx_wbm_err_msdu_continuation_get_9224(void *wbm_desc)
 	WBM_RELEASE_RING_RX_RX_MSDU_DESC_INFO_DETAILS_MSDU_CONTINUATION_LSB;
 }
 
-#if (defined(WLAN_SA_API_ENABLE)) && (defined(QCA_WIFI_QCA9574))
-#define HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, evm, pilot) \
-	(ppdu_info)->evm_info.pilot_evm[pilot] = HAL_RX_GET(rx_tlv, \
-				PHYRX_OTHER_RECEIVE_INFO, \
-				SU_EVM_DETAILS_##evm##_PILOT_##pilot##_EVM)
-
 static inline void
-hal_rx_update_su_evm_info(void *rx_tlv,
-			  void *ppdu_info_hdl)
+hal_rx_parse_eht_sig_user(struct hal_soc *hal_soc, void *tlv,
+			  struct hal_rx_ppdu_info *ppdu_info)
 {
-	struct hal_rx_ppdu_info *ppdu_info =
-			(struct hal_rx_ppdu_info *)ppdu_info_hdl;
-
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 1, 0);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 2, 1);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 3, 2);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 4, 3);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 5, 4);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 6, 5);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 7, 6);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 8, 7);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 9, 8);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 10, 9);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 11, 10);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 12, 11);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 13, 12);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 14, 13);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 15, 14);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 16, 15);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 17, 16);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 18, 17);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 19, 18);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 20, 19);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 21, 20);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 22, 21);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 23, 22);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 24, 23);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 25, 24);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 26, 25);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 27, 26);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 28, 27);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 29, 28);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 30, 29);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 31, 30);
-	HAL_RX_UPDATE_SU_EVM_INFO(rx_tlv, ppdu_info, 32, 31);
+	if (hal_rx_is_mu_mimo_user(hal_soc, ppdu_info))
+		hal_rx_parse_eht_sig_mumimo_all_user_info(hal_soc, tlv,
+							  ppdu_info);
+	else
+		hal_rx_parse_eht_sig_non_mumimo_all_user_info(hal_soc, tlv,
+							      ppdu_info);
 }
 
-static void hal_rx_get_evm_info(void *rx_tlv_hdr, void *ppdu_info_hdl)
+/**
+ * hal_rx_proc_phyrx_all_sigb_tlv_9224(): API to get tlv info
+ *
+ * @rx_tlv_hdr: pointer to TLV header
+ * @ppdu_info_hdl: Handle to PPDU info to update
+ *
+ * Return: void
+ */
+static inline void
+hal_rx_proc_phyrx_all_sigb_tlv_9224(void *rx_tlv_hdr, void *ppdu_info_hdl)
 {
 	struct hal_rx_ppdu_info *ppdu_info  = ppdu_info_hdl;
-	void *rx_tlv = (uint8_t *)rx_tlv_hdr + HAL_RX_TLV32_HDR_SIZE;
 	uint32_t tlv_tag;
+	uint32_t pkt_type, cc0_num_user, cc1_num_user, max_num_user;
+	uint32_t i, j;
+	void *rx_tlv = (uint8_t *)rx_tlv_hdr + HAL_RX_TLV64_HDR_SIZE;
+	uint64_t *cc0_blk, *cc1_blk;
+	uint64_t cc0, cc1;
 
-	tlv_tag = HAL_RX_GET_USER_TLV32_TYPE(rx_tlv_hdr);
+	tlv_tag = HAL_RX_GET_USER_TLV32_TYPE(rx_tlv);
+	rx_tlv = (uint8_t *)rx_tlv + HAL_RX_TLV64_HDR_SIZE;
+
+	pkt_type = HAL_RX_GET_64(rx_tlv,
+				 PHYRX_OTHER_RECEIVE_INFO_ALL_SIGB_DETAILS,
+				 PKT_TYPE);
 
 	switch (tlv_tag) {
-	case WIFIPHYRX_OTHER_RECEIVE_INFO_EVM_DETAILS_E:
+	case WIFIPHYRX_OTHER_RECEIVE_INFO_ALL_SIGB_DETAILS_E:
+	{
+		cc0_num_user =
+			HAL_RX_GET_64(rx_tlv,
+				      PHYRX_OTHER_RECEIVE_INFO_ALL_SIGB_DETAILS,
+				      CC0_NUM_USER);
 
-		/* Skip TLV length to get TLV content */
-		rx_tlv = (uint8_t *)rx_tlv + HAL_RX_TLV32_HDR_SIZE;
+		cc1_num_user =
+			HAL_RX_GET_64(rx_tlv,
+				      PHYRX_OTHER_RECEIVE_INFO_ALL_SIGB_DETAILS,
+				      CC1_NUM_USER);
 
-		ppdu_info->evm_info.number_of_symbols = HAL_RX_GET(rx_tlv,
-				PHYRX_OTHER_RECEIVE_INFO,
-				SU_EVM_DETAILS_0_NUMBER_OF_SYMBOLS);
-		ppdu_info->evm_info.pilot_count = HAL_RX_GET(rx_tlv,
-				PHYRX_OTHER_RECEIVE_INFO,
-				SU_EVM_DETAILS_0_PILOT_COUNT);
-		ppdu_info->evm_info.nss_count = HAL_RX_GET(rx_tlv,
-				PHYRX_OTHER_RECEIVE_INFO,
-				SU_EVM_DETAILS_0_NSS_COUNT);
-		hal_rx_update_su_evm_info(rx_tlv, ppdu_info_hdl);
+		cc0_blk = (uint64_t *)
+		       ((uint8_t *)rx_tlv +
+			HAL_RX_OFFSET(PHYRX_OTHER_RECEIVE_INFO_ALL_SIGB_DETAILS,
+				      CC0_2USER_BLK_0_31_0));
+
+		cc1_blk = (uint64_t *)
+		       ((uint8_t *)rx_tlv +
+			HAL_RX_OFFSET(PHYRX_OTHER_RECEIVE_INFO_ALL_SIGB_DETAILS,
+				      CC1_2USER_BLK_0_31_0));
+
+		if (pkt_type == HAL_SIGB_RX_PKT_TYPE_11BE) {
+			max_num_user = cc0_num_user > cc1_num_user ?
+				cc0_num_user : cc1_num_user;
+			i = 0;
+			j = 0;
+			while (max_num_user--) {
+				if (i < cc0_num_user) {
+					if (i & 1)
+						cc0 >>= 22;
+					else
+						cc0 = *cc0_blk++;
+
+					hal_rx_parse_eht_sig_user(NULL, &cc0,
+								  ppdu_info);
+					i++;
+				}
+
+				if (j < cc1_num_user) {
+					if (j & 1)
+						cc1 = *cc1_blk++;
+					else
+						cc1 >>= 22;
+
+					hal_rx_parse_eht_sig_user(NULL, &cc1,
+								  ppdu_info);
+					j++;
+				}
+			}
+			ppdu_info->rx_status.eht_all_user_num = cc0_num_user
+				+ cc1_num_user;
+		}
+	break;
+	}
+
+	default:
+	break;
+	}
+}
+
+#define PHYRX_OTHER_RCV_INFO_RU_DETAILS_USER_ID_MASK 0x00FF
+#define PHYRX_OTHER_RCV_INFO_RU_DETAILS_USER_ID_SHFT 8
+#define DP_SUPPORTED_MU_SNIF_USERS 4
+#define DP_CHECK_IF_NOT_HEMU(ppdu_info) \
+			((ppdu_info)->rx_status.he_data1 & 0x2) != 2
+
+/**
+ * hal_rx_ru_info_details_9224() - API to get RU info
+ * @rx_tlv_hdr: RX TLV header
+ * @ppdu_info_hdl: Handle to PPDU info to update
+ *
+ * Return: None
+ */
+static inline
+void hal_rx_ru_info_details_9224(void *rx_tlv_hdr, void *ppdu_info_hdl)
+{
+	uint32_t ru_details_channel_0;
+	uint32_t ru_details_channel_1;
+	void *rx_tlv;
+	struct hal_rx_ppdu_info *ppdu_info =
+		(struct hal_rx_ppdu_info *)ppdu_info_hdl;
+	uint32_t sta_ids;
+	uint8_t i, sta_id;
+
+	if (DP_CHECK_IF_NOT_HEMU(ppdu_info))
+		return;
+
+	rx_tlv = (uint8_t *)rx_tlv_hdr + HAL_RX_TLV64_HDR_SIZE;
+	ru_details_channel_0 =
+		HAL_RX_GET(rx_tlv, PHYRX_OTHER_RECEIVE_INFO_RU_DETAILS,
+			   RU_DETAILS_CHANNEL_0);
+	ru_details_channel_1 =
+		HAL_RX_GET_64(rx_tlv, PHYRX_OTHER_RECEIVE_INFO_RU_DETAILS,
+			      RU_DETAILS_CHANNEL_1);
+
+	qdf_mem_copy(ppdu_info->rx_status.he_RU, &ru_details_channel_0,
+		     sizeof(uint32_t));
+	qdf_mem_copy(&ppdu_info->rx_status.he_RU[4], &ru_details_channel_1,
+		     sizeof(uint32_t));
+
+	QDF_TRACE(QDF_MODULE_ID_DP_RX_MON_STATUS, QDF_TRACE_LEVEL_DEBUG,
+		  "RU_0: %x RU_1: %x BW: %d", ru_details_channel_0,
+		  ru_details_channel_1, ppdu_info->rx_status.bw);
+
+	sta_ids =
+		HAL_RX_GET(rx_tlv, PHYRX_OTHER_RECEIVE_INFO_RU_DETAILS, SPARE);
+	QDF_TRACE(QDF_MODULE_ID_DP_RX_MON_STATUS, QDF_TRACE_LEVEL_DEBUG,
+		  "Sta_ids: %x", sta_ids);
+
+	for (i = 0; i < DP_SUPPORTED_MU_SNIF_USERS; i++) {
+		sta_id = (sta_ids >>
+			  (PHYRX_OTHER_RCV_INFO_RU_DETAILS_USER_ID_SHFT * i)) &
+			 PHYRX_OTHER_RCV_INFO_RU_DETAILS_USER_ID_MASK;
+		ppdu_info->rx_user_status[i].he_data4 |= sta_id <<
+						    QDF_MON_STATUS_STA_ID_SHIFT;
+
+		QDF_TRACE(QDF_MODULE_ID_DP_RX_MON_STATUS, QDF_TRACE_LEVEL_DEBUG,
+			  "Sta_id: %x", ppdu_info->rx_user_status[i].he_data4);
+	}
+
+	switch (ppdu_info->rx_status.bw) {
+	case HAL_FULL_RX_BW_160:
+		ppdu_info->rx_status.he_flags1 |= QDF_MON_STATUS_RU_3_KNOWN;
+		fallthrough;
+	case HAL_FULL_RX_BW_80:
+		ppdu_info->rx_status.he_flags1 |= QDF_MON_STATUS_RU_2_KNOWN;
+		fallthrough;
+	case HAL_FULL_RX_BW_40:
+		ppdu_info->rx_status.he_flags1 |= QDF_MON_STATUS_RU_1_KNOWN;
+		fallthrough;
+	case HAL_FULL_RX_BW_20:
+		ppdu_info->rx_status.he_flags1 |= QDF_MON_STATUS_RU_0_KNOWN;
+		break;
+	default:
 		break;
 	}
 }
-#else /* WLAN_SA_API_ENABLE && QCA_WIFI_QCA9574 */
-static void hal_rx_get_evm_info(void *tlv_tag, void *ppdu_info_hdl)
+
+static inline uint32_t
+hal_rx_parse_ru_allocation_9224(struct hal_soc *hal_soc, void *tlv,
+				struct hal_rx_ppdu_info *ppdu_info)
 {
+	uint64_t *ehtsig_tlv = (uint64_t *)tlv;
+	struct hal_eht_sig_ofdma_cmn_eb1 *ofdma_cc1_cmn_eb1;
+	struct hal_eht_sig_ofdma_cmn_eb1 *ofdma_cc2_cmn_eb1;
+	struct hal_eht_sig_ofdma_cmn_eb2 *ofdma_cc1_cmn_eb2;
+	struct hal_eht_sig_ofdma_cmn_eb2 *ofdma_cc2_cmn_eb2;
+	uint8_t num_ru_allocation_known = 0;
+
+	ofdma_cc1_cmn_eb1 = (struct hal_eht_sig_ofdma_cmn_eb1 *)ehtsig_tlv;
+	ofdma_cc2_cmn_eb1 =
+		(struct hal_eht_sig_ofdma_cmn_eb1 *)(ehtsig_tlv + 1);
+	ofdma_cc1_cmn_eb2 =
+		(struct hal_eht_sig_ofdma_cmn_eb2 *)(ehtsig_tlv + 2);
+	ofdma_cc2_cmn_eb2 =
+		(struct hal_eht_sig_ofdma_cmn_eb2 *)(ehtsig_tlv + 3);
+
+	switch (ppdu_info->u_sig_info.bw) {
+	case HAL_EHT_BW_320_2:
+	case HAL_EHT_BW_320_1:
+		num_ru_allocation_known += 8;
+
+		ppdu_info->rx_status.eht_data[4] |=
+				(ofdma_cc1_cmn_eb2->ru_allocation2_3 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_5_SHIFT);
+		ppdu_info->rx_status.eht_data[4] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_5_SHIFT;
+
+		ppdu_info->rx_status.eht_data[4] |=
+				(ofdma_cc2_cmn_eb2->ru_allocation2_3 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_5_SHIFT);
+		ppdu_info->rx_status.eht_data[4] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_5_SHIFT;
+
+		ppdu_info->rx_status.eht_data[5] |=
+				(ofdma_cc1_cmn_eb2->ru_allocation2_4 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_6_SHIFT);
+		ppdu_info->rx_status.eht_data[5] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_6_SHIFT;
+
+		ppdu_info->rx_status.eht_data[5] |=
+				(ofdma_cc2_cmn_eb2->ru_allocation2_4 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_6_SHIFT);
+		ppdu_info->rx_status.eht_data[5] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_6_SHIFT;
+
+		ppdu_info->rx_status.eht_data[5] |=
+				(ofdma_cc1_cmn_eb2->ru_allocation2_5 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_7_SHIFT);
+		ppdu_info->rx_status.eht_data[5] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_7_SHIFT;
+
+		ppdu_info->rx_status.eht_data[6] |=
+				(ofdma_cc2_cmn_eb2->ru_allocation2_5 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_7_SHIFT);
+		ppdu_info->rx_status.eht_data[6] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_7_SHIFT;
+
+		ppdu_info->rx_status.eht_data[6] |=
+				(ofdma_cc1_cmn_eb2->ru_allocation2_6 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_8_SHIFT);
+		ppdu_info->rx_status.eht_data[6] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_8_SHIFT;
+
+		ppdu_info->rx_status.eht_data[6] |=
+				(ofdma_cc2_cmn_eb2->ru_allocation2_6 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_8_SHIFT);
+		num_ru_allocation_known += 4;
+		fallthrough;
+
+	case HAL_EHT_BW_160:
+		ppdu_info->rx_status.eht_data[3] |=
+				(ofdma_cc1_cmn_eb2->ru_allocation2_1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_3_SHIFT);
+		ppdu_info->rx_status.eht_data[3] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_3_SHIFT;
+		ppdu_info->rx_status.eht_data[3] |=
+				(ofdma_cc2_cmn_eb2->ru_allocation2_1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_3_SHIFT);
+		ppdu_info->rx_status.eht_data[3] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_3_SHIFT;
+		ppdu_info->rx_status.eht_data[3] |=
+				(ofdma_cc1_cmn_eb2->ru_allocation2_2 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_4_SHIFT);
+		ppdu_info->rx_status.eht_data[3] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_4_SHIFT;
+		ppdu_info->rx_status.eht_data[4] |=
+				(ofdma_cc2_cmn_eb2->ru_allocation2_2 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_4_SHIFT);
+		ppdu_info->rx_status.eht_data[4] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_4_SHIFT;
+		ppdu_info->tlv_aggr.rd_idx += 16;
+		fallthrough;
+
+	case HAL_EHT_BW_80:
+		num_ru_allocation_known += 2;
+
+		ppdu_info->rx_status.eht_data[2] |=
+				(ofdma_cc1_cmn_eb1->ru_allocation1_2 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_2_SHIFT);
+		ppdu_info->rx_status.eht_data[2] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_2_SHIFT;
+		ppdu_info->rx_status.eht_data[2] |=
+				(ofdma_cc2_cmn_eb1->ru_allocation1_2 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_2_SHIFT);
+		ppdu_info->rx_status.eht_data[2] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_2_SHIFT;
+		fallthrough;
+
+	case HAL_EHT_BW_40:
+		num_ru_allocation_known += 1;
+
+		ppdu_info->rx_status.eht_data[2] |=
+				(ofdma_cc2_cmn_eb1->ru_allocation1_1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD2_1_SHIFT);
+		ppdu_info->rx_status.eht_data[2] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN2_1_SHIFT;
+		ppdu_info->tlv_aggr.rd_idx += 8;
+		fallthrough;
+
+	case HAL_EHT_BW_20:
+		num_ru_allocation_known += 1;
+
+		ppdu_info->rx_status.eht_data[1] |=
+				(ofdma_cc1_cmn_eb1->ru_allocation1_1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_FIELD1_1_SHIFT);
+		ppdu_info->rx_status.eht_data[1] |= 1 <<
+				 QDF_MON_STATUS_EHT_RU_ALLOC_KNOWN1_1_SHIFT;
+		ppdu_info->tlv_aggr.rd_idx += 8;
+		break;
+	default:
+		break;
+	}
+
+	ppdu_info->rx_status.eht_known |= (num_ru_allocation_known <<
+			QDF_MON_STATUS_EHT_NUM_KNOWN_RU_ALLOCATIONS_SHIFT);
+
+	return HAL_TLV_STATUS_PPDU_NOT_DONE;
 }
-#endif /* WLAN_SA_API_ENABLE && QCA_WIFI_QCA9574 */
+
+static inline uint32_t
+hal_rx_parse_eht_sig_mumimo_user_info_9224(struct hal_soc *hal_soc, void *tlv,
+					   struct hal_rx_ppdu_info *ppdu_info)
+{
+	struct hal_eht_sig_mu_mimo_user_info *user_info;
+	struct mon_rx_status *rx_status;
+	struct mon_rx_user_status *rx_user_status;
+	uint32_t *eht_user_info;
+	uint32_t user_idx, i;
+	uint32_t *user_field;
+
+	i = 0;
+	rx_status = &ppdu_info->rx_status;
+	user_field = (uint32_t *)((uint8_t *)tlv + ppdu_info->tlv_aggr.rd_idx);
+
+	while ((i++ < MAX_USR_INFO_STR_CNT) &&
+	       (ppdu_info->tlv_aggr.rd_idx < ppdu_info->tlv_aggr.cur_len)) {
+		user_idx = rx_status->num_eht_user_info_valid;
+		rx_user_status = &ppdu_info->rx_user_status[user_idx];
+		user_info = (struct hal_eht_sig_mu_mimo_user_info *)user_field;
+		eht_user_info = &rx_user_status->eht_user_info;
+
+		hal_rx_parse_eht_mumimo_user_info(eht_user_info, user_info);
+		rx_status->mcs = user_info->mcs;
+
+		/* CRC for matched user block */
+		rx_user_status->eht_known |=
+			QDF_MON_STATUS_EHT_USER_ENC_BLOCK_CRC_KNOWN |
+			QDF_MON_STATUS_EHT_USER_ENC_BLOCK_TAIL_KNOWN;
+		rx_user_status->eht_data[7] |=
+			(user_info->crc <<
+			 QDF_MON_STATUS_EHT_USER_ENC_BLOCK_CRC_SHIFT);
+
+		ppdu_info->tlv_aggr.rd_idx += 4;
+		user_field++;
+		rx_status->num_eht_user_info_valid++;
+	}
+
+	return HAL_TLV_STATUS_PPDU_NOT_DONE;
+}
+
+static inline void
+hal_rx_parse_eht_sig_non_mumimo_user_info_9224(struct hal_soc *hal_soc,
+					       void *tlv,
+					       struct hal_rx_ppdu_info
+					       *ppdu_info)
+{
+	struct hal_eht_sig_non_mu_mimo_user_info *user_info;
+	struct mon_rx_status *rx_status;
+	struct mon_rx_user_status *rx_user_status;
+	uint32_t *eht_user_info;
+	uint32_t user_idx, i;
+	uint32_t *user_field;
+
+	i = 0;
+	rx_status = &ppdu_info->rx_status;
+	user_field = (uint32_t *)((uint8_t *)tlv + ppdu_info->tlv_aggr.rd_idx);
+
+	while ((i++ < MAX_USR_INFO_STR_CNT) &&
+	       (ppdu_info->tlv_aggr.rd_idx < ppdu_info->tlv_aggr.cur_len)) {
+		user_idx = rx_status->num_eht_user_info_valid;
+
+		rx_user_status = &ppdu_info->rx_user_status[user_idx];
+		user_info =
+			(struct hal_eht_sig_non_mu_mimo_user_info *)user_field;
+		eht_user_info = &rx_user_status->eht_user_info;
+		hal_rx_parse_eht_non_mumimo_user_info(eht_user_info, user_info);
+
+		ppdu_info->rx_status.mcs = user_info->mcs;
+
+		/* CRC for matched user block */
+		rx_user_status->eht_known |=
+			QDF_MON_STATUS_EHT_USER_ENC_BLOCK_CRC_KNOWN |
+			QDF_MON_STATUS_EHT_USER_ENC_BLOCK_TAIL_KNOWN;
+		rx_user_status->eht_data[7] |=
+			(user_info->crc <<
+			 QDF_MON_STATUS_EHT_USER_ENC_BLOCK_CRC_SHIFT);
+
+		ppdu_info->tlv_aggr.rd_idx += 4;
+		user_field++;
+		rx_status->num_eht_user_info_valid++;
+	}
+}
+
+static inline uint32_t
+hal_rx_parse_eht_sig_non_ofdma_9224(struct hal_soc *hal_soc, void *tlv,
+				    struct hal_rx_ppdu_info *ppdu_info)
+{
+	hal_rx_parse_usig_overflow(hal_soc, tlv, ppdu_info);
+	hal_rx_parse_non_ofdma_users(hal_soc, tlv, ppdu_info);
+
+	if (hal_rx_is_mu_mimo_user(hal_soc, ppdu_info)) {
+		ppdu_info->tlv_aggr.rd_idx += 16;
+		hal_rx_parse_eht_sig_mumimo_user_info_9224(hal_soc, tlv,
+							   ppdu_info);
+	} else {
+		ppdu_info->tlv_aggr.rd_idx += 4;
+		hal_rx_parse_eht_sig_non_mumimo_user_info_9224(hal_soc, tlv,
+							       ppdu_info);
+	}
+
+	return HAL_TLV_STATUS_PPDU_NOT_DONE;
+}
+
+static inline uint32_t
+hal_rx_parse_eht_sig_ofdma_9224(struct hal_soc *hal_soc, void *tlv,
+				struct hal_rx_ppdu_info *ppdu_info)
+{
+	hal_rx_parse_usig_overflow(hal_soc, tlv, ppdu_info);
+	hal_rx_parse_ru_allocation_9224(hal_soc, tlv, ppdu_info);
+	hal_rx_parse_eht_sig_non_mumimo_user_info_9224(hal_soc, tlv,
+						       ppdu_info);
+
+	return HAL_TLV_STATUS_PPDU_NOT_DONE;
+}
 
 /**
- * hal_rx_proc_phyrx_other_receive_info_tlv_9224(): API to get tlv info
+ * hal_rx_parse_eht_sig_hdr_9224()
+ *				    - process eht sig header
+ * @hal_soc: HAL soc handle
+ * @tlv: pointer to EHT SIG TLV buffer
+ * @ppdu_info_handle: pointer to ppdu_info
  *
- * Return: uint32_t
+ * Return: None
  */
-static inline
-void hal_rx_proc_phyrx_other_receive_info_tlv_9224(void *rx_tlv_hdr,
-						   void *ppdu_info_hdl)
+static
+void hal_rx_parse_eht_sig_hdr_9224(struct hal_soc *hal_soc,
+				   uint8_t *tlv,
+				   void *ppdu_info_handle)
 {
-	uint32_t tlv_tag, tlv_len;
-	uint32_t temp_len, other_tlv_len, other_tlv_tag;
-	void *rx_tlv = (uint8_t *)rx_tlv_hdr + HAL_RX_TLV32_HDR_SIZE;
-	void *other_tlv_hdr = NULL;
-	void *other_tlv = NULL;
+	struct hal_rx_ppdu_info *ppdu_info  = ppdu_info_handle;
 
-	/* Get evm info for Smart Antenna */
-	hal_rx_get_evm_info(rx_tlv_hdr, ppdu_info_hdl);
+	ppdu_info->rx_status.eht_flags = 1;
 
-	tlv_tag = HAL_RX_GET_USER_TLV32_TYPE(rx_tlv_hdr);
-	tlv_len = HAL_RX_GET_USER_TLV32_LEN(rx_tlv_hdr);
-	temp_len = 0;
-
-	other_tlv_hdr = rx_tlv + HAL_RX_TLV32_HDR_SIZE;
-	other_tlv_tag = HAL_RX_GET_USER_TLV32_TYPE(other_tlv_hdr);
-	other_tlv_len = HAL_RX_GET_USER_TLV32_LEN(other_tlv_hdr);
-
-	temp_len += other_tlv_len;
-	other_tlv = other_tlv_hdr + HAL_RX_TLV32_HDR_SIZE;
-
-	switch (other_tlv_tag) {
-	default:
-		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_ERROR,
-			  "%s unhandled TLV type: %d, TLV len:%d",
-			  __func__, other_tlv_tag, other_tlv_len);
-	break;
-	}
+	if (hal_rx_is_frame_type_ndp(hal_soc, ppdu_info))
+		hal_rx_parse_eht_sig_ndp(hal_soc, tlv, ppdu_info);
+	else if (hal_rx_is_non_ofdma(hal_soc, ppdu_info))
+		hal_rx_parse_eht_sig_non_ofdma_9224(hal_soc, tlv, ppdu_info);
+	else if (hal_rx_is_ofdma(hal_soc, ppdu_info))
+		hal_rx_parse_eht_sig_ofdma_9224(hal_soc, tlv, ppdu_info);
 }
 
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
@@ -498,9 +810,9 @@ void hal_rx_get_rtt_info_9224(void *rx_tlv, void *ppdu_info_hdl)
 
 #ifdef CONFIG_WORD_BASED_TLV
 /**
- * hal_rx_dump_mpdu_start_tlv_9224: dump RX mpdu_start TLV in structured
- *			       human readable format.
- * @mpdu_start: pointer the rx_attention TLV in pkt.
+ * hal_rx_dump_mpdu_start_tlv_9224() - dump RX mpdu_start TLV in structured
+ *                                     human readable format.
+ * @mpdustart: pointer the rx_attention TLV in pkt.
  * @dbg_level: log level.
  *
  * Return: void
@@ -598,10 +910,10 @@ static inline void hal_rx_dump_mpdu_start_tlv_9224(void *mpdustart,
 }
 
 /**
- * hal_rx_dump_msdu_end_tlv_9224: dump RX msdu_end TLV in structured
- *			     human readable format.
- * @ msdu_end: pointer the msdu_end TLV in pkt.
- * @ dbg_level: log level.
+ * hal_rx_dump_msdu_end_tlv_9224() - dump RX msdu_end TLV in structured human
+ *                                   readable format.
+ * @msduend: pointer the msdu_end TLV in pkt.
+ * @dbg_level: log level.
  *
  * Return: void
  */
@@ -848,12 +1160,12 @@ static void hal_rx_dump_msdu_end_tlv_9224(void *msduend,
 #endif
 
 /**
- * hal_reo_status_get_header_9224 - Process reo desc info
- * @d - Pointer to reo descriptor
- * @b - tlv type info
- * @h1 - Pointer to hal_reo_status_header where info to be stored
+ * hal_reo_status_get_header_9224() - Process reo desc info
+ * @ring_desc: Pointer to reo descriptor
+ * @b: tlv type info
+ * @h1: Pointer to hal_reo_status_header where info to be stored
  *
- * Return - none.
+ * Return: none.
  *
  */
 static void hal_reo_status_get_header_9224(hal_ring_desc_t ring_desc,
@@ -976,7 +1288,7 @@ void *hal_dst_mpdu_desc_info_9224(void *dst_ring_desc)
 }
 
 /**
- * hal_reo_config_9224(): Set reo config parameters
+ * hal_reo_config_9224() - Set reo config parameters
  * @soc: hal soc handle
  * @reg_val: value to be set
  * @reo_params: reo parameters
@@ -993,9 +1305,9 @@ hal_reo_config_9224(struct hal_soc *soc,
 
 /**
  * hal_rx_msdu_desc_info_get_ptr_9224() - Get msdu desc info ptr
- * @msdu_details_ptr - Pointer to msdu_details_ptr
+ * @msdu_details_ptr: Pointer to msdu_details_ptr
  *
- * Return - Pointer to rx_msdu_desc_info structure.
+ * Return: Pointer to rx_msdu_desc_info structure.
  *
  */
 static void *hal_rx_msdu_desc_info_get_ptr_9224(void *msdu_details_ptr)
@@ -1004,10 +1316,10 @@ static void *hal_rx_msdu_desc_info_get_ptr_9224(void *msdu_details_ptr)
 }
 
 /**
- * hal_rx_link_desc_msdu0_ptr_9224 - Get pointer to rx_msdu details
- * @link_desc - Pointer to link desc
+ * hal_rx_link_desc_msdu0_ptr_9224() - Get pointer to rx_msdu details
+ * @link_desc: Pointer to link desc
  *
- * Return - Pointer to rx_msdu_details structure
+ * Return: Pointer to rx_msdu_details structure
  *
  */
 static void *hal_rx_link_desc_msdu0_ptr_9224(void *link_desc)
@@ -1016,7 +1328,7 @@ static void *hal_rx_link_desc_msdu0_ptr_9224(void *link_desc)
 }
 
 /**
- * hal_get_window_address_9224(): Function to get hp/tp address
+ * hal_get_window_address_9224() - Function to get hp/tp address
  * @hal_soc: Pointer to hal_soc
  * @addr: address offset of register
  *
@@ -1044,9 +1356,8 @@ static inline qdf_iomem_t hal_get_window_address_9224(struct hal_soc *hal_soc,
 		new_offset = (hal_soc->dev_base_addr + (2 * WINDOW_START) +
 			  (offset & WINDOW_RANGE_MASK));
 	} else {
-		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_ERROR,
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s: ERROR: Accessing Wrong register\n", __func__);
-		qdf_assert_always(0);
 		return 0;
 	}
 	return new_offset;
@@ -1163,10 +1474,53 @@ void hal_compute_reo_remap_ix0_9224(struct hal_soc *soc)
 }
 
 /**
- * hal_rx_flow_setup_fse_9224() - Setup a flow search entry in HW FST
- * @fst: Pointer to the Rx Flow Search Table
+ * hal_rx_flow_write_fse_metadata_9224() - Update fse metadata in HW FST
+ * @rx_fst: Pointer to the Rx Flow Search Table
  * @table_offset: offset into the table where the flow is to be setup
- * @flow: Flow Parameters
+ * @rx_flow: Flow Parameters
+ *
+ * Return: Success/Failure
+ */
+static void *
+hal_rx_flow_write_fse_metadata_9224(uint8_t *rx_fst, uint32_t table_offset,
+				    uint8_t *rx_flow)
+{
+	struct hal_rx_fst *fst = (struct hal_rx_fst *)rx_fst;
+	struct hal_rx_flow *flow = (struct hal_rx_flow *)rx_flow;
+	uint8_t *fse;
+	bool fse_valid;
+
+	if (table_offset >= fst->max_entries) {
+		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
+			  "HAL FSE table offset %u exceeds max entries %u",
+			  table_offset, fst->max_entries);
+		return NULL;
+	}
+
+	fse = (uint8_t *)fst->base_vaddr +
+			(table_offset * HAL_RX_FST_ENTRY_SIZE);
+
+	fse_valid = HAL_GET_FLD(fse, RX_FLOW_SEARCH_ENTRY, VALID);
+
+	if (!fse_valid) {
+		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,
+			  "HAL FSE %pK not valid", fse);
+		return NULL;
+	}
+
+	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, METADATA);
+	HAL_SET_FLD(fse, RX_FLOW_SEARCH_ENTRY, METADATA) =
+		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, METADATA,
+			       flow->fse_metadata);
+
+	return fse;
+}
+
+/**
+ * hal_rx_flow_setup_fse_9224() - Setup a flow search entry in HW FST
+ * @rx_fst: Pointer to the Rx Flow Search Table
+ * @table_offset: offset into the table where the flow is to be setup
+ * @rx_flow: Flow Parameters
  *
  * Return: Success/Failure
  */
@@ -1244,6 +1598,20 @@ hal_rx_flow_setup_fse_9224(uint8_t *rx_fst, uint32_t table_offset,
 		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, L4_PROTOCOL,
 			       flow->tuple_info.l4_protocol);
 
+	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, USE_PPE);
+	HAL_SET_FLD(fse, RX_FLOW_SEARCH_ENTRY, USE_PPE) |=
+		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, USE_PPE, flow->use_ppe_ds);
+
+	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, PRIORITY_VALID);
+	HAL_SET_FLD(fse, RX_FLOW_SEARCH_ENTRY, PRIORITY_VALID) |=
+		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, PRIORITY_VALID,
+			       flow->priority_vld);
+
+	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, SERVICE_CODE);
+	HAL_SET_FLD(fse, RX_FLOW_SEARCH_ENTRY, SERVICE_CODE) |=
+		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, SERVICE_CODE,
+			       flow->service_code);
+
 	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, REO_DESTINATION_HANDLER);
 	HAL_SET_FLD(fse, RX_FLOW_SEARCH_ENTRY, REO_DESTINATION_HANDLER) |=
 		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, REO_DESTINATION_HANDLER,
@@ -1267,6 +1635,9 @@ hal_rx_flow_setup_fse_9224(uint8_t *rx_fst, uint32_t table_offset,
 	/* Reset all the other fields in FSE */
 	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, RESERVED_9);
 	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, MSDU_DROP);
+	HAL_SET_FLD(fse, RX_FLOW_SEARCH_ENTRY, MSDU_DROP) |=
+		HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, MSDU_DROP,
+			       flow->drop);
 	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, MSDU_COUNT);
 	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, MSDU_BYTE_COUNT);
 	HAL_CLR_FLD(fse, RX_FLOW_SEARCH_ENTRY, TIMESTAMP);
@@ -1274,14 +1645,122 @@ hal_rx_flow_setup_fse_9224(uint8_t *rx_fst, uint32_t table_offset,
 	return fse;
 }
 
-#ifndef NO_RX_PKT_HDR_TLV
 /**
- * hal_rx_dump_pkt_hdr_tlv: dump RX pkt header TLV in hex format
- * @ pkt_hdr_tlv: pointer the pkt_hdr_tlv in pkt.
- * @ dbg_level: log level.
+ * hal_rx_tlv_l3_type_get_9224() - API to get the l3 type from
+ *                               rx_msdu_start TLV
+ * @buf: pointer to the start of RX PKT TLV headers
+ *
+ * Return: uint32_t(l3 type)
+ */
+static inline uint32_t hal_rx_tlv_l3_type_get_9224(uint8_t *buf)
+{
+	struct rx_pkt_tlvs *rx_pkt_tlvs = (struct rx_pkt_tlvs *)buf;
+
+	return HAL_RX_TLV_L3_TYPE_GET(rx_pkt_tlvs);
+}
+
+/**
+ * hal_rx_msdu_get_keyid_9224() - API to get the key id of the decrypted packet
+ *                                from rx_msdu_end
+ * @buf: pointer to the start of RX PKT TLV header
+ *
+ * Return: uint32_t(key id)
+ */
+
+static inline uint8_t hal_rx_msdu_get_keyid_9224(uint8_t *buf)
+{
+	struct rx_pkt_tlvs *rx_pkt_tlvs = (struct rx_pkt_tlvs *)buf;
+	uint32_t keyid_octet;
+
+	keyid_octet = HAL_RX_TLV_KEYID_OCTET_GET(rx_pkt_tlvs);
+
+	return keyid_octet & 0x3;
+}
+
+/**
+ * hal_rx_tlv_get_freq_9224() - API to get the frequency of operating
+ *                              channel from rx_msdu_start
+ * @buf: pointer to the start of RX PKT TLV header
+ *
+ * Return: uint32_t(frequency)
+ */
+
+static inline uint32_t hal_rx_tlv_get_freq_9224(uint8_t *buf)
+{
+	struct rx_pkt_tlvs *rx_pkt_tlvs = (struct rx_pkt_tlvs *)buf;
+	uint32_t freq;
+
+	freq = HAL_RX_TLV_FREQ_GET(rx_pkt_tlvs);
+
+	return freq;
+}
+
+/**
+ * hal_rx_mpdu_start_sw_peer_id_get_9224() - Retrieve sw peer_id
+ * @buf: network buffer
+ *
+ * Return: sw peer_id
+ */
+static inline uint32_t hal_rx_mpdu_start_sw_peer_id_get_9224(uint8_t *buf)
+{
+	struct rx_pkt_tlvs *rx_pkt_tlvs = (struct rx_pkt_tlvs *)buf;
+
+	return HAL_RX_TLV_SW_PEER_ID_GET(rx_pkt_tlvs);
+}
+
+#ifdef CONFIG_WORD_BASED_TLV
+/**
+ * hal_rx_priv_info_set_in_tlv_9224() - Save the private info to
+ *                             the reserved bytes of rx_tlv_hdr
+ * @buf: start of rx_tlv_hdr
+ * @priv_data: hal_wbm_err_desc_info structure
+ * @len: length of the private data
  *
  * Return: void
  */
+static inline void hal_rx_priv_info_set_in_tlv_9224(uint8_t *buf,
+						    uint8_t *priv_data,
+						    uint32_t len)
+{
+	struct rx_pkt_tlvs *pkt_tlvs = (struct rx_pkt_tlvs *)buf;
+	uint32_t copy_len = (len > HAL_RX_TLV_PRIV_INFO_BYTES) ?
+			     HAL_RX_TLV_PRIV_INFO_BYTES : len;
+
+	qdf_mem_copy(&(HAL_RX_MSDU_END(pkt_tlvs).ppdu_start_timestamp_63_32),
+		     priv_data, copy_len);
+}
+
+/**
+ * hal_rx_priv_info_get_from_tlv_9224() - retrieve the private data from
+ *                             the reserved bytes of rx_tlv_hdr.
+ * @buf: start of rx_tlv_hdr
+ * @priv_data: Handle to get the private data, output parameter.
+ * @len: length of the private data
+ *
+ * Return: void
+ */
+static inline void hal_rx_priv_info_get_from_tlv_9224(uint8_t *buf,
+						      uint8_t *priv_data,
+						      uint32_t len)
+{
+	struct rx_pkt_tlvs *pkt_tlvs = (struct rx_pkt_tlvs *)buf;
+	uint32_t copy_len = (len > HAL_RX_TLV_PRIV_INFO_BYTES) ?
+			     HAL_RX_TLV_PRIV_INFO_BYTES : len;
+
+	qdf_mem_copy(priv_data,
+		     &(HAL_RX_MSDU_END(pkt_tlvs).ppdu_start_timestamp_63_32),
+		     copy_len);
+}
+#endif
+
+/**
+ * hal_rx_dump_pkt_hdr_tlv_9224() - dump RX pkt header TLV in hex format
+ * @pkt_tlvs: pointer the pkt_hdr_tlv in pkt.
+ * @dbg_level: log level.
+ *
+ * Return: void
+ */
+#ifndef NO_RX_PKT_HDR_TLV
 static inline void hal_rx_dump_pkt_hdr_tlv_9224(struct rx_pkt_tlvs *pkt_tlvs,
 						uint8_t dbg_level)
 {
@@ -1290,28 +1769,21 @@ static inline void hal_rx_dump_pkt_hdr_tlv_9224(struct rx_pkt_tlvs *pkt_tlvs,
 	hal_verbose_debug("\n---------------\n"
 			  "rx_pkt_hdr_tlv\n"
 			  "---------------\n"
-			  "phy_ppdu_id %llu ",
+			  "phy_ppdu_id 0x%x ",
 			  pkt_hdr_tlv->phy_ppdu_id);
 
 	hal_verbose_hex_dump(pkt_hdr_tlv->rx_pkt_hdr,
 			     sizeof(pkt_hdr_tlv->rx_pkt_hdr));
 }
 #else
-/**
- * hal_rx_dump_pkt_hdr_tlv: dump RX pkt header TLV in hex format
- * @ pkt_hdr_tlv: pointer the pkt_hdr_tlv in pkt.
- * @ dbg_level: log level.
- *
- * Return: void
- */
 static inline void hal_rx_dump_pkt_hdr_tlv_9224(struct rx_pkt_tlvs *pkt_tlvs,
 						uint8_t dbg_level)
 {
 }
 #endif
 
-/*
- * hal_tx_dump_ppe_vp_entry_9224()
+/**
+ * hal_tx_dump_ppe_vp_entry_9224() - API to print PPE VP entries
  * @hal_soc_hdl: HAL SoC handle
  *
  * Return: void
@@ -1333,7 +1805,7 @@ void hal_tx_dump_ppe_vp_entry_9224(hal_soc_handle_t hal_soc_hdl)
 }
 
 /**
- * hal_rx_dump_pkt_tlvs_9224(): API to print RX Pkt TLVS QCN9224
+ * hal_rx_dump_pkt_tlvs_9224() - API to print RX Pkt TLVS QCN9224
  * @hal_soc_hdl: hal_soc handle
  * @buf: pointer the pkt buffer
  * @dbg_level: log level
@@ -1391,7 +1863,7 @@ static void hal_cmem_write_9224(hal_soc_handle_t hal_soc_hdl,
 /**
  * hal_tx_get_num_tcl_banks_9224() - Get number of banks in target
  *
- * Returns: number of bank
+ * Return: number of bank
  */
 static uint8_t hal_tx_get_num_tcl_banks_9224(void)
 {
@@ -1486,6 +1958,7 @@ static void hal_reo_setup_9224(struct hal_soc *soc, void *reoparams,
 	 * GLOBAL_LINK_DESC_COUNT_CTRL
 	 */
 
+	soc->reo_qref = *reo_params->reo_qref;
 	hal_reo_shared_qaddr_init((hal_soc_handle_t)soc, qref_reset);
 }
 
@@ -1495,8 +1968,11 @@ static uint16_t hal_get_rx_max_ba_window_qcn9224(int tid)
 }
 
 /**
- * hal_qcn9224_get_reo_qdesc_size()- Get the reo queue descriptor size
- *			  from the give Block-Ack window size
+ * hal_qcn9224_get_reo_qdesc_size() - Get the reo queue descriptor size from the
+ *                                    given Block-Ack window size
+ * @ba_window_size: Block-Ack window size
+ * @tid: Traffic id
+ *
  * Return: reo queue descriptor size
  */
 static uint32_t hal_qcn9224_get_reo_qdesc_size(uint32_t ba_window_size, int tid)
@@ -1537,8 +2013,8 @@ static uint32_t hal_qcn9224_get_reo_qdesc_size(uint32_t ba_window_size, int tid)
 		sizeof(struct rx_reo_queue_1k);
 }
 
-/*
- * hal_tx_dump_ppe_vp_entry_9224()
+/**
+ * hal_tx_get_num_ppe_vp_tbl_entries_9224() - get number of PPE VP entries
  * @hal_soc_hdl: HAL SoC handle
  *
  * Return: Number of PPE VP entries
@@ -1550,14 +2026,83 @@ uint32_t hal_tx_get_num_ppe_vp_tbl_entries_9224(hal_soc_handle_t hal_soc_hdl)
 }
 
 /**
- * hal_rx_tlv_msdu_done_copy_get_9224() - Get msdu done copy bit from rx_tlv
+ * hal_tx_get_num_ppe_vp_search_idx_reg_entries_9224() - get number of PPE VP
+ *                                                       search index registers
+ * @hal_soc_hdl: HAL SoC handle
  *
- * Returns: msdu done copy bit
+ * Return: Number of PPE VP search index registers
+ */
+static
+uint32_t hal_tx_get_num_ppe_vp_search_idx_reg_entries_9224(hal_soc_handle_t hal_soc_hdl)
+{
+	return HAL_PPE_VP_SEARCH_IDX_REG_MAX;
+}
+
+/**
+ * hal_rx_tlv_msdu_done_copy_get_9224() - Get msdu done copy bit from rx_tlv
+ * @buf: pointer the RX TLV
+ *
+ * Return: msdu done copy bit
  */
 static inline uint32_t hal_rx_tlv_msdu_done_copy_get_9224(uint8_t *buf)
 {
 	return HAL_RX_TLV_MSDU_DONE_COPY_GET(buf);
 }
+
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
+/**
+ * hal_txmon_get_frame_timestamp_qcn9224() - api to get frame timestamp for tx monitor
+ * @tlv_tag: TLV tag
+ * @tx_tlv: pointer to tx tlv information
+ * @ppdu_info: pointer to ppdu_info
+ *
+ * Return: void
+ */
+static inline
+void hal_txmon_get_frame_timestamp_qcn9224(uint32_t tlv_tag, void *tx_tlv,
+					   void *ppdu_info)
+{
+	struct hal_tx_ppdu_info *tx_ppdu_info =
+			(struct hal_tx_ppdu_info *) ppdu_info;
+
+	switch (tlv_tag) {
+	case WIFIRESPONSE_END_STATUS_E:
+	{
+		hal_response_end_status_t *resp_end_status =
+					(hal_response_end_status_t *)tx_tlv;
+
+		TXMON_HAL_STATUS(tx_ppdu_info, ppdu_timestamp) =
+			(resp_end_status->start_of_frame_timestamp_15_0 |
+			 (resp_end_status->start_of_frame_timestamp_31_16 << 16));
+		break;
+	}
+
+	case WIFITX_FES_STATUS_END_E:
+	{
+		hal_tx_fes_status_end_t *tx_fes_end =
+					(hal_tx_fes_status_end_t *)tx_tlv;
+
+		TXMON_HAL_STATUS(tx_ppdu_info, ppdu_timestamp) =
+			(tx_fes_end->start_of_frame_timestamp_15_0 |
+			 tx_fes_end->start_of_frame_timestamp_31_16 <<
+			 HAL_TX_LSB(TX_FES_STATUS_END,
+			 START_OF_FRAME_TIMESTAMP_31_16));
+		break;
+	}
+
+	case WIFITX_FES_STATUS_PROT_E:
+	{
+		hal_tx_fes_status_prot_t *fes_prot =
+			(hal_tx_fes_status_prot_t *)tx_tlv;
+
+		TXMON_HAL_STATUS(tx_ppdu_info, ppdu_timestamp) =
+			(fes_prot->start_of_frame_timestamp_15_0 |
+			fes_prot->start_of_frame_timestamp_31_16 << 15);
+		break;
+	}
+	}
+}
+#endif
 
 static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 {
@@ -1580,6 +2125,8 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 			hal_tx_set_ppe_cmn_config_9224;
 	hal_soc->ops->hal_tx_set_ppe_vp_entry =
 			hal_tx_set_ppe_vp_entry_9224;
+	hal_soc->ops->hal_ppeds_cfg_ast_override_map_reg =
+			hal_ppeds_cfg_ast_override_map_reg_9224;
 	hal_soc->ops->hal_tx_set_ppe_pri2tid =
 			hal_tx_set_ppe_pri2tid_map_9224;
 	hal_soc->ops->hal_tx_update_ppe_pri2tid =
@@ -1598,8 +2145,11 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_mon_hw_desc_get_mpdu_status =
 		hal_rx_mon_hw_desc_get_mpdu_status_be;
 	hal_soc->ops->hal_rx_get_tlv = hal_rx_get_tlv_9224;
-	hal_soc->ops->hal_rx_proc_phyrx_other_receive_info_tlv =
-				hal_rx_proc_phyrx_other_receive_info_tlv_9224;
+	hal_soc->ops->hal_rx_parse_eht_sig_hdr =
+				hal_rx_parse_eht_sig_hdr_9224;
+	hal_soc->ops->hal_rx_ru_info_details = hal_rx_ru_info_details_9224;
+	hal_soc->ops->hal_rx_proc_phyrx_all_sigb_tlv =
+					hal_rx_proc_phyrx_all_sigb_tlv_9224;
 
 	hal_soc->ops->hal_rx_dump_msdu_end_tlv = hal_rx_dump_msdu_end_tlv_9224;
 	hal_soc->ops->hal_rx_dump_mpdu_start_tlv =
@@ -1618,8 +2168,10 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 					hal_rx_link_desc_msdu0_ptr_9224;
 	hal_soc->ops->hal_reo_status_get_header =
 					hal_reo_status_get_header_9224;
+#ifdef WLAN_PKT_CAPTURE_RX_2_0
 	hal_soc->ops->hal_rx_status_get_tlv_info =
 					hal_rx_status_get_tlv_info_wrapper_be;
+#endif
 	hal_soc->ops->hal_rx_wbm_err_info_get =
 					hal_rx_wbm_err_info_get_generic_be;
 	hal_soc->ops->hal_tx_set_pcp_tid_map =
@@ -1652,9 +2204,7 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_get_mpdu_mac_ad4_valid =
 					hal_rx_get_mpdu_mac_ad4_valid_be;
 	hal_soc->ops->hal_rx_mpdu_start_sw_peer_id_get =
-		hal_rx_mpdu_start_sw_peer_id_get_be;
-	hal_soc->ops->hal_rx_tlv_peer_meta_data_get =
-		hal_rx_msdu_peer_meta_data_get_be;
+		hal_rx_mpdu_start_sw_peer_id_get_9224;
 	hal_soc->ops->hal_rx_mpdu_get_to_ds = hal_rx_mpdu_get_to_ds_be;
 	hal_soc->ops->hal_rx_mpdu_get_fr_ds = hal_rx_mpdu_get_fr_ds_be;
 	hal_soc->ops->hal_rx_get_mpdu_frame_control_valid =
@@ -1680,6 +2230,8 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_get_to_ds_flag = hal_rx_get_to_ds_flag_be;
 	hal_soc->ops->hal_rx_get_mac_addr2_valid =
 						hal_rx_get_mac_addr2_valid_be;
+	hal_soc->ops->hal_rx_flow_write_fse_metadata =
+					hal_rx_flow_write_fse_metadata_9224;
 	hal_soc->ops->hal_reo_config = hal_reo_config_9224;
 	hal_soc->ops->hal_rx_msdu_flow_idx_get = hal_rx_msdu_flow_idx_get_be;
 	hal_soc->ops->hal_rx_msdu_flow_idx_invalid =
@@ -1696,6 +2248,7 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 					hal_rx_msdu_get_flow_params_be;
 	hal_soc->ops->hal_rx_tlv_get_tcp_chksum = hal_rx_tlv_get_tcp_chksum_be;
 	hal_soc->ops->hal_rx_get_rx_sequence = hal_rx_get_rx_sequence_be;
+	hal_soc->ops->hal_rx_tlv_l3_type_get = hal_rx_tlv_l3_type_get_9224;
 
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
 	hal_soc->ops->hal_rx_get_bb_info = hal_rx_get_bb_info_9224;
@@ -1759,12 +2312,12 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_mpdu_get_addr4 = hal_rx_mpdu_get_addr4_be;
 	hal_soc->ops->hal_rx_hw_desc_get_ppduid_get =
 		hal_rx_hw_desc_get_ppduid_get_be;
-	hal_soc->ops->hal_rx_get_ppdu_id = hal_rx_get_ppdu_id_be;
 	hal_soc->ops->hal_rx_tlv_phy_ppdu_id_get =
 					hal_rx_attn_phy_ppdu_id_get_be;
 	hal_soc->ops->hal_rx_get_filter_category =
 						hal_rx_get_filter_category_be;
 #endif
+	hal_soc->ops->hal_rx_get_ppdu_id = hal_rx_get_ppdu_id_be;
 	hal_soc->ops->hal_rx_tlv_msdu_len_set =
 					hal_rx_msdu_start_msdu_len_set_be;
 	hal_soc->ops->hal_rx_tlv_sgi_get = hal_rx_tlv_sgi_get_be;
@@ -1777,12 +2330,19 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_tlv_first_mpdu_get = hal_rx_tlv_first_mpdu_get_be;
 	hal_soc->ops->hal_rx_tlv_get_is_decrypted =
 					hal_rx_tlv_get_is_decrypted_be;
-	hal_soc->ops->hal_rx_msdu_get_keyid = hal_rx_msdu_get_keyid_be;
-	hal_soc->ops->hal_rx_tlv_get_freq = hal_rx_tlv_get_freq_be;
+	hal_soc->ops->hal_rx_msdu_get_keyid = hal_rx_msdu_get_keyid_9224;
+	hal_soc->ops->hal_rx_tlv_get_freq = hal_rx_tlv_get_freq_9224;
+#ifdef CONFIG_WORD_BASED_TLV
+	hal_soc->ops->hal_rx_priv_info_set_in_tlv =
+			hal_rx_priv_info_set_in_tlv_9224;
+	hal_soc->ops->hal_rx_priv_info_get_from_tlv =
+			hal_rx_priv_info_get_from_tlv_9224;
+#else
 	hal_soc->ops->hal_rx_priv_info_set_in_tlv =
 			hal_rx_priv_info_set_in_tlv_be;
 	hal_soc->ops->hal_rx_priv_info_get_from_tlv =
 			hal_rx_priv_info_get_from_tlv_be;
+#endif
 	hal_soc->ops->hal_rx_pkt_hdr_get = hal_rx_pkt_hdr_get_be;
 	hal_soc->ops->hal_reo_setup = hal_reo_setup_9224;
 	hal_soc->ops->hal_reo_config_reo2ppe_dest_info = NULL;
@@ -1798,7 +2358,7 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 					hal_get_rx_max_ba_window_qcn9224;
 	hal_soc->ops->hal_get_reo_qdesc_size = hal_qcn9224_get_reo_qdesc_size;
 	/* TX MONITOR */
-#ifdef QCA_MONITOR_2_0_SUPPORT
+#ifdef WLAN_PKT_CAPTURE_TX_2_0
 	hal_soc->ops->hal_txmon_is_mon_buf_addr_tlv =
 				hal_txmon_is_mon_buf_addr_tlv_generic_be;
 	hal_soc->ops->hal_txmon_populate_packet_info =
@@ -1807,7 +2367,16 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 				hal_txmon_status_parse_tlv_generic_be;
 	hal_soc->ops->hal_txmon_status_get_num_users =
 				hal_txmon_status_get_num_users_generic_be;
-#endif /* QCA_MONITOR_2_0_SUPPORT */
+	hal_soc->ops->hal_txmon_get_frame_timestamp =
+				hal_txmon_get_frame_timestamp_qcn9224;
+#if defined(TX_MONITOR_WORD_MASK)
+	hal_soc->ops->hal_txmon_get_word_mask =
+				hal_txmon_get_word_mask_qcn9224;
+#else
+	hal_soc->ops->hal_txmon_get_word_mask =
+				hal_txmon_get_word_mask_generic_be;
+#endif /* TX_MONITOR_WORD_MASK */
+#endif /* WLAN_PKT_CAPTURE_TX_2_0 */
 	hal_soc->ops->hal_compute_reo_remap_ix0 = NULL;
 	hal_soc->ops->hal_tx_vdev_mismatch_routing_set =
 		hal_tx_vdev_mismatch_routing_set_generic_be;
@@ -1835,6 +2404,14 @@ static void hal_hw_txrx_ops_attach_qcn9224(struct hal_soc *hal_soc)
 					hal_get_tsf2_scratch_reg_qcn9224;
 	hal_soc->ops->hal_get_tqm_scratch_reg =
 					hal_get_tqm_scratch_reg_qcn9224;
+	hal_soc->ops->hal_tx_ring_halt_set = hal_tx_ppe2tcl_ring_halt_set_9224;
+	hal_soc->ops->hal_tx_ring_halt_reset =
+					hal_tx_ppe2tcl_ring_halt_reset_9224;
+	hal_soc->ops->hal_tx_ring_halt_poll =
+					hal_tx_ppe2tcl_ring_halt_done_9224;
+	hal_soc->ops->hal_tx_get_num_ppe_vp_search_idx_tbl_entries =
+			hal_tx_get_num_ppe_vp_search_idx_reg_entries_9224;
+	hal_soc->ops->hal_tx_ring_halt_get = hal_tx_ppe2tcl_ring_halt_get_9224;
 };
 
 /**

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2015-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -72,6 +72,39 @@ static int hif_rxthread_napi_poll(struct napi_struct *napi, int budget)
 	return 0;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
+/**
+ * hif_rx_thread_napi_get_netdev_ptr() - Get dummy netdev pointer
+ * @napii: qca_napi_info pointer
+ *
+ * Return: dummy netdev pointer
+ */
+static inline struct net_device *
+hif_rx_thread_napi_get_netdev_ptr(struct qca_napi_info *napii)
+{
+	return napii->rx_thread_netdev;
+}
+
+static inline void
+hif_rx_thread_napi_set_netdev_ptr(struct qca_napi_info *napii,
+				  struct net_device *nd)
+{
+	napii->rx_thread_netdev = nd;
+}
+#else
+static inline struct net_device *
+hif_rx_thread_napi_get_netdev_ptr(struct qca_napi_info *napii)
+{
+	return &napii->rx_thread_netdev;
+}
+
+static inline void
+hif_rx_thread_napi_set_netdev_ptr(struct qca_napi_info *napii,
+				  struct net_device *nd)
+{
+}
+#endif
+
 /**
  * hif_init_rx_thread_napi() - Initialize dummy Rx_thread NAPI
  * @napii: Handle to napi_info holding rx_thread napi
@@ -80,12 +113,13 @@ static int hif_rxthread_napi_poll(struct napi_struct *napi, int budget)
  */
 static void hif_init_rx_thread_napi(struct qca_napi_info *napii)
 {
-	struct qdf_net_if *nd = (struct qdf_net_if *)&napii->rx_thread_netdev;
+	struct net_device *nd = hif_rx_thread_napi_get_netdev_ptr(napii);
 
-	qdf_net_if_create_dummy_if(nd);
-	netif_napi_add(&napii->rx_thread_netdev, &napii->rx_thread_napi,
-		       hif_rxthread_napi_poll, 64);
-	napi_enable(&napii->rx_thread_napi);
+	qdf_net_if_create_dummy_if((struct qdf_net_if **)&nd);
+	hif_rx_thread_napi_set_netdev_ptr(napii, nd);
+	qdf_netif_napi_add(nd, &napii->rx_thread_napi,
+			   hif_rxthread_napi_poll, 64);
+	qdf_napi_enable(&napii->rx_thread_napi);
 }
 
 /**
@@ -96,7 +130,12 @@ static void hif_init_rx_thread_napi(struct qca_napi_info *napii)
  */
 static void hif_deinit_rx_thread_napi(struct qca_napi_info *napii)
 {
-	netif_napi_del(&napii->rx_thread_napi);
+	struct net_device *nd = hif_rx_thread_napi_get_netdev_ptr(napii);
+
+	qdf_napi_disable(&napii->rx_thread_napi);
+	qdf_netif_napi_del(&napii->rx_thread_napi);
+	qdf_net_if_destroy_dummy_if((struct qdf_net_if *)nd);
+	hif_rx_thread_napi_set_netdev_ptr(napii, NULL);
 }
 #else /* RECEIVE_OFFLOAD */
 static void hif_init_rx_thread_napi(struct qca_napi_info *napii)
@@ -108,14 +147,46 @@ static void hif_deinit_rx_thread_napi(struct qca_napi_info *napii)
 }
 #endif
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
+/**
+ * hif_napi_get_dummy_netdev_ptr() - Get dummy netdev pointer
+ * @napii: qca_napi_info pointer
+ *
+ * Return: dummy netdev pointer
+ */
+static inline struct net_device *
+hif_napi_get_dummy_netdev_ptr(struct qca_napi_info *napii)
+{
+	return napii->netdev;
+}
+
+static inline void
+hif_napi_set_dummy_netdev_ptr(struct qca_napi_info *napii,
+			      struct net_device *nd)
+{
+	napii->netdev = nd;
+}
+#else
+static inline struct net_device *
+hif_napi_get_dummy_netdev_ptr(struct qca_napi_info *napii)
+{
+	return &napii->netdev;
+}
+
+static inline void
+hif_napi_set_dummy_netdev_ptr(struct qca_napi_info *napii,
+			      struct net_device *nd)
+{
+}
+#endif
+
 /**
  * hif_napi_create() - creates the NAPI structures for a given CE
- * @hif    : pointer to hif context
- * @pipe_id: the CE id on which the instance will be created
- * @poll   : poll function to be used for this NAPI instance
- * @budget : budget to be registered with the NAPI instance
- * @scale  : scale factor on the weight (to scaler budget to 1000)
- * @flags  : feature flags
+ * @hif_ctx: pointer to hif context
+ * @poll: poll function to be used for this NAPI instance
+ * @budget: budget to be registered with the NAPI instance
+ * @scale: scale factor on the weight (to scaler budget to 1000)
+ * @flags: feature flags
  *
  * Description:
  *    Creates NAPI instances. This function is called
@@ -141,6 +212,7 @@ int hif_napi_create(struct hif_opaque_softc   *hif_ctx,
 	struct CE_state      *ce_state;
 	struct hif_softc *hif = HIF_GET_SOFTC(hif_ctx);
 	int    rc = 0;
+	struct net_device *dummy_netdev;
 
 	NAPI_DEBUG("-->(budget=%d, scale=%d)",
 		   budget, scale);
@@ -203,21 +275,24 @@ int hif_napi_create(struct hif_opaque_softc   *hif_ctx,
 		if (napii->irq < 0)
 			hif_warn("bad IRQ value for CE %d: %d", i, napii->irq);
 
-		qdf_net_if_create_dummy_if((struct qdf_net_if *)&napii->netdev);
+		dummy_netdev = hif_napi_get_dummy_netdev_ptr(napii);
+		qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_netdev);
+		hif_napi_set_dummy_netdev_ptr(napii, dummy_netdev);
 
 		NAPI_DEBUG("adding napi=%pK to netdev=%pK (poll=%pK, bdgt=%d)",
-			   &(napii->napi), &(napii->netdev), poll, budget);
-		netif_napi_add(&(napii->netdev), &(napii->napi), poll, budget);
+			   &napii->napi, dummy_netdev, poll, budget);
+		qdf_netif_napi_add(dummy_netdev, &napii->napi,
+				   poll, budget);
 
 		NAPI_DEBUG("after napi_add");
 		NAPI_DEBUG("napi=0x%pK, netdev=0x%pK",
-			   &(napii->napi), &(napii->netdev));
+			   &napii->napi, dummy_netdev);
 		NAPI_DEBUG("napi.dev_list.prev=0x%pK, next=0x%pK",
 			   napii->napi.dev_list.prev,
 			   napii->napi.dev_list.next);
 		NAPI_DEBUG("dev.napi_list.prev=0x%pK, next=0x%pK",
-			   napii->netdev.napi_list.prev,
-			   napii->netdev.napi_list.next);
+			   dummy_netdev->napi_list.prev,
+			   dummy_netdev->napi_list.next);
 
 		hif_init_rx_thread_napi(napii);
 		napii->lro_ctx = qdf_lro_init();
@@ -313,11 +388,10 @@ void hif_napi_rx_offld_flush_cb_deregister(struct hif_opaque_softc *hif_hdl)
 #endif /* RECEIVE_OFFLOAD */
 
 /**
- *
  * hif_napi_destroy() - destroys the NAPI structures for a given instance
- * @hif   : pointer to hif context
- * @ce_id : the CE id whose napi instance will be destroyed
- * @force : if set, will destroy even if entry is active (de-activates)
+ * @hif_ctx: pointer to hif context
+ * @id: the CE id whose napi instance will be destroyed
+ * @force: if set, will destroy even if entry is active (de-activates)
  *
  * Description:
  *    Destroy a given NAPI instance. This function is called
@@ -338,6 +412,7 @@ int hif_napi_destroy(struct hif_opaque_softc *hif_ctx,
 	uint8_t ce = NAPI_ID2PIPE(id);
 	int rc = 0;
 	struct hif_softc *hif = HIF_GET_SOFTC(hif_ctx);
+	struct net_device *dummy_nd;
 
 	NAPI_DEBUG("-->(id=%d, force=%d)", id, force);
 
@@ -365,7 +440,7 @@ int hif_napi_destroy(struct hif_opaque_softc *hif_ctx,
 
 		if (hif->napi_data.state == HIF_NAPI_CONF_UP) {
 			if (force) {
-				napi_disable(&(napii->napi));
+				qdf_napi_disable(&(napii->napi));
 				hif_debug("NAPI entry %d force disabled", id);
 				NAPI_DEBUG("NAPI %d force disabled", id);
 			} else {
@@ -374,18 +449,20 @@ int hif_napi_destroy(struct hif_opaque_softc *hif_ctx,
 			}
 		}
 		if (0 == rc) {
+			dummy_nd = hif_napi_get_dummy_netdev_ptr(napii);
 			NAPI_DEBUG("before napi_del");
 			NAPI_DEBUG("napi.dlist.prv=0x%pK, next=0x%pK",
 				  napii->napi.dev_list.prev,
 				  napii->napi.dev_list.next);
 			NAPI_DEBUG("dev.napi_l.prv=0x%pK, next=0x%pK",
-				   napii->netdev.napi_list.prev,
-				   napii->netdev.napi_list.next);
+				   dummy_nd->napi_list.prev,
+				   dummy_nd->napi_list.next);
 
 			qdf_lro_deinit(napii->lro_ctx);
-			netif_napi_del(&(napii->napi));
+			qdf_netif_napi_del(&(napii->napi));
 			hif_deinit_rx_thread_napi(napii);
-
+			qdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);
+			hif_napi_set_dummy_netdev_ptr(napii, NULL);
 			napid->ce_map &= ~(0x01 << ce);
 			napid->napis[ce] = NULL;
 			napii->scale  = 0;
@@ -429,9 +506,8 @@ void *hif_napi_get_lro_info(struct hif_opaque_softc *hif_hdl, int napi_id)
 #endif
 
 /**
- *
  * hif_napi_get_all() - returns the address of the whole HIF NAPI structure
- * @hif: pointer to hif context
+ * @hif_ctx: pointer to hif context
  *
  * Description:
  *    Returns the address of the whole structure
@@ -446,6 +522,26 @@ inline struct qca_napi_data *hif_napi_get_all(struct hif_opaque_softc *hif_ctx)
 	return &(hif->napi_data);
 }
 
+qdf_napi_struct *hif_get_dp_rx_napi(struct hif_opaque_softc *hif,
+				    uint8_t grp_id)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif);
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+	struct hif_exec_context *hif_ext_group;
+	struct hif_napi_exec_context *ctx;
+
+	if (unlikely(!hif))
+		QDF_ASSERT(hif); /* WARN */
+
+	if (qdf_unlikely(grp_id >= hif_state->hif_num_extgroup))
+		return NULL;
+
+	hif_ext_group = hif_state->hif_ext_group[grp_id];
+	ctx = hif_exec_get_napi(hif_ext_group);
+
+	return (qdf_napi_struct *)&ctx->napi;
+}
+
 struct qca_napi_info *hif_get_napi(int napi_id, struct qca_napi_data *napid)
 {
 	int id = NAPI_ID2PIPE(napi_id);
@@ -454,10 +550,9 @@ struct qca_napi_info *hif_get_napi(int napi_id, struct qca_napi_data *napid)
 }
 
 /**
- *
  * hif_napi_event() - reacts to events that impact NAPI
- * @hif : pointer to hif context
- * @evnt: event that has been detected
+ * @hif_ctx: pointer to hif context
+ * @event: event that has been detected
  * @data: more data regarding the event
  *
  * Description:
@@ -671,7 +766,7 @@ int hif_napi_event(struct hif_opaque_softc *hif_ctx, enum qca_napi_event event,
 					napi = &(napii->napi);
 					NAPI_DEBUG("%s: enabling NAPI %d",
 						   __func__, i);
-					napi_enable(napi);
+					qdf_napi_enable(napi);
 				}
 			}
 		} else {
@@ -682,7 +777,7 @@ int hif_napi_event(struct hif_opaque_softc *hif_ctx, enum qca_napi_event event,
 					napi = &(napii->napi);
 					NAPI_DEBUG("%s: disabling NAPI %d",
 						   __func__, i);
-					napi_disable(napi);
+					qdf_napi_disable(napi);
 					/* in case it is affined, remove it */
 					qdf_dev_set_irq_affinity(napii->irq,
 								 NULL);
@@ -700,8 +795,8 @@ qdf_export_symbol(hif_napi_event);
 
 /**
  * hif_napi_enabled() - checks whether NAPI is enabled for given ce or not
- * @hif: hif context
- * @ce : CE instance (or -1, to check if any CEs are enabled)
+ * @hif_ctx: hif context
+ * @ce: CE instance (or -1, to check if any CEs are enabled)
  *
  * Return: bool
  */
@@ -721,8 +816,8 @@ qdf_export_symbol(hif_napi_enabled);
 
 /**
  * hif_napi_created() - checks whether NAPI is created for given ce or not
- * @hif: hif context
- * @ce : CE instance
+ * @hif_ctx: hif context
+ * @ce: CE instance
  *
  * Return: bool
  */
@@ -741,7 +836,7 @@ qdf_export_symbol(hif_napi_created);
  * hif_napi_enable_irq() - enables bus interrupts after napi_complete
  *
  * @hif: hif context
- * @id : id of NAPI instance calling this (used to determine the CE)
+ * @id: id of NAPI instance calling this (used to determine the CE)
  *
  * Return: void
  */
@@ -752,10 +847,321 @@ inline void hif_napi_enable_irq(struct hif_opaque_softc *hif, int id)
 	hif_irq_enable(scn, NAPI_ID2PIPE(id));
 }
 
+#if defined(QCA_WIFI_WCN6450) && defined(HIF_LATENCY_PROFILE_ENABLE)
+/*
+ * hif_napi_latency_profile_start() - update the schedule start timestamp
+ *
+ * @scn: HIF context
+ * ce_id: Copyengine id
+ *
+ * Return: None
+ */
+static inline void hif_napi_latency_profile_start(struct hif_softc *scn,
+						  int ce_id)
+{
+	struct qca_napi_info *napii;
+
+	napii = scn->napi_data.napis[ce_id];
+	if (napii)
+		napii->tstamp = qdf_ktime_to_ms(qdf_ktime_get());
+}
+
+/*
+ * hif_napi_latency_profile_measure() - calculate the NAPI schedule latency
+ * and update histogram
+ *
+ * @napi_info: pointer to qca_napi_info for the napi instance
+ *
+ * Return: None
+ */
+static void hif_napi_latency_profile_measure(struct qca_napi_info *napi_info)
+{
+	int64_t cur_tstamp;
+	int64_t time_elapsed;
+
+	cur_tstamp = qdf_ktime_to_ms(qdf_ktime_get());
+
+	if (cur_tstamp > napi_info->tstamp)
+		time_elapsed = (cur_tstamp - napi_info->tstamp);
+	else
+		time_elapsed = ~0x0 - (napi_info->tstamp - cur_tstamp);
+
+	napi_info->tstamp = cur_tstamp;
+
+	if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_0_2)
+		napi_info->sched_latency_stats[0]++;
+	else if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_3_10)
+		napi_info->sched_latency_stats[1]++;
+	else if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_11_20)
+		napi_info->sched_latency_stats[2]++;
+	else if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_21_50)
+		napi_info->sched_latency_stats[3]++;
+	else if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_51_100)
+		napi_info->sched_latency_stats[4]++;
+	else if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_101_250)
+		napi_info->sched_latency_stats[5]++;
+	else if (time_elapsed <= HIF_SCHED_LATENCY_BUCKET_251_500)
+		napi_info->sched_latency_stats[6]++;
+	else
+		napi_info->sched_latency_stats[7]++;
+}
+
+static void hif_print_napi_latency_stats(struct qca_napi_info *napii, int ce_id)
+{
+	int i;
+	int64_t cur_tstamp;
+
+	const char time_str[HIF_SCHED_LATENCY_BUCKETS][15] =  {
+		"0-2   ms",
+		"3-10  ms",
+		"11-20 ms",
+		"21-50 ms",
+		"51-100 ms",
+		"101-250 ms",
+		"251-500 ms",
+		"> 500 ms"
+	};
+
+	cur_tstamp = qdf_ktime_to_ms(qdf_ktime_get());
+
+	QDF_TRACE(QDF_MODULE_ID_HIF, QDF_TRACE_LEVEL_INFO_HIGH,
+		  "Current timestamp: %lld", cur_tstamp);
+
+	QDF_TRACE(QDF_MODULE_ID_HIF, QDF_TRACE_LEVEL_INFO_HIGH,
+		  "ce id %d Last serviced timestamp: %lld",
+		  ce_id, napii->tstamp);
+
+	QDF_TRACE(QDF_MODULE_ID_HIF, QDF_TRACE_LEVEL_INFO_HIGH,
+		  "Latency Bucket     | Time elapsed");
+
+	for (i = 0; i < HIF_SCHED_LATENCY_BUCKETS; i++)
+		QDF_TRACE(QDF_MODULE_ID_HIF,
+			  QDF_TRACE_LEVEL_INFO_HIGH,
+			  "%s     |    %lld",
+			  time_str[i],
+			  napii->sched_latency_stats[i]);
+}
+#else
+static inline void
+hif_napi_latency_profile_start(struct hif_softc *scn, int ce_id)
+{
+}
+
+static inline void
+hif_napi_latency_profile_measure(struct qca_napi_info *napi_info)
+{
+}
+
+static inline void
+hif_print_napi_latency_stats(struct qca_napi_info *napii, int ce_id)
+{
+}
+#endif
+
+#ifdef QCA_WIFI_WCN6450
+#ifdef WLAN_FEATURE_RX_SOFTIRQ_TIME_LIMIT
+/**
+ * hif_napi_update_service_start_time() - Update NAPI poll start time
+ *
+ * @napi_info: per NAPI instance data structure
+ *
+ * The function is called at the beginning of a NAPI poll to record the poll
+ * start time.
+ *
+ * Return: None
+ */
+static inline void
+hif_napi_update_service_start_time(struct qca_napi_info *napi_info)
+{
+	napi_info->poll_start_time = qdf_time_sched_clock();
+}
+
+/**
+ * hif_napi_fill_poll_time_histogram() - fills poll time histogram for a NAPI
+ *
+ * @napi_info: per NAPI instance data structure
+ *
+ * The function is called at the end of a NAPI poll to calculate poll time
+ * buckets.
+ *
+ * Return: void
+ */
+static void hif_napi_fill_poll_time_histogram(struct qca_napi_info *napi_info)
+{
+	struct qca_napi_stat *napi_stat;
+	unsigned long long poll_time_ns;
+	uint32_t poll_time_us;
+	uint32_t bucket_size_us = 500;
+	uint32_t bucket;
+	uint32_t cpu_id = qdf_get_cpu();
+
+	poll_time_ns = qdf_time_sched_clock() - napi_info->poll_start_time;
+	poll_time_us = qdf_do_div(poll_time_ns, 1000);
+
+	napi_stat = &napi_info->stats[cpu_id];
+	if (poll_time_ns > napi_info->stats[cpu_id].napi_max_poll_time)
+		napi_info->stats[cpu_id].napi_max_poll_time = poll_time_ns;
+
+	bucket = poll_time_us / bucket_size_us;
+	if (bucket >= QCA_NAPI_NUM_BUCKETS)
+		bucket = QCA_NAPI_NUM_BUCKETS - 1;
+
+	++napi_stat->poll_time_buckets[bucket];
+}
+
+/*
+ * hif_get_poll_times_hist_str() - Get HIF poll times histogram string
+ * @stats: NAPI stats to get poll time buckets
+ * @buf: buffer to fill histogram string
+ * @buf_len: length of the buffer
+ *
+ * Return: void
+ */
+static void hif_get_poll_times_hist_str(struct qca_napi_stat *stats, char *buf,
+					uint8_t buf_len)
+{
+	int i;
+	int str_index = 0;
+
+	for (i = 0; i < QCA_NAPI_NUM_BUCKETS; i++)
+		str_index += qdf_scnprintf(buf + str_index, buf_len - str_index,
+					   "%u|", stats->poll_time_buckets[i]);
+}
+
+void hif_print_napi_stats(struct hif_opaque_softc *hif_ctx)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct qca_napi_info *napii;
+	struct qca_napi_stat *napi_stats;
+	int ce_id, cpu;
+
+	/*
+	 * Max value of uint_32 (poll_time_bucket) = 4294967295
+	 * Thus we need 10 chars + 1 space =11 chars for each bucket value.
+	 * +1 space for '\0'.
+	 */
+	char hist_str[(QCA_NAPI_NUM_BUCKETS * 11) + 1] = {'\0'};
+
+	QDF_TRACE(QDF_MODULE_ID_HIF, QDF_TRACE_LEVEL_INFO_HIGH,
+		  "NAPI[#]CPU[#] |scheds |polls  |comps  |dones  |t-lim  |max(us)|hist(500us buckets)");
+
+	for (ce_id = 0; ce_id < CE_COUNT_MAX; ce_id++) {
+		if (!hif_napi_enabled(hif_ctx, ce_id))
+			continue;
+
+		napii = scn->napi_data.napis[ce_id];
+		if (napii) {
+			for (cpu = 0; cpu < num_possible_cpus(); cpu++) {
+				napi_stats = &napii->stats[cpu];
+
+				 hif_get_poll_times_hist_str(napi_stats,
+							     hist_str,
+							     sizeof(hist_str));
+
+				if (napi_stats->napi_schedules != 0)
+					QDF_TRACE(QDF_MODULE_ID_HIF,
+						  QDF_TRACE_LEVEL_INFO_HIGH,
+						  "NAPI[%d]CPU[%d]: %7u %7u %7u %7u %7u %7llu %s",
+						  ce_id, cpu,
+						  napi_stats->napi_schedules,
+						  napi_stats->napi_polls,
+						  napi_stats->napi_completes,
+						  napi_stats->napi_workdone,
+						  napi_stats->time_limit_reached,
+						  qdf_do_div(napi_stats->napi_max_poll_time, 1000),
+						  hist_str);
+			}
+
+			hif_print_napi_latency_stats(napii, ce_id);
+		}
+	}
+}
+#else
+static inline void
+hif_napi_update_service_start_time(struct qca_napi_info *napi_info)
+{
+}
+
+static inline void
+hif_napi_fill_poll_time_histogram(struct qca_napi_info *napi_info)
+{
+}
+
+void hif_print_napi_stats(struct hif_opaque_softc *hif_ctx)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct qca_napi_info *napii;
+	struct qca_napi_stat *napi_stats;
+	int ce_id, cpu;
+
+	QDF_TRACE(QDF_MODULE_ID_HIF, QDF_TRACE_LEVEL_FATAL,
+		  "NAPI[#ctx]CPU[#] |schedules |polls |completes |workdone");
+
+	for (ce_id = 0; ce_id < CE_COUNT_MAX; ce_id++) {
+		if (!hif_napi_enabled(hif_ctx, ce_id))
+			continue;
+
+		napii = scn->napi_data.napis[ce_id];
+		if (napii) {
+			for (cpu = 0; cpu < num_possible_cpus(); cpu++) {
+				napi_stats = &napii->stats[cpu];
+
+				if (napi_stats->napi_schedules != 0)
+					QDF_TRACE(QDF_MODULE_ID_HIF,
+						  QDF_TRACE_LEVEL_FATAL,
+						  "NAPI[%2d]CPU[%d]: "
+						  "%7d %7d %7d %7d ",
+						  ce_id, cpu,
+						  napi_stats->napi_schedules,
+						  napi_stats->napi_polls,
+						  napi_stats->napi_completes,
+						  napi_stats->napi_workdone);
+			}
+
+			hif_print_napi_latency_stats(napii, ce_id);
+		}
+	}
+}
+#endif
+
+#ifdef HIF_LATENCY_PROFILE_ENABLE
+void hif_clear_napi_stats(struct hif_opaque_softc *hif_ctx)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct qca_napi_info *napii;
+	int ce_id;
+
+	for (ce_id = 0; ce_id < CE_COUNT_MAX; ce_id++) {
+		if (!hif_napi_enabled(hif_ctx, ce_id))
+			continue;
+
+		napii = scn->napi_data.napis[ce_id];
+		if (napii)
+			qdf_mem_set(napii->sched_latency_stats,
+				    sizeof(napii->sched_latency_stats), 0);
+	}
+}
+#else
+inline void hif_clear_napi_stats(struct hif_opaque_softc *hif_ctx)
+{
+}
+#endif /* HIF_LATENCY_PROFILE_ENABLE */
+
+#else
+static inline void
+hif_napi_update_service_start_time(struct qca_napi_info *napi_info)
+{
+}
+
+static inline void
+hif_napi_fill_poll_time_histogram(struct qca_napi_info *napi_info)
+{
+}
+#endif
 
 /**
  * hif_napi_schedule() - schedules napi, updates stats
- * @scn:  hif context
+ * @hif_ctx:  hif context
  * @ce_id: index of napi instance
  *
  * Return: false if napi didn't enable or already scheduled, otherwise true
@@ -773,7 +1179,7 @@ bool hif_napi_schedule(struct hif_opaque_softc *hif_ctx, int ce_id)
 		return false;
 	}
 
-	if (test_bit(NAPI_STATE_SCHED, &napii->napi.state)) {
+	if (qdf_atomic_test_bit(NAPI_STATE_SCHED, &napii->napi.state)) {
 		NAPI_DEBUG("napi scheduled, return");
 		qdf_atomic_dec(&scn->active_tasklet_cnt);
 		return false;
@@ -783,6 +1189,7 @@ bool hif_napi_schedule(struct hif_opaque_softc *hif_ctx, int ce_id)
 				 NULL, NULL, 0, 0);
 	napii->stats[cpu].napi_schedules++;
 	NAPI_DEBUG("scheduling napi %d (ce:%d)", napii->id, ce_id);
+	hif_napi_latency_profile_start(scn, ce_id);
 	napi_schedule(&(napii->napi));
 
 	return true;
@@ -857,7 +1264,8 @@ static void hif_napi_offld_flush_cb(struct qca_napi_info *napi_info)
 
 /**
  * hif_napi_poll() - NAPI poll routine
- * @napi  : pointer to NAPI struct as kernel holds it
+ * @hif_ctx: HIF context
+ * @napi: pointer to NAPI struct as kernel holds it
  * @budget:
  *
  * This is the body of the poll function.
@@ -897,6 +1305,9 @@ int hif_napi_poll(struct hif_opaque_softc *hif_ctx,
 
 	napi_info = (struct qca_napi_info *)
 		container_of(napi, struct qca_napi_info, napi);
+
+	hif_napi_update_service_start_time(napi_info);
+	hif_napi_latency_profile_measure(napi_info);
 
 	NAPI_DEBUG("%s -->(napi(%d, irq=%d), budget=%d)",
 		   __func__, napi_info->id, napi_info->irq, budget);
@@ -981,6 +1392,8 @@ int hif_napi_poll(struct hif_opaque_softc *hif_ctx,
 	hif_record_ce_desc_event(hif, NAPI_ID2PIPE(napi_info->id),
 				 NAPI_POLL_EXIT, NULL, NULL, normalized, 0);
 
+	hif_napi_fill_poll_time_histogram(napi_info);
+
 	NAPI_DEBUG("%s <--[normalized=%d]", __func__, normalized);
 	return normalized;
 out:
@@ -1007,10 +1420,8 @@ qdf_export_symbol(hif_update_napi_max_poll_time);
 
 #ifdef HIF_IRQ_AFFINITY
 /**
- *
  * hif_napi_update_yield_stats() - update NAPI yield related stats
- * @cpu_id: CPU ID for which stats needs to be updates
- * @ce_id: Copy Engine ID for which yield stats needs to be updates
+ * @ce_state: CE state structure
  * @time_limit_reached: indicates whether the time limit was reached
  * @rxpkt_thresh_reached: indicates whether rx packet threshold was reached
  *
@@ -1059,7 +1470,6 @@ void hif_napi_update_yield_stats(struct CE_state *ce_state,
 }
 
 /**
- *
  * hif_napi_stats() - display NAPI CPU statistics
  * @napid: pointer to qca_napi_data
  *
@@ -1106,6 +1516,10 @@ static void hnc_dump_cpus(struct qca_napi_data *napid)
 #else
 static void hnc_dump_cpus(struct qca_napi_data *napid) { /* no-op */ };
 #endif /* FEATURE_NAPI_DEBUG */
+
+#define HNC_MIN_CLUSTER 0
+#define HNC_MAX_CLUSTER 1
+
 /**
  * hnc_link_clusters() - partitions to cpu table into clusters
  * @napid: pointer to NAPI data
@@ -1126,8 +1540,6 @@ static void hnc_dump_cpus(struct qca_napi_data *napid) { /* no-op */ };
  * Return: 0 : OK
  *         !0: error (at least one of lil/big clusters could not be found)
  */
-#define HNC_MIN_CLUSTER 0
-#define HNC_MAX_CLUSTER 1
 static int hnc_link_clusters(struct qca_napi_data *napid)
 {
 	int rc = 0;
@@ -1303,8 +1715,8 @@ static void hnc_hotplug_unregister(struct hif_softc *hif_sc)
 }
 
 /**
- * hnc_install_tput() - installs a callback in the throughput detector
- * @register: !0 => register; =0: unregister
+ * hnc_tput_hook() - installs a callback in the throughput detector
+ * @install: !0 => install; =0: uninstall
  *
  * installs a callback to be called when wifi driver throughput (tx+rx)
  * crosses a threshold. Currently, we are using the same criteria as
@@ -1345,7 +1757,7 @@ static inline void record_sibling_cpumask(struct qca_napi_cpu *cpus, int i)
 
 /**
  * hif_napi_cpu_init() - initialization of irq affinity block
- * @ctx: pointer to qca_napi_data
+ * @hif: HIF context
  *
  * called by hif_napi_create, after the first instance is called
  * - builds napi_rss_cpus table from cpu topology
@@ -1413,6 +1825,7 @@ lab_rss_init:
 
 /**
  * hif_napi_cpu_deinit() - clean-up of irq affinity block
+ * @hif: HIF context
  *
  * called by hif_napi_destroy, when the last instance is removed
  * - uninstalls throughput and hotplug notifiers
@@ -1443,8 +1856,8 @@ int hif_napi_cpu_deinit(struct hif_opaque_softc *hif)
 /**
  * hncm_migrate_to() - migrates a NAPI to a CPU
  * @napid: pointer to NAPI block
- * @ce_id: CE_id of the NAPI instance
- * @didx : index in the CPU topology table for the CPU to migrate to
+ * @napi_ce: CE_id of the NAPI instance
+ * @didx: index in the CPU topology table for the CPU to migrate to
  *
  * Migrates NAPI (identified by the CE_id) to the destination core
  * Updates the napi_map of the destination entry
@@ -1486,7 +1899,7 @@ static int hncm_migrate_to(struct qca_napi_data *napid,
 /**
  * hncm_dest_cpu() - finds a destination CPU for NAPI
  * @napid: pointer to NAPI block
- * @act  : RELOCATE | COLLAPSE | DISPERSE
+ * @act: RELOCATE | COLLAPSE | DISPERSE
  *
  * Finds the designated destination for the next IRQ.
  * RELOCATE: translated to either COLLAPSE or DISPERSE based
@@ -1559,8 +1972,9 @@ retry_disperse:
 }
 /**
  * hif_napi_cpu_migrate() - migrate IRQs away
+ * @napid: pointer to NAPI block
  * @cpu: -1: all CPUs <n> specific CPU
- * @act: COLLAPSE | DISPERSE
+ * @action: COLLAPSE | DISPERSE
  *
  * Moves IRQs/NAPIs from specific or all CPUs (specified by @cpu) to eligible
  * cores. Eligible cores are:
@@ -1735,6 +2149,7 @@ out:
 	return rc;
 }
 
+static unsigned long napi_serialize_reqs;
 /**
  * hif_napi_serialize() - [de-]serialize NAPI operations
  * @hif:   context
@@ -1750,7 +2165,6 @@ out:
  * - at the end of the timer, check the current throughput state and
  *   implement it.
  */
-static unsigned long napi_serialize_reqs;
 int hif_napi_serialize(struct hif_opaque_softc *hif, int is_on)
 {
 	int rc = -EINVAL;

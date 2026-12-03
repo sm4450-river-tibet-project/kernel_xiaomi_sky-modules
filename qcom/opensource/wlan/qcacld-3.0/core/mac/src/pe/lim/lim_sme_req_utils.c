@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -275,6 +275,103 @@ lim_set_rs_nie_wp_aiefrom_sme_start_bss_req_message(struct mac_context *mac_ctx,
 	return true;
 }
 
+#ifdef WLAN_FEATURE_11BE_MLO
+uint32_t lim_populate_rnr_entry(struct mac_context *mac_ctx,
+				struct pe_session *session_entry,
+				uint8_t *ie)
+{
+	uint32_t rnr_ie_len;
+	uint16_t tbtt_count, tbtt_length, i = 0, fieldtype;
+	uint8_t *data;
+	uint32_t ret = DOT11F_UNKNOWN_IES;
+	struct neighbor_ap_info_field *neighbor_ap_info;
+
+	qdf_mem_zero(&session_entry->start_bss_rnr_ie[0],
+		     (sizeof(tDot11fIEreduced_neighbor_report) *
+		      MAX_NUM_RNR_ENTRY));
+
+	if (!ie) {
+		pe_debug("remove rnrie");
+		return 0;
+	}
+	rnr_ie_len = ie[TAG_LEN_POS];
+	data = ie + MIN_IE_LEN;
+
+	while ((data < (ie + rnr_ie_len + MIN_IE_LEN)) &&
+	       i < MAX_NUM_RNR_ENTRY) {
+		neighbor_ap_info = (struct neighbor_ap_info_field *)data;
+
+		tbtt_count = neighbor_ap_info->tbtt_header.tbtt_info_count;
+		tbtt_length = neighbor_ap_info->tbtt_header.tbtt_info_length;
+		fieldtype = neighbor_ap_info->tbtt_header.tbbt_info_fieldtype;
+
+		pe_debug("chan %d, opclass %d tbtt_cnt %d, tbtt_len %d, fieldtype %d",
+			 neighbor_ap_info->channel_number,
+			 neighbor_ap_info->operating_class,
+			 tbtt_count, tbtt_length, fieldtype);
+
+		if (tbtt_count) {
+			pe_debug("Not support MBSSID case or rnr content wrong");
+			ret = DOT11F_UNKNOWN_IES;
+			return ret;
+		}
+
+		ret = dot11f_unpack_ie_reduced_neighbor_report(mac_ctx,
+							       data,
+							       (sizeof(struct neighbor_ap_info_field) +
+								tbtt_length),
+							       &session_entry->start_bss_rnr_ie[i],
+							       false);
+		if (!DOT11F_SUCCEEDED(ret)) {
+			pe_err("unpack failed, ret: %d", ret);
+			return ret;
+		}
+		data += sizeof(struct neighbor_ap_info_field) + tbtt_length;
+		i++;
+	}
+	return ret;
+}
+
+bool
+lim_set_rnr_ie_from_start_bss_req(struct mac_context *mac_ctx,
+				  struct ssirrnrie *rnr_ie,
+				  struct pe_session *session)
+{
+	uint32_t ret;
+
+	if (!rnr_ie->length)
+		return true;
+
+	if (rnr_ie->rnriedata[ID_POS] !=
+	    WLAN_ELEMID_REDUCED_NEIGHBOR_REPORT) {
+		pe_debug("EID: %d is not rnr", rnr_ie->rnriedata[ID_POS]);
+		return false;
+	}
+	/* Check validity of RNR IE */
+	if (rnr_ie->rnriedata[TAG_LEN_POS] < SIR_MAC_RSN_IE_MIN_LENGTH) {
+		pe_debug("invalid RNR IE len: %d",
+			 rnr_ie->rnriedata[TAG_LEN_POS]);
+		return false;
+	}
+
+	ret = lim_populate_rnr_entry(mac_ctx, session,
+				     &rnr_ie->rnriedata[ID_POS]);
+	if (!DOT11F_SUCCEEDED(ret))
+		return false;
+
+	return true;
+}
+
+#else
+bool
+lim_set_rnr_ie_from_start_bss_req(struct mac_context *mac_ctx,
+				  struct ssirrnrie *rnr_ie,
+				  struct pe_session *session)
+{
+	return false;
+}
+#endif
+
 bool lim_is_sme_start_bss_req_valid(struct mac_context *mac_ctx,
 				    struct start_bss_config *start_bss_req,
 				    enum bss_type bss_type)
@@ -390,103 +487,3 @@ bool lim_is_sme_deauth_req_valid(struct mac_context *mac,
 
 	return true;
 } /*** end lim_is_sme_deauth_req_valid() ***/
-
-bool lim_is_sme_set_context_req_valid(struct mac_context *mac,
-				      struct set_context_req *set_context_req)
-{
-	uint8_t i = 0;
-	uint8_t valid = true;
-	tpSirKeys key = set_context_req->keyMaterial.key;
-
-	if ((set_context_req->keyMaterial.edType != eSIR_ED_WEP40) &&
-	    (set_context_req->keyMaterial.edType != eSIR_ED_WEP104) &&
-	    (set_context_req->keyMaterial.edType != eSIR_ED_NONE) &&
-#ifdef FEATURE_WLAN_WAPI
-	    (set_context_req->keyMaterial.edType != eSIR_ED_WPI) &&
-#endif
-	    !set_context_req->keyMaterial.numKeys) {
-		/**
-		 * No keys present in case of TKIP or CCMP
-		 * Log error.
-		 */
-		pe_warn("No keys present in SME_SETCONTEXT_REQ for edType: %d",
-			set_context_req->keyMaterial.edType);
-
-		valid = false;
-		goto end;
-	}
-
-	if (set_context_req->keyMaterial.numKeys &&
-	    (set_context_req->keyMaterial.edType == eSIR_ED_NONE)) {
-		/**
-		 * Keys present in case of no ED policy
-		 * Log error.
-		 */
-		pe_warn("Keys present in SME_SETCONTEXT_REQ for edType: %d",
-			set_context_req->keyMaterial.edType);
-
-		valid = false;
-		goto end;
-	}
-
-	if (set_context_req->keyMaterial.edType >= eSIR_ED_NOT_IMPLEMENTED) {
-		/**
-		 * Invalid edType in the message
-		 * Log error.
-		 */
-		pe_warn("Invalid edType: %d in SME_SETCONTEXT_REQ",
-			set_context_req->keyMaterial.edType);
-
-		valid = false;
-		goto end;
-	} else if (set_context_req->keyMaterial.edType > eSIR_ED_NONE) {
-		bool privacy;
-
-		privacy = mac->mlme_cfg->wep_params.is_privacy_enabled;
-
-		if (!privacy) {
-			/**
-			 * Privacy is not enabled
-			 * In order to allow mixed mode for Guest access
-			 * allow BSS creation/join with no Privacy capability
-			 * yet advertising WPA IE
-			 */
-			pe_debug("Privacy is not enabled, yet non-None EDtype: %d in SME_SETCONTEXT_REQ",
-				       set_context_req->keyMaterial.edType);
-		}
-	}
-
-	for (i = 0; i < set_context_req->keyMaterial.numKeys; i++) {
-		if (((set_context_req->keyMaterial.edType == eSIR_ED_WEP40) &&
-		     (key->keyLength != 5)) ||
-		    ((set_context_req->keyMaterial.edType == eSIR_ED_WEP104) &&
-		     (key->keyLength != 13)) ||
-		    ((set_context_req->keyMaterial.edType == eSIR_ED_TKIP) &&
-		     (key->keyLength != 32)) ||
-#ifdef FEATURE_WLAN_WAPI
-		    ((set_context_req->keyMaterial.edType == eSIR_ED_WPI) &&
-		     (key->keyLength != 32)) ||
-#endif
-		    ((set_context_req->keyMaterial.edType == eSIR_ED_GCMP) &&
-		     (key->keyLength != 16)) ||
-		    ((set_context_req->keyMaterial.edType == eSIR_ED_GCMP_256) &&
-		     (key->keyLength != 32)) ||
-		    ((set_context_req->keyMaterial.edType == eSIR_ED_CCMP) &&
-		     (key->keyLength != 16))) {
-			/**
-			 * Invalid key length for a given ED type
-			 * Log error.
-			 */
-			pe_warn("Invalid keyLength: %d for edType: %d in SME_SETCONTEXT_REQ",
-				key->keyLength,
-				set_context_req->keyMaterial.edType);
-
-			valid = false;
-			goto end;
-		}
-		key++;
-	}
-
-end:
-	return valid;
-} /*** end lim_is_sme_set_context_req_valid() ***/

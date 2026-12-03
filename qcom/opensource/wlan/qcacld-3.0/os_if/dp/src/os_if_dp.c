@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -32,6 +32,11 @@
 #include <net/netevent.h>
 #include "wlan_osif_request_manager.h"
 #include <ol_defines.h>
+#include <os_if_dp_stc.h>
+
+#ifdef FEATURE_DIRECT_LINK
+#include <linux/remoteproc/qcom_rproc.h>
+#endif
 
 /*
  * define short names for the global vendor params
@@ -168,9 +173,11 @@ void osif_dp_send_tcp_param_update_event(struct wlan_objmgr_psoc *psoc,
 	bool tcp_del_ack_ind_enabled = false;
 	bool tcp_adv_win_scl_enabled = false;
 	enum wlan_tp_level next_tp_level = WLAN_SVC_TP_NONE;
+	enum qca_nl80211_vendor_subcmds_index index =
+		QCA_NL80211_VENDOR_SUBCMD_THROUGHPUT_CHANGE_EVENT_INDEX;
 
 	event_len = sizeof(uint8_t) + sizeof(uint8_t) + NLMSG_HDRLEN;
-	pdev = wlan_objmgr_get_pdev_by_id(psoc, 0, WLAN_OSIF_ID);
+	pdev = wlan_objmgr_get_pdev_by_id(psoc, 0, WLAN_DP_ID);
 	if (!pdev)
 		return;
 
@@ -207,15 +214,12 @@ void osif_dp_send_tcp_param_update_event(struct wlan_objmgr_psoc *psoc,
 		return;
 	}
 
-	vendor_event =
-	cfg80211_vendor_event_alloc(
-			os_priv->wiphy,
-			NULL, event_len,
-			QCA_NL80211_VENDOR_SUBCMD_THROUGHPUT_CHANGE_EVENT_INDEX,
-			GFP_KERNEL);
+	vendor_event = wlan_cfg80211_vendor_event_alloc(os_priv->wiphy,
+							NULL, event_len,
+							index, GFP_KERNEL);
 
 	if (!vendor_event) {
-		dp_err("cfg80211_vendor_event_alloc failed");
+		dp_err("wlan_cfg80211_vendor_event_alloc failed");
 		wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
 		return;
 	}
@@ -259,14 +263,14 @@ void osif_dp_send_tcp_param_update_event(struct wlan_objmgr_psoc *psoc,
 		 WIN_SCALE_LOW : WIN_SCALE_HI))))
 		goto tcp_param_change_nla_failed;
 
-	cfg80211_vendor_event(vendor_event, GFP_KERNEL);
+	wlan_cfg80211_vendor_event(vendor_event, GFP_KERNEL);
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
 	return;
 
 tcp_param_change_nla_failed:
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
 	dp_err("nla_put api failed");
-	kfree_skb(vendor_event);
+	wlan_cfg80211_vendor_free_skb(vendor_event);
 }
 #else
 static
@@ -333,6 +337,7 @@ osif_dp_process_mic_error(struct dp_mic_error_info *info,
 				     info->key_id,
 				     info->tsc,
 				     GFP_KERNEL);
+	osif_vdev_sync_op_stop(vdev_sync);
 }
 
 
@@ -1040,7 +1045,7 @@ int osif_dp_get_nud_stats(struct wiphy *wiphy,
 	ucfg_dp_set_nud_stats_cb(psoc, osif_request_cookie(request));
 
 	arp_stats_params.pkt_type = WLAN_NUD_STATS_ARP_PKT_TYPE;
-	arp_stats_params.vdev_id = ucfg_dp_get_intf_id(vdev);
+	arp_stats_params.vdev_id = ucfg_dp_get_link_id(vdev);
 
 	/* send NUD failure event only when ARP tracking is enabled. */
 	if (ucfg_dp_nud_fail_data_stall_evt_enabled() &&
@@ -1076,10 +1081,10 @@ int osif_dp_get_nud_stats(struct wiphy *wiphy,
 		goto exit;
 	}
 
-	skb = cfg80211_vendor_cmd_alloc_reply_skb(wiphy,
-						  WLAN_NUD_STATS_LEN);
+	skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(wiphy,
+						       WLAN_NUD_STATS_LEN);
 	if (!skb) {
-		dp_err("cfg80211_vendor_cmd_alloc_reply_skb failed");
+		dp_err("wlan_cfg80211_vendor_cmd_alloc_reply_skb failed");
 		err = -ENOMEM;
 		goto exit;
 	}
@@ -1101,7 +1106,7 @@ int osif_dp_get_nud_stats(struct wiphy *wiphy,
 	    nla_put_u16(skb, RSP_COUNT_OUT_OF_ORDER_DROP,
 			arp_stats->rx_host_drop_reorder)) {
 		dp_err("nla put fail");
-		kfree_skb(skb);
+		wlan_cfg80211_vendor_free_skb(skb);
 		err = -EINVAL;
 		goto exit;
 	}
@@ -1120,7 +1125,7 @@ int osif_dp_get_nud_stats(struct wiphy *wiphy,
 		}
 	}
 
-	cfg80211_vendor_cmd_reply(skb);
+	wlan_cfg80211_vendor_cmd_reply(skb);
 exit:
 	ucfg_dp_clear_nud_stats_cb(psoc);
 	osif_request_put(request);
@@ -1207,7 +1212,7 @@ int osif_dp_set_nud_stats(struct wiphy *wiphy,
 
 	dp_info("STATS_SET_START Received flag %d!", arp_stats_params.flag);
 
-	arp_stats_params.vdev_id = ucfg_dp_get_intf_id(vdev);
+	arp_stats_params.vdev_id = ucfg_dp_get_link_id(vdev);
 
 	if (QDF_STATUS_SUCCESS !=
 	    ucfg_dp_req_set_arp_stats(psoc, &arp_stats_params)) {
@@ -1216,6 +1221,142 @@ int osif_dp_set_nud_stats(struct wiphy *wiphy,
 	}
 	return err;
 }
+
+#ifdef FEATURE_DIRECT_LINK
+/*
+ * osif_dp_lpass_ssr_cb() - DP LPASS SSR notifier callback
+ * @nb: pointer to notifier block
+ * @event: remote proc event
+ * @data: pointer to ssr notify data
+ *
+ * Return: notifier block return codes
+ */
+static int osif_dp_lpass_ssr_cb(struct notifier_block *nb, unsigned long event,
+				void *data)
+{
+	struct osif_dp_lpass_ssr_nb_params *dp_lpass_ssr_nb_param;
+	struct qcom_ssr_notify_data *notify_data = data;
+	qdf_device_t qdf_dev;
+	struct osif_psoc_sync *psoc_sync;
+	int err;
+
+	dp_lpass_ssr_nb_param =
+			qdf_container_of(nb,
+					 struct osif_dp_lpass_ssr_nb_params,
+					 dp_lpass_ssr_nb);
+
+	qdf_dev = wlan_psoc_get_qdf_dev(dp_lpass_ssr_nb_param->psoc);
+	err = osif_psoc_sync_op_start(qdf_dev->dev, &psoc_sync);
+	if (err)
+		return NOTIFY_DONE;
+
+	switch (event) {
+	case QCOM_SSR_BEFORE_SHUTDOWN:
+		dp_info("LPASS before shutdown event received - crashed:%u",
+			notify_data->crashed);
+
+		if (notify_data->crashed)
+			ucfg_dp_direct_link_handle_lpass_ssr_notif(dp_lpass_ssr_nb_param->psoc);
+		break;
+	case QCOM_SSR_AFTER_SHUTDOWN:
+	case QCOM_SSR_BEFORE_POWERUP:
+	case QCOM_SSR_AFTER_POWERUP:
+	default:
+		break;
+	}
+	osif_psoc_sync_op_stop(psoc_sync);
+
+	return NOTIFY_OK;
+}
+
+static struct osif_dp_lpass_ssr_nb_params dp_lpass_ssr_nb_params = {
+	.dp_lpass_ssr_nb.notifier_call = osif_dp_lpass_ssr_cb
+};
+
+/*
+ * osif_dp_register_lpass_ssr_notifier() - Register LPASS SSR notifier
+ * @psoc: psoc handle
+ *
+ * Return: QDF status
+ */
+static QDF_STATUS
+osif_dp_register_lpass_ssr_notifier(struct wlan_objmgr_psoc *psoc)
+{
+	void *ssr_notif_handle;
+
+	dp_lpass_ssr_nb_params.psoc = psoc;
+
+	/*
+	 * qcom_register_ssr_notifier internally uses
+	 * srcu_notifier_chain_register so blocking calls are allowed in the
+	 * notifier call.
+	 */
+	ssr_notif_handle =
+	    qcom_register_ssr_notifier("lpass",
+				       &dp_lpass_ssr_nb_params.dp_lpass_ssr_nb);
+	if (IS_ERR_OR_NULL(ssr_notif_handle)) {
+		dp_err("LPASS SSR notifier registration failed");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return ucfg_dp_set_lpass_ssr_notif_hdl(psoc, ssr_notif_handle);
+}
+
+/*
+ * osif_dp_unregister_lpass_ssr_notifier() - Unregister LPASS SSR notifier
+ * @psoc: psoc handle
+ *
+ * Return: None
+ */
+static void
+osif_dp_unregister_lpass_ssr_notifier(struct wlan_objmgr_psoc *psoc)
+{
+	void *ssr_notif_handle = ucfg_dp_get_lpass_ssr_notif_hdl(psoc);
+	int ret;
+
+	ret =
+	  qcom_unregister_ssr_notifier(ssr_notif_handle,
+				       &dp_lpass_ssr_nb_params.dp_lpass_ssr_nb);
+	if (ret)
+		dp_err("LPASS SSR notifier unregister failed %d", ret);
+
+	dp_lpass_ssr_nb_params.psoc = NULL;
+	ucfg_dp_set_lpass_ssr_notif_hdl(psoc, NULL);
+}
+
+/*
+ * osif_dp_register_direct_link_callbacks() - Register direct link related
+ *  osif callbacks
+ * @cb_obj: callback object
+ *
+ * Return: None
+ */
+static inline void
+osif_dp_register_direct_link_callbacks(struct wlan_dp_psoc_callbacks *cb_obj)
+{
+	cb_obj->dp_register_lpass_ssr_notifier =
+				osif_dp_register_lpass_ssr_notifier;
+	cb_obj->dp_unregister_lpass_ssr_notifier =
+				osif_dp_unregister_lpass_ssr_notifier;
+}
+#else
+static inline QDF_STATUS
+osif_dp_register_lpass_ssr_notifier(struct wlan_objmgr_psoc *psoc)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+osif_dp_unregister_lpass_ssr_notifier(struct wlan_objmgr_psoc *psoc)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline void
+osif_dp_register_direct_link_callbacks(struct wlan_dp_psoc_callbacks *cb_obj)
+{
+}
+#endif
 
 /*
  * os_if_dp_register_event_handler() - Register osif event handler
@@ -1241,6 +1382,8 @@ void os_if_dp_register_hdd_callbacks(struct wlan_objmgr_psoc *psoc,
 	cb_obj->os_if_dp_nud_stats_info = os_if_dp_nud_stats_info;
 	cb_obj->osif_dp_process_mic_error = osif_dp_process_mic_error;
 	os_if_dp_register_txrx_callbacks(cb_obj);
+	osif_dp_register_direct_link_callbacks(cb_obj);
+	osif_dp_register_stc_callbacks(cb_obj);
 
 	ucfg_dp_register_hdd_callbacks(psoc, cb_obj);
 	os_if_dp_register_event_handler(psoc);

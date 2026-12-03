@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -54,9 +54,9 @@
 
 /**
  * hdd_vendor_scan_callback() - Scan completed callback event
- * @hddctx: HDD context
- * @req : Scan request
- * @aborted : true scan aborted false scan success
+ * @adapter: HDD adapter
+ * @req: Scan request
+ * @aborted: true scan aborted false scan success
  *
  * This function sends scan completed callback event to NL.
  *
@@ -72,6 +72,8 @@ static void hdd_vendor_scan_callback(struct hdd_adapter *adapter,
 	int i;
 	uint8_t scan_status;
 	uint64_t cookie;
+	enum qca_nl80211_vendor_subcmds_index index =
+		QCA_NL80211_VENDOR_SUBCMD_SCAN_DONE_INDEX;
 
 	hdd_enter();
 
@@ -80,11 +82,10 @@ static void hdd_vendor_scan_callback(struct hdd_adapter *adapter,
 		qdf_mem_free(req);
 		return;
 	}
-	skb = cfg80211_vendor_event_alloc(hddctx->wiphy, &(adapter->wdev),
-			SCAN_DONE_EVENT_BUF_SIZE + 4 + NLMSG_HDRLEN,
-			QCA_NL80211_VENDOR_SUBCMD_SCAN_DONE_INDEX,
-			GFP_KERNEL);
-
+	skb = wlan_cfg80211_vendor_event_alloc(hddctx->wiphy, &adapter->wdev,
+					       SCAN_DONE_EVENT_BUF_SIZE +
+					       4 + NLMSG_HDRLEN,
+					       index, GFP_KERNEL);
 	if (!skb) {
 		hdd_err("skb alloc failed");
 		qdf_mem_free(req);
@@ -137,13 +138,13 @@ static void hdd_vendor_scan_callback(struct hdd_adapter *adapter,
 		hdd_err("Failed to add scan status");
 		goto nla_put_failure;
 	}
-	cfg80211_vendor_event(skb, GFP_KERNEL);
+	wlan_cfg80211_vendor_event(skb, GFP_KERNEL);
 	hdd_info("scan complete event sent to NL");
 	qdf_mem_free(req);
 	return;
 
 nla_put_failure:
-	kfree_skb(skb);
+	wlan_cfg80211_vendor_free_skb(skb);
 	qdf_mem_free(req);
 }
 
@@ -428,8 +429,8 @@ wlan_hdd_enqueue_blocked_scan_request(struct net_device *dev,
 
 /**
  * __wlan_hdd_cfg80211_scan() - API to process cfg80211 scan request
+ * @link_info: Pointer of hdd link info
  * @wiphy: Pointer to wiphy
- * @dev: Pointer to net device
  * @request: Pointer to scan request
  * @source: scan request source(NL/Vendor scan)
  *
@@ -438,7 +439,8 @@ wlan_hdd_enqueue_blocked_scan_request(struct net_device *dev,
  *
  * Return: 0 for success, non zero for failure
  */
-static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
+static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
+				    struct wiphy *wiphy,
 				    struct cfg80211_scan_request *request,
 				    uint8_t source)
 {
@@ -448,6 +450,7 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 	int status;
 	struct hdd_scan_info *scan_info = NULL;
 	struct hdd_adapter *con_sap_adapter;
+	struct hdd_ap_ctx *ap_ctx;
 	qdf_freq_t con_dfs_ch_freq;
 	uint8_t curr_vdev_id;
 	enum scan_reject_states curr_reason;
@@ -458,6 +461,9 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 	QDF_STATUS qdf_status;
 	bool enable_connected_scan;
 	enum phy_ch_width con_dfs_ch_width;
+	uint8_t sta_vdev_id = WLAN_INVALID_VDEV_ID;
+	uint8_t dfs_sta_vdev_id;
+	enum hw_mode_bandwidth dfs_sta_ch_width;
 
 	if (cds_is_fw_down()) {
 		hdd_err("firmware is down, scan cmd cannot be processed");
@@ -469,7 +475,7 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 		return -EINVAL;
 	}
 
-	if (wlan_hdd_validate_vdev_id(adapter->vdev_id))
+	if (wlan_hdd_validate_vdev_id(link_info->vdev_id))
 		return -EINVAL;
 
 	status = wlan_hdd_validate_context(hdd_ctx);
@@ -478,9 +484,10 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 
 	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
 		   TRACE_CODE_HDD_CFG80211_SCAN,
-		   adapter->vdev_id, request->n_channels);
+		   link_info->vdev_id, request->n_channels);
 
-	if (!sme_is_session_id_valid(hdd_ctx->mac_handle, adapter->vdev_id))
+	if (!sme_is_session_id_valid(hdd_ctx->mac_handle,
+				     link_info->vdev_id))
 		return -EINVAL;
 
 	qdf_status = ucfg_mlme_get_self_recovery(hdd_ctx->psoc, &self_recovery);
@@ -491,7 +498,8 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 
 	enable_connected_scan = ucfg_scan_is_connected_scan_enabled(
 							hdd_ctx->psoc);
-	if (hdd_cm_is_vdev_associated(adapter) && !enable_connected_scan) {
+	if (!enable_connected_scan &&
+	    hdd_cm_is_vdev_associated(link_info)) {
 		hdd_info("enable_connected_scan is false, Aborting scan");
 		if (wlan_hdd_enqueue_blocked_scan_request(dev, request, source))
 			return -EAGAIN;
@@ -516,17 +524,16 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 
 	con_sap_adapter = hdd_get_con_sap_adapter(adapter, true);
 	if (con_sap_adapter) {
-		con_dfs_ch_freq =
-			con_sap_adapter->session.ap.sap_config.chan_freq;
-		con_dfs_ch_width =
-		      con_sap_adapter->session.ap.sap_config.ch_params.ch_width;
+		ap_ctx = WLAN_HDD_GET_AP_CTX_PTR(con_sap_adapter->deflink);
+		con_dfs_ch_freq = ap_ctx->sap_config.chan_freq;
+		con_dfs_ch_width = ap_ctx->sap_config.ch_params.ch_width;
 		if (con_dfs_ch_freq == AUTO_CHANNEL_SELECT)
-			con_dfs_ch_freq =
-				con_sap_adapter->session.ap.operating_chan_freq;
+			con_dfs_ch_freq = ap_ctx->operating_chan_freq;
 
 		if (!policy_mgr_is_hw_dbs_capable(hdd_ctx->psoc) &&
-		    !policy_mgr_is_sta_sap_scc_allowed_on_dfs_chan(
-		    hdd_ctx->psoc) &&
+		    !policy_mgr_is_sta_present_on_freq(
+					hdd_ctx->psoc, &dfs_sta_vdev_id,
+					con_dfs_ch_freq, &dfs_sta_ch_width) &&
 		    (wlan_reg_is_dfs_for_freq(hdd_ctx->pdev, con_dfs_ch_freq) ||
 		    (wlan_reg_is_5ghz_ch_freq(con_dfs_ch_freq) &&
 		     con_dfs_ch_width == CH_WIDTH_160MHZ))) {
@@ -642,13 +649,26 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 		}
 	}
 
-	if (QDF_P2P_CLIENT_MODE == adapter->device_mode ||
-	    QDF_P2P_DEVICE_MODE == adapter->device_mode) {
+	if ((QDF_P2P_CLIENT_MODE == adapter->device_mode ||
+	     QDF_P2P_DEVICE_MODE == adapter->device_mode) &&
+	    !ucfg_nan_is_sta_p2p_ndp_supported(hdd_ctx->psoc)) {
 		/* Disable NAN Discovery if enabled */
 		ucfg_nan_disable_concurrency(hdd_ctx->psoc);
 	}
 
-	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_OSIF_SCAN_ID);
+	if (adapter->device_mode == QDF_P2P_DEVICE_MODE &&
+	    ucfg_p2p_is_sta_vdev_usage_allowed_for_p2p_dev(
+							hdd_ctx->psoc)) {
+		params.opmode = QDF_P2P_DEVICE_MODE;
+		sta_vdev_id = ucfg_p2p_psoc_priv_get_sta_vdev_id(hdd_ctx->psoc);
+		vdev = wlan_hdd_get_sta_vdev_for_p2p_dev(hdd_ctx->psoc,
+							 sta_vdev_id,
+							 WLAN_OSIF_SCAN_ID);
+	} else {
+		vdev = hdd_objmgr_get_vdev_by_user(link_info,
+						   WLAN_OSIF_SCAN_ID);
+	}
+
 	if (!vdev) {
 		status = -EINVAL;
 		goto error;
@@ -672,6 +692,15 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("Failed to get unicast probe req ra cfg");
 
+	params.mld_id = ucfg_mlme_get_eht_mld_id(hdd_ctx->psoc);
+	hdd_debug("MLD ID: %d", params.mld_id);
+
+	if (cds_is_10_mhz_enabled())
+		params.half_rate = true;
+
+	if (cds_is_5_mhz_enabled())
+		params.quarter_rate = true;
+
 	status = wlan_cfg80211_scan(vdev, request, &params);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_SCAN_ID);
 error:
@@ -686,7 +715,6 @@ error:
 /**
  * wlan_hdd_cfg80211_scan() - API to process cfg80211 scan request
  * @wiphy: Pointer to wiphy
- * @dev: Pointer to net device
  * @request: Pointer to scan request
  *
  * This API responds to scan trigger and update cfg80211 scan database
@@ -699,12 +727,15 @@ int wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
+	struct net_device *dev = request->wdev->netdev;
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 
 	errno = osif_vdev_sync_op_start(request->wdev->netdev, &vdev_sync);
 	if (errno)
 		return errno;
 
-	errno = __wlan_hdd_cfg80211_scan(wiphy, request, NL_SCAN);
+	errno = __wlan_hdd_cfg80211_scan(adapter->deflink, wiphy,
+					 request, NL_SCAN);
 
 	osif_vdev_sync_op_stop(vdev_sync);
 
@@ -757,8 +788,10 @@ static int wlan_hdd_send_scan_start_event(struct wiphy *wiphy,
 {
 	struct sk_buff *skb;
 	int ret;
+	enum qca_nl80211_vendor_subcmds_index index =
+		QCA_NL80211_VENDOR_SUBCMD_SCAN_INDEX;
 
-	skb = cfg80211_vendor_cmd_alloc_reply_skb(wiphy, sizeof(u64) +
+	skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(wiphy, sizeof(u64) +
 			NLA_HDRLEN + NLMSG_HDRLEN);
 	if (!skb) {
 		hdd_err(" reply skb alloc failed");
@@ -768,16 +801,16 @@ static int wlan_hdd_send_scan_start_event(struct wiphy *wiphy,
 	if (hdd_wlan_nla_put_u64(skb, QCA_WLAN_VENDOR_ATTR_SCAN_COOKIE,
 				 cookie)) {
 		hdd_err("nla put fail");
-		kfree_skb(skb);
+		wlan_cfg80211_vendor_free_skb(skb);
 		return -EINVAL;
 	}
 
-	ret = cfg80211_vendor_cmd_reply(skb);
+	ret = wlan_cfg80211_vendor_cmd_reply(skb);
 
 	/* Send a scan started event to supplicant */
-	skb = cfg80211_vendor_event_alloc(wiphy, wdev,
-		sizeof(u64) + 4 + NLMSG_HDRLEN,
-		QCA_NL80211_VENDOR_SUBCMD_SCAN_INDEX, GFP_KERNEL);
+	skb = wlan_cfg80211_vendor_event_alloc(wiphy, wdev,
+					       sizeof(u64) + 4 + NLMSG_HDRLEN,
+					       index, GFP_KERNEL);
 	if (!skb) {
 		hdd_err("skb alloc failed");
 		return -ENOMEM;
@@ -785,11 +818,11 @@ static int wlan_hdd_send_scan_start_event(struct wiphy *wiphy,
 
 	if (hdd_wlan_nla_put_u64(skb, QCA_WLAN_VENDOR_ATTR_SCAN_COOKIE,
 				 cookie)) {
-		kfree_skb(skb);
+		wlan_cfg80211_vendor_free_skb(skb);
 		return -EINVAL;
 	}
-	cfg80211_vendor_event(skb, GFP_KERNEL);
 
+	wlan_cfg80211_vendor_event(skb, GFP_KERNEL);
 	return ret;
 }
 
@@ -819,36 +852,27 @@ static inline void wlan_hdd_copy_bssid(struct cfg80211_scan_request *request,
 
 static void hdd_process_vendor_acs_response(struct hdd_adapter *adapter)
 {
-	if (test_bit(VENDOR_ACS_RESPONSE_PENDING, &adapter->event_flags)) {
-		if (QDF_TIMER_STATE_RUNNING ==
-		    qdf_mc_timer_get_current_state(&adapter->session.
-					ap.vendor_acs_timer)) {
-			qdf_mc_timer_stop(&adapter->session.
-					ap.vendor_acs_timer);
-		}
+	qdf_mc_timer_t *vendor_acs_timer;
+
+	if (!test_bit(VENDOR_ACS_RESPONSE_PENDING,
+		      &adapter->deflink->link_flags)) {
+		return;
+	}
+
+	vendor_acs_timer = &adapter->deflink->session.ap.vendor_acs_timer;
+	if (QDF_TIMER_STATE_RUNNING ==
+	    qdf_mc_timer_get_current_state(vendor_acs_timer)) {
+		qdf_mc_timer_stop(vendor_acs_timer);
 	}
 }
 
 #if defined(CFG80211_SCAN_RANDOM_MAC_ADDR) || \
 	(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-#ifdef CFG80211_SINGLE_NETDEV_MULTI_LINK_SUPPORT
-static inline bool
-wlan_util_get_connected_status(struct wireless_dev *wdev)
-{
-	return wdev->connected;
-}
-#else
-static inline bool
-wlan_util_get_connected_status(struct wireless_dev *wdev)
-{
-	return !!wdev->current_bss;
-}
-#endif
 /**
  * wlan_hdd_vendor_scan_random_attr() - check and fill scan randomization attrs
  * @wiphy: Pointer to wiphy
  * @request: Pointer to scan request
- * @wdev: Pointer to wireless device
+ * @adapter: Pointer to hdd adapter
  * @tb: Pointer to nl attributes
  *
  * This function is invoked to check whether vendor scan needs
@@ -859,7 +883,7 @@ wlan_util_get_connected_status(struct wireless_dev *wdev)
  */
 static int wlan_hdd_vendor_scan_random_attr(struct wiphy *wiphy,
 					struct cfg80211_scan_request *request,
-					struct wireless_dev *wdev,
+					struct hdd_adapter *adapter,
 					struct nlattr **tb)
 {
 	uint32_t i;
@@ -869,7 +893,7 @@ static int wlan_hdd_vendor_scan_random_attr(struct wiphy *wiphy,
 		return 0;
 
 	if (!(wiphy->features & NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR) ||
-	    (wlan_util_get_connected_status(wdev))) {
+	    (hdd_cm_is_vdev_connected(adapter->deflink))) {
 		hdd_err("SCAN RANDOMIZATION not supported");
 		return -EOPNOTSUPP;
 	}
@@ -911,7 +935,7 @@ static int wlan_hdd_vendor_scan_random_attr(struct wiphy *wiphy,
 #else
 static int wlan_hdd_vendor_scan_random_attr(struct wiphy *wiphy,
 					struct cfg80211_scan_request *request,
-					struct wireless_dev *wdev,
+					struct hdd_adapter *adapter,
 					struct nlattr **tb)
 {
 	return 0;
@@ -931,6 +955,7 @@ struct nla_policy scan_policy[QCA_WLAN_VENDOR_ATTR_SCAN_MAX + 1] = {
 	[QCA_WLAN_VENDOR_ATTR_SCAN_SSIDS] = {.type = NLA_NESTED},
 	[QCA_WLAN_VENDOR_ATTR_SCAN_SUPP_RATES] = {.type = NLA_NESTED},
 	[QCA_WLAN_VENDOR_ATTR_SCAN_BSSID] = {.type = NLA_BINARY},
+	[QCA_WLAN_VENDOR_ATTR_SCAN_LINK_ID] = {.type = NLA_U8},
 };
 
 /**
@@ -956,10 +981,13 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 	uint32_t count, j;
 	int tmp;
 	size_t len, ie_len = 0;
-	struct ieee80211_channel *chan;
+	struct ieee80211_channel *chan, **chan_ptr;
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
 	int ret;
+	struct wlan_hdd_link_info *link_info;
+	int link_id = -1;
+	u8 *ptr = NULL;
 
 	hdd_enter_dev(wdev->netdev);
 
@@ -1019,17 +1047,24 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 	request = qdf_mem_malloc(len);
 	if (!request)
 		goto error;
+
+	ptr = ((u8 *)request + offsetof(struct cfg80211_scan_request, channels));
+	chan_ptr = (struct ieee80211_channel **)ptr;
+
 	if (n_ssid)
-		request->ssids = (void *)&request->channels[n_channels];
+		request->ssids = (struct cfg80211_ssid *)
+				  (ptr + sizeof(*chan_ptr) * n_channels);
 	request->n_ssids = n_ssid;
+
 	if (ie_len) {
 		if (request->ssids)
-			request->ie = (void *)(request->ssids + n_ssid);
+			request->ie = (u8 *)request->ssids +
+				       sizeof(*request->ssids) * n_ssid;
 		else
-			request->ie = (void *)(request->channels + n_channels);
+			request->ie = ptr + sizeof(*chan_ptr) * n_channels;
 	}
-
 	request->ie_len = ie_len;
+
 	count = 0;
 	if (tb[QCA_WLAN_VENDOR_ATTR_SCAN_FREQUENCIES]) {
 		nla_for_each_nested(attr,
@@ -1045,7 +1080,7 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 				goto error;
 			if (chan->flags & IEEE80211_CHAN_DISABLED)
 				continue;
-			request->channels[count] = chan;
+			*(chan_ptr + count) = chan;
 			count++;
 		}
 	} else {
@@ -1057,7 +1092,7 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 				chan = &wiphy->bands[band]->channels[j];
 				if (chan->flags & IEEE80211_CHAN_DISABLED)
 					continue;
-				request->channels[count] = chan;
+				*(chan_ptr + count) = chan;
 				count++;
 			}
 		}
@@ -1122,7 +1157,8 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 			goto error;
 		}
 
-		if (wlan_hdd_vendor_scan_random_attr(wiphy, request, wdev, tb))
+		if (wlan_hdd_vendor_scan_random_attr(wiphy, request,
+						     adapter, tb))
 			goto error;
 	}
 
@@ -1136,6 +1172,14 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 			nla_data(tb[QCA_WLAN_VENDOR_ATTR_SCAN_BSSID]));
 	}
 
+	if (tb[QCA_WLAN_VENDOR_ATTR_SCAN_LINK_ID]) {
+		link_id =
+			nla_get_u8(tb[QCA_WLAN_VENDOR_ATTR_SCAN_LINK_ID]);
+	}
+	link_info = hdd_get_link_info_by_link_id(adapter, link_id);
+	if (!link_info)
+		goto error;
+
 	/* Check if external acs was requested on this adapter */
 	hdd_process_vendor_acs_response(adapter);
 
@@ -1146,7 +1190,7 @@ static int __wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
 	request->wiphy = wiphy;
 	request->scan_start = jiffies;
 
-	ret = __wlan_hdd_cfg80211_scan(wiphy, request, VENDOR_SCAN);
+	ret = __wlan_hdd_cfg80211_scan(link_info, wiphy, request, VENDOR_SCAN);
 	if (0 != ret) {
 		hdd_err("Scan Failed. Ret = %d", ret);
 		qdf_mem_free(request);
@@ -1164,9 +1208,9 @@ error:
 /**
  * wlan_hdd_cfg80211_vendor_scan() -API to process venor scan request
  * @wiphy: Pointer to wiphy
- * @dev: Pointer to net device
- * @data : Pointer to the data
- * @data_len : length of the data
+ * @wdev: Pointer to wireless device
+ * @data: Pointer to the data
+ * @data_len: length of the data
  *
  * This is called from userspace to request scan.
  *
@@ -1194,9 +1238,8 @@ int wlan_hdd_cfg80211_vendor_scan(struct wiphy *wiphy,
  * __wlan_hdd_vendor_abort_scan() - API to process vendor command for
  * abort scan
  * @wiphy: Pointer to wiphy
- * @wdev: Pointer to net device
- * @data : Pointer to the data
- * @data_len : length of the data
+ * @data: Pointer to the data
+ * @data_len: length of the data
  *
  * API to process vendor abort scan
  *
@@ -1218,9 +1261,8 @@ static int __wlan_hdd_vendor_abort_scan(
 	if (0 != ret)
 		return ret;
 
-	wlan_vendor_abort_scan(hdd_ctx->pdev, data, data_len);
+	return wlan_vendor_abort_scan(hdd_ctx->pdev, data, data_len);
 
-	return ret;
 }
 
 /**
@@ -1241,6 +1283,8 @@ int wlan_hdd_vendor_abort_scan(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct osif_vdev_sync *vdev_sync;
 	int errno;
 
+	hdd_enter_dev(wdev->netdev);
+
 	errno = osif_vdev_sync_op_start(wdev->netdev, &vdev_sync);
 	if (errno)
 		return errno;
@@ -1252,21 +1296,62 @@ int wlan_hdd_vendor_abort_scan(struct wiphy *wiphy, struct wireless_dev *wdev,
 	return errno;
 }
 
-/**
- * wlan_hdd_scan_abort() - abort ongoing scan
- * @adapter: Pointer to interface adapter
- *
- * Return: 0 for success, non zero for failure
- */
-int wlan_hdd_scan_abort(struct hdd_adapter *adapter)
+int wlan_hdd_scan_abort(struct wlan_hdd_link_info *link_info)
 {
-	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 
 	wlan_abort_scan(hdd_ctx->pdev, INVAL_PDEV_ID,
-			adapter->vdev_id, INVALID_SCAN_ID, true);
+			link_info->vdev_id, INVALID_SCAN_ID, true);
 
 	return 0;
 }
+
+#ifdef FEATURE_WLAN_ZERO_POWER_SCAN
+static int
+__wlan_hdd_cfg80211_fetch_zero_power_scan_report(struct wiphy *wiphy,
+						 struct wireless_dev *wdev)
+{
+	QDF_STATUS status;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+
+	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam() ||
+	    QDF_GLOBAL_MONITOR_MODE == hdd_get_conparam()) {
+		hdd_err_rl("Command not allowed in FTM/Monitor mode");
+		return -EINVAL;
+	}
+
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return -EINVAL;
+
+	status = wlan_cfg80211_scan_request_cached_scan_report(wiphy, wdev,
+							       hdd_ctx->pdev);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_debug("Failed to get scan report %d", status);
+
+	return qdf_status_to_os_return(status);
+}
+
+int wlan_hdd_cfg80211_fetch_zero_power_scan_report(struct wiphy *wiphy,
+						   struct wireless_dev *wdev,
+						   const void *data,
+						   int data_len)
+{
+	struct osif_vdev_sync *vdev_sync;
+	int errno;
+
+	hdd_enter_dev(wdev->netdev);
+
+	errno = osif_vdev_sync_op_start(wdev->netdev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_fetch_zero_power_scan_report(wiphy, wdev);
+
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
+#endif
 
 #ifdef FEATURE_WLAN_SCAN_PNO
 /**
@@ -1300,7 +1385,7 @@ static int __wlan_hdd_cfg80211_sched_scan_start(struct wiphy *wiphy,
 		return -EINVAL;
 	}
 
-	if (wlan_hdd_validate_vdev_id(adapter->vdev_id))
+	if (wlan_hdd_validate_vdev_id(adapter->deflink->vdev_id))
 		return -EINVAL;
 
 	if (adapter->device_mode != QDF_STA_MODE) {
@@ -1321,12 +1406,13 @@ static int __wlan_hdd_cfg80211_sched_scan_start(struct wiphy *wiphy,
 
 	enable_connected_scan = ucfg_scan_is_connected_scan_enabled(
 							hdd_ctx->psoc);
-	if (hdd_cm_is_vdev_associated(adapter) && !enable_connected_scan) {
+	if (!enable_connected_scan &&
+	    hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_info("enable_connected_scan is false, Aborting scan");
 		return -EBUSY;
 	}
 
-	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_OSIF_SCAN_ID);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_SCAN_ID);
 	if (!vdev)
 		return -EINVAL;
 
@@ -1379,7 +1465,7 @@ int wlan_hdd_sched_scan_stop(struct net_device *dev)
 		return -EINVAL;
 	}
 
-	if (wlan_hdd_validate_vdev_id(adapter->vdev_id))
+	if (wlan_hdd_validate_vdev_id(adapter->deflink->vdev_id))
 		return -EINVAL;
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
@@ -1394,7 +1480,7 @@ int wlan_hdd_sched_scan_stop(struct net_device *dev)
 		return -EINVAL;
 	}
 
-	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_OSIF_SCAN_ID);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_SCAN_ID);
 	if (!vdev)
 		return -EINVAL;
 	ret = wlan_cfg80211_sched_scan_stop(vdev);
@@ -1550,7 +1636,7 @@ static void __wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
 		return;
 	}
 
-	if (wlan_hdd_validate_vdev_id(adapter->vdev_id))
+	if (wlan_hdd_validate_vdev_id(adapter->deflink->vdev_id))
 		return;
 
 	ret = wlan_hdd_validate_context(hdd_ctx);
@@ -1588,6 +1674,31 @@ void wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
 }
 #endif
 
+static void hdd_scan_flush_cds_recovery_handler(void)
+{
+	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	struct wlan_objmgr_pdev *pdev;
+
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return;
+
+	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED ||
+	    !hdd_ctx->psoc)
+		return;
+
+	pdev = wlan_objmgr_get_pdev_by_id(hdd_ctx->psoc,
+					  0, WLAN_SCAN_ID);
+	if (!pdev) {
+		hdd_err("pdev is NULL");
+		return;
+	}
+
+	wlan_cfg80211_cleanup_scan_queue(pdev, NULL);
+
+	if (pdev)
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_SCAN_ID);
+}
+
 /**
  * hdd_scan_context_destroy() - Destroy scan context
  * @hdd_ctx:	HDD context.
@@ -1598,6 +1709,7 @@ void wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
  */
 void hdd_scan_context_destroy(struct hdd_context *hdd_ctx)
 {
+	cds_unregister_scan_flush_recovery_callback();
 }
 
 /**
@@ -1610,5 +1722,7 @@ void hdd_scan_context_destroy(struct hdd_context *hdd_ctx)
  */
 int hdd_scan_context_init(struct hdd_context *hdd_ctx)
 {
+	cds_register_scan_flush_recovery_callback(
+			hdd_scan_flush_cds_recovery_handler);
 	return 0;
 }

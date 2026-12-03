@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -114,20 +114,66 @@ struct dlm_reject_ap_timestamp {
 	qdf_time_t driver_monitor_timestamp;
 };
 
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * struct dlm_reject_mlo_ap_info - structure to hold mlo AP info in rejectlist
+ * @mld_addr: AP mld address
+ * @tried_links: bitmap of tried partner links combination
+ * @tried_link_count: no of combination for bssid/assoc link specified in
+ * reject_ap_info
+ * @link_action: link combinations that need to avoided
+ */
+struct dlm_reject_mlo_ap_info {
+	struct qdf_mac_addr mld_addr;
+	uint16_t tried_links[MAX_CONNECTION_TRIAL_PER_ASSOC_LINK];
+	uint8_t tried_link_count;
+	uint8_t link_action;
+};
+#endif
+
 /**
  * struct dlm_reject_ap - Structure of a node added to denylist manager
  * @node: Node of the entry
  * @bssid: Bssid of the AP entry.
+ * @dlm_reject_mlo_ap_info: dlm reject ap info
  * @rssi_reject_params: Rssi reject params of the AP entry.
  * @bad_bssid_counter: It represent how many times data stall happened.
- * @ap_timestamp: Ap timestamp.
- * @reject_ap_type: what is the type of rejection for the AP (avoid, deny etc.)
- * @reject_ap_reason: reason for adding the BSSID to DLM
+ * @ap_timestamp: AP timestamp.
+ * @reject_ap_type: consolidated bitmap of rejection types for the AP
+ * @userspace_denylist: AP in userspace denylist
+ * @driver_denylist: AP in driver denylist
+ * @userspace_avoidlist: AP in userspace avoidlist
+ * @driver_avoidlist: AP in driver avoidlist
+ * @rssi_reject_list: AP has bad RSSI
+ * @driver_monitorlist: AP is monitored
+ * @reject_ap_reason: consolidated bitmap of rejection reasons for the AP
+ * @nud_fail: NUD fail reason
+ * @sta_kickout: STA kickout reason
+ * @ho_fail: Handoff failure reason
+ * @poor_rssi: Poor RSSI reason
+ * @oce_assoc_reject: OCE association rejected reason
+ * @denylist_userspace: Userspace denylist reason
+ * @avoid_userspace: Userspace avoidlist reason
+ * @btm_disassoc_imminent: BTM disassociation imminent reason
+ * @btm_bss_termination: BTM BSS termination reason
+ * @btm_mbo_retry: BTM MBO retry reason
+ * @reassoc_rssi_reject: Reassociation RSSI rejection reason
+ * @no_more_stas: AP reached STA capacity reason
+ * @basic_rates_mismatched: rate mismatch
+ * @eht_not_supported:EHT not supported
+ * @tx_link_denied: TX LINK not accepted by AP
+ * @same_address_present_in_ap: same MLD address present in AP
+ * @eapol_timeout: Deauth with EAPOL timeout reason
+ * @other: other reasons
+ * @source: source of the rejection
  * @connect_timestamp: Timestamp when the STA got connected with this BSSID
  */
 struct dlm_reject_ap {
 	qdf_list_node_t node;
 	struct qdf_mac_addr bssid;
+#ifdef WLAN_FEATURE_11BE_MLO
+	struct dlm_reject_mlo_ap_info dlm_reject_mlo_ap_info;
+#endif
 	struct dlm_rssi_disallow_params rssi_reject_params;
 	uint8_t bad_bssid_counter;
 	struct dlm_reject_ap_timestamp ap_timestamp;
@@ -155,7 +201,13 @@ struct dlm_reject_ap {
 				 btm_bss_termination:1,
 				 btm_mbo_retry:1,
 				 reassoc_rssi_reject:1,
-				 no_more_stas:1;
+				 no_more_stas:1,
+				 basic_rates_mismatched:1,
+				 eht_not_supported:1,
+				 tx_link_denied:1,
+				 same_address_present_in_ap:1,
+				 eapol_timeout:1,
+				 other:1;
 		};
 		uint32_t reject_ap_reason;
 	};
@@ -291,6 +343,17 @@ dlm_get_bssid_reject_list(struct wlan_objmgr_pdev *pdev,
 void dlm_dump_denylist_bssid(struct wlan_objmgr_pdev *pdev);
 
 /**
+ * dlm_is_bssid_in_reject_list - Check whether a BSSID is present in
+ * reject list or not.
+ * @pdev: pdev object
+ * @bssid: bssid to check
+ *
+ * Return: true if BSSID is present in reject list
+ */
+bool dlm_is_bssid_in_reject_list(struct wlan_objmgr_pdev *pdev,
+				 struct qdf_mac_addr *bssid);
+
+/**
  * dlm_get_rssi_denylist_threshold() - Get rssi denylist threshold value
  * @pdev: pdev object
  *
@@ -300,4 +363,47 @@ void dlm_dump_denylist_bssid(struct wlan_objmgr_pdev *pdev);
  */
 int32_t
 dlm_get_rssi_denylist_threshold(struct wlan_objmgr_pdev *pdev);
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * dlm_get_max_allowed_11be_failure() - Get max allowed 11BE connection
+ * failure per AP
+ * @pdev: pdev object
+ *
+ * This API will get the maximum allowed 11BE failure per AP value configured
+ * via CFG_MAX_11BE_CON_FAIL_ALLOWED_PER_AP.
+ *
+ * Return: max allowed 11BE failure
+ */
+uint8_t
+dlm_get_max_allowed_11be_failure(struct wlan_objmgr_pdev *pdev);
+
+/**
+ * dlm_update_mlo_reject_ap_info: Update MLO info of reqjected candidate
+ * @pdev: objmgr pdev
+ * @vdev_id: vdev id
+ * @ap_info: reject ap info
+ *
+ * This API updates the MLO info of rejected AP
+ */
+void
+dlm_update_mlo_reject_ap_info(struct wlan_objmgr_pdev *pdev,
+			      uint8_t vdev_id,
+			      struct reject_ap_info *ap_info);
+
+#endif
+
+/**
+ * dlm_get_connection_monitor_time() - Get the connection monitor time post
+ * connection success.
+ * @pdev: pdev object
+ *
+ * This API will get the connection monitor time configured via
+ * CFG_MONITOR_CON_STABILITY_POST_CONNECTION_TIME.
+ *
+ * Return: connection monitor time value
+ */
+qdf_time_t
+dlm_get_connection_monitor_time(struct wlan_objmgr_pdev *pdev);
+
 #endif

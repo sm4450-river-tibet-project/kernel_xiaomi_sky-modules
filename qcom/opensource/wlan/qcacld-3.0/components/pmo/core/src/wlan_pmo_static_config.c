@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -31,6 +31,7 @@ static const uint8_t arp_mask[] = {0xff, 0xff};
 static const uint8_t ns_ptrn[] = {0x86, 0xDD};
 static const uint8_t discvr_ptrn[] = {0xe0, 0x00, 0x00, 0xf8};
 static const uint8_t discvr_mask[] = {0xf0, 0x00, 0x00, 0xf8};
+static const uint8_t arp_offset = 12;
 
 void pmo_register_wow_wakeup_events(struct wlan_objmgr_vdev *vdev)
 {
@@ -50,6 +51,9 @@ void pmo_register_wow_wakeup_events(struct wlan_objmgr_vdev *vdev)
 	switch (vdev_opmode) {
 	case QDF_STA_MODE:
 	case QDF_P2P_CLIENT_MODE:
+		pmo_set_wow_event_bitmap(WOW_BEACON_EVENT,
+					 PMO_WOW_MAX_EVENT_BM_LEN,
+					 event_bitmap);
 		/* set power on failure event only for STA and P2P_CLI mode*/
 		psoc_ctx =  pmo_vdev_get_psoc_priv(vdev);
 		if (psoc_ctx->psoc_cfg.auto_power_save_fail_mode ==
@@ -117,6 +121,7 @@ static QDF_STATUS pmo_configure_wow_ap(struct wlan_objmgr_vdev *vdev)
 	QDF_STATUS ret;
 	uint8_t mac_mask[QDF_MAC_ADDR_SIZE];
 	struct pmo_vdev_priv_obj *vdev_ctx;
+	struct qdf_mac_addr bridgeaddr;
 
 	vdev_ctx = pmo_vdev_get_priv(vdev);
 
@@ -134,6 +139,29 @@ static QDF_STATUS pmo_configure_wow_ap(struct wlan_objmgr_vdev *vdev)
 	if (ret != QDF_STATUS_SUCCESS) {
 		pmo_err("Failed to add WOW unicast pattern ret %d", ret);
 		return ret;
+	}
+
+	/* Setup Bridge MAC address */
+	pmo_get_vdev_bridge_addr(vdev, &bridgeaddr);
+	if (!qdf_is_macaddr_zero(&bridgeaddr)) {
+		ret = pmo_tgt_send_wow_patterns_to_fw(vdev,
+			pmo_get_and_increment_wow_default_ptrn(vdev_ctx),
+			bridgeaddr.bytes, QDF_MAC_ADDR_SIZE, 0, mac_mask,
+			QDF_MAC_ADDR_SIZE, false);
+		if (ret != QDF_STATUS_SUCCESS) {
+			pmo_err("Failed to add Bridge MAC address");
+			return ret;
+		}
+	}
+
+	/* Setup ARP pkt pattern */
+	ret = pmo_tgt_send_wow_patterns_to_fw(vdev,
+			pmo_get_and_increment_wow_default_ptrn(vdev_ctx),
+			arp_ptrn, sizeof(arp_ptrn), arp_offset, arp_mask,
+			sizeof(arp_mask), false);
+	if (ret != QDF_STATUS_SUCCESS) {
+		pmo_err("Failed to add WOW ARP pattern");
+			return ret;
 	}
 
 	return ret;
@@ -240,7 +268,6 @@ static QDF_STATUS pmo_configure_ssdp(struct wlan_objmgr_vdev *vdev)
  */
 static QDF_STATUS pmo_configure_wow_sta(struct wlan_objmgr_vdev *vdev)
 {
-	uint8_t arp_offset = 12;
 	uint8_t mac_mask[QDF_MAC_ADDR_SIZE];
 	QDF_STATUS ret = QDF_STATUS_SUCCESS;
 	struct pmo_vdev_priv_obj *vdev_ctx;
@@ -277,10 +304,12 @@ static QDF_STATUS pmo_configure_wow_sta(struct wlan_objmgr_vdev *vdev)
 
 	/*
 	 * when arp offload or ns offloaded is disabled
-	 * from ini file, configure broad cast arp pattern
-	 * to fw, so that host can wake up
+	 * or active offload is disabled from ini file,
+	 * configure broad cast arp pattern to fw, so
+	 * that host can wake up
 	 */
-	if (!vdev_ctx->pmo_psoc_ctx->psoc_cfg.arp_offload_enable) {
+	if (!vdev_ctx->pmo_psoc_ctx->psoc_cfg.arp_offload_enable ||
+	    !vdev_ctx->pmo_psoc_ctx->psoc_cfg.active_mode_offload) {
 		/* Setup all ARP pkt pattern */
 		pmo_debug("ARP offload is disabled in INI enable WoW for ARP");
 		ret = pmo_tgt_send_wow_patterns_to_fw(vdev,
@@ -294,7 +323,8 @@ static QDF_STATUS pmo_configure_wow_sta(struct wlan_objmgr_vdev *vdev)
 		}
 	}
 	/* for NS or NDP offload packets */
-	if (!vdev_ctx->pmo_psoc_ctx->psoc_cfg.ns_offload_enable_static) {
+	if (!vdev_ctx->pmo_psoc_ctx->psoc_cfg.ns_offload_enable_static ||
+	    !vdev_ctx->pmo_psoc_ctx->psoc_cfg.active_mode_offload) {
 		/* Setup all NS pkt pattern */
 		pmo_debug("NS offload is disabled in INI enable WoW for NS");
 		ret = pmo_tgt_send_wow_patterns_to_fw(vdev,
@@ -358,7 +388,8 @@ void pmo_register_wow_default_patterns(struct wlan_objmgr_vdev *vdev)
 		 * APF internally handles RA filtering.
 		 */
 		if (psoc_ctx->psoc_cfg.ra_ratelimit_enable &&
-		    !pmo_intersect_apf(psoc_ctx)) {
+		    (psoc_ctx->psoc_cfg.ra_priority_enable ||
+		    !pmo_intersect_apf(psoc_ctx))) {
 			pmo_debug("Config STA RA wow pattern vdev_id %d",
 				  vdev_id);
 			pmo_tgt_send_ra_filter_req(vdev);
@@ -406,12 +437,55 @@ static void set_action_id_drop_pattern_for_public_action(
 				= DROP_PUBLIC_ACTION_FRAME_BITMAP;
 }
 
+/**
+ * set_action_id_drop_pattern_for_wnm_btm() - Set the action id of action
+ * frames in WNM subtype that can be dropped in fw.
+ *
+ * @vdev: vdev object
+ * @action_id_per_category: Pointer to action id bitmaps
+ *
+ * Return: None
+ */
+static void
+set_action_id_drop_pattern_for_wnm_btm(struct wlan_objmgr_vdev *vdev,
+				       uint32_t *action_id_per_category)
+{
+	struct cm_roam_values_copy temp = {0};
+	struct wlan_objmgr_psoc *psoc;
+	bool btm_disabled;
+
+	psoc = pmo_vdev_get_psoc(vdev);
+	if (!psoc)
+		return;
+
+	wlan_cm_roam_cfg_get_value(psoc, pmo_vdev_get_id(vdev),
+				   IS_DISABLE_BTM, &temp);
+
+	btm_disabled = temp.bool_value;
+	if (!btm_disabled)
+		return;
+
+	action_id_per_category[PMO_MAC_ACTION_WNM]
+					= DROP_WNM_ACTION_FRAME_BITMAP;
+}
+
+#define PMO_MAX_WAKE_PATTERN_LEN 350
+
+/* Considering 4 char for i and 10 char for action wakeup pattern and
+ * 2 char for brackets, 2 char for 0x and 1 for space and 1 to end string
+ */
+#define PMO_MAX_SINGLE_WAKE_PATTERN_LEN 20
+
 QDF_STATUS
 pmo_register_action_frame_patterns(struct wlan_objmgr_vdev *vdev,
 				   enum qdf_suspend_type suspend_type)
 {
 	struct pmo_action_wakeup_set_params *cmd;
 	int i = 0;
+	uint8_t *info;
+	uint32_t len = 0;
+	int ret;
+
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	cmd = qdf_mem_malloc(sizeof(*cmd));
@@ -441,19 +515,41 @@ pmo_register_action_frame_patterns(struct wlan_objmgr_vdev *vdev,
 	set_action_id_drop_pattern_for_spec_mgmt(cmd->action_per_category);
 	set_action_id_drop_pattern_for_public_action(cmd->action_per_category);
 	set_action_id_drop_pattern_for_block_ack(&cmd->action_category_map[0]);
+	set_action_id_drop_pattern_for_wnm_btm(vdev, cmd->action_per_category);
 
-	for (i = 0; i < PMO_SUPPORTED_ACTION_CATE_ELE_LIST; i++) {
-		if (i < ALLOWED_ACTION_FRAME_MAP_WORDS)
-			pmo_debug("%d action Wakeup pattern 0x%x in fw",
-				  i, cmd->action_category_map[i]);
-		else
-			cmd->action_category_map[i] = 0;
+	info = qdf_mem_malloc(PMO_MAX_WAKE_PATTERN_LEN);
+	if (!info) {
+		qdf_mem_free(cmd);
+		return -ENOMEM;
 	}
 
-	pmo_debug("Spectrum mgmt action id drop bitmap: 0x%x",
-			cmd->action_per_category[PMO_MAC_ACTION_SPECTRUM_MGMT]);
-	pmo_debug("Public action id drop bitmap: 0x%x",
-			cmd->action_per_category[PMO_MAC_ACTION_PUBLIC_USAGE]);
+	for (i = 0; i < PMO_SUPPORTED_ACTION_CATE_ELE_LIST; i++) {
+		if (i < ALLOWED_ACTION_FRAME_MAP_WORDS) {
+			ret = qdf_scnprintf(info + len,
+				PMO_MAX_WAKE_PATTERN_LEN - len,
+				" %d[0x%x]", i, cmd->action_category_map[i]);
+			if (ret <= 0)
+				break;
+			len += ret;
+
+			if (len >= (PMO_MAX_WAKE_PATTERN_LEN -
+				    PMO_MAX_SINGLE_WAKE_PATTERN_LEN)) {
+				pmo_nofl_debug("serial_num[action wakeup pattern in fw]:%s",
+					       info);
+				len = 0;
+			}
+		} else {
+			cmd->action_category_map[i] = 0;
+		}
+	}
+
+	if (len > 0)
+		pmo_nofl_debug("serial_num[action wakeup pattern in fw]:%s",
+			       info);
+	pmo_debug("Action frame drop bitmasks - spec_mgmt: %x public_usage: %x wnm: %x",
+		  cmd->action_per_category[PMO_MAC_ACTION_SPECTRUM_MGMT],
+		  cmd->action_per_category[PMO_MAC_ACTION_PUBLIC_USAGE],
+		  cmd->action_per_category[PMO_MAC_ACTION_WNM]);
 
 	/*  config action frame patterns */
 	status = pmo_tgt_send_action_frame_pattern_req(vdev, cmd);
@@ -462,6 +558,7 @@ pmo_register_action_frame_patterns(struct wlan_objmgr_vdev *vdev,
 			status);
 
 	qdf_mem_free(cmd);
+	qdf_mem_free(info);
 
 	return status;
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -31,7 +31,8 @@
 
 #if defined(QCA_WIFI_QCA6290) || defined(QCA_WIFI_QCA6390) || \
     defined(QCA_WIFI_QCA6490) || defined(QCA_WIFI_QCA6750) || \
-    defined(QCA_WIFI_KIWI)
+    defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_WCN6450) || \
+    defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCC2072)
 #ifdef WLAN_FEATURE_LRO_CTX_IN_CB
 static qdf_lro_ctx_t osif_dp_get_lro_ctx(struct sk_buff *skb)
 {
@@ -51,7 +52,7 @@ static qdf_lro_ctx_t osif_dp_get_lro_ctx(struct sk_buff *skb)
 
 /**
  * osif_dp_lro_rx() - LRO receive function
- * @vdev: Vdev obj mgr
+ * @dev: netdev
  * @nbuf: network buffer
  *
  * Delivers LRO eligible frames to the LRO manager
@@ -106,7 +107,7 @@ QDF_STATUS osif_dp_lro_rx(qdf_netdev_t dev, qdf_nbuf_t nbuf)
 }
 
 /**
- * dp_lro_display_stats() - display LRO statistics
+ * osif_dp_lro_display_stats() - display LRO statistics
  * @vdev: vdev objmgr context
  *
  * Return: none

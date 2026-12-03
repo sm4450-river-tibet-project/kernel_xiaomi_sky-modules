@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -29,6 +29,7 @@
 #include <wlan_policy_mgr_api.h>
 #include "wlan_reg_ucfg_api.h"
 #include <host_diag_core_event.h>
+#include "wlan_policy_mgr_api.h"
 
 static uint8_t calculate_hash_key(const uint8_t *macaddr)
 {
@@ -62,8 +63,8 @@ struct tdls_peer *tdls_find_peer(struct tdls_vdev_priv_obj *vdev_obj,
 		status = qdf_list_peek_next(head, p_node, &p_node);
 	}
 
-	tdls_debug("no tdls peer " QDF_MAC_ADDR_FMT,
-		   QDF_MAC_ADDR_REF(macaddr));
+	tdls_debug("vdev %d no tdls peer " QDF_MAC_ADDR_FMT,
+		   wlan_vdev_get_id(vdev_obj->vdev), QDF_MAC_ADDR_REF(macaddr));
 	return NULL;
 }
 
@@ -107,11 +108,6 @@ tdls_find_all_peer(struct tdls_soc_priv_obj *soc_obj, const uint8_t *macaddr)
 {
 	struct tdls_search_peer_param tdls_search_param;
 	struct wlan_objmgr_psoc *psoc;
-
-	if (!soc_obj) {
-		tdls_err("tdls soc object is NULL");
-		return NULL;
-	}
 
 	psoc = soc_obj->soc;
 	if (!psoc) {
@@ -168,10 +164,12 @@ qdf_freq_t tdls_get_offchan_freq(struct wlan_objmgr_vdev *vdev,
 	 * allowed then fill pref 6 GHz frequency
 	 * Otherwise, fill 5 GHz preferred frequency
 	 */
-	if (pref_6g_freq && tdls_is_6g_freq_allowed(vdev, pref_6g_freq))
+	if (pref_6g_freq && tdls_is_6g_freq_allowed(pdev, pref_6g_freq)) {
+		tdls_debug("6 GHz freq: %d supported for TDLS", pref_6g_freq);
 		pref_freq = pref_6g_freq;
-	else
+	} else {
 		pref_freq = wlan_reg_legacy_chan_to_freq(pdev, pref_non6g_ch);
+	}
 
 	return pref_freq;
 }
@@ -252,17 +250,8 @@ tdls_remove_first_idle_peer(qdf_list_t *head) {
 	return QDF_STATUS_E_INVAL;
 }
 
-/**
- * tdls_add_peer() - add TDLS peer in TDLS vdev object
- * @vdev_obj: TDLS vdev object
- * @macaddr: MAC address of peer
- *
- * Allocate memory for the new peer, and add it to hash table.
- *
- * Return: new added TDLS peer, NULL if failed.
- */
-static struct tdls_peer *tdls_add_peer(struct tdls_vdev_priv_obj *vdev_obj,
-				       const uint8_t *macaddr)
+struct tdls_peer *tdls_add_peer(struct tdls_vdev_priv_obj *vdev_obj,
+				const uint8_t *macaddr)
 {
 	struct tdls_peer *peer;
 	struct tdls_soc_priv_obj *soc_obj;
@@ -490,7 +479,7 @@ tdls_find_first_connected_peer(struct tdls_vdev_priv_obj *vdev_obj)
  * @vdev_obj: TDLS vdev object
  * @peer: TDLS peer
  * @channel: pointer to channel
- * @opclass: pinter to opclass
+ * @opclass: pointer to opclass
  *
  * Function determines the channel and operating class
  *
@@ -504,7 +493,8 @@ static void tdls_determine_channel_opclass(struct tdls_soc_priv_obj *soc_obj,
 	uint32_t vdev_id;
 	enum QDF_OPMODE opmode;
 	struct wlan_objmgr_pdev *pdev = NULL;
-
+	struct wlan_objmgr_psoc *psoc = NULL;
+	enum policy_mgr_con_mode mode;
 	/*
 	 * If tdls offchannel is not enabled then we provide base channel
 	 * and in that case pass opclass as 0 since opclass is mainly needed
@@ -516,10 +506,13 @@ static void tdls_determine_channel_opclass(struct tdls_soc_priv_obj *soc_obj,
 		vdev_id = wlan_vdev_get_id(vdev_obj->vdev);
 		opmode = wlan_vdev_mlme_get_opmode(vdev_obj->vdev);
 		pdev = wlan_vdev_get_pdev(vdev_obj->vdev);
+		psoc = wlan_pdev_get_psoc(pdev);
 
+		mode = policy_mgr_qdf_opmode_to_pm_con_mode(psoc, opmode,
+							    vdev_id);
 		*channel = wlan_reg_freq_to_chan(pdev, policy_mgr_get_channel(
 						 soc_obj->soc,
-						 policy_mgr_convert_device_mode_to_qdf_type(opmode),
+						 mode,
 						 &vdev_id));
 		*opclass = 0;
 	} else {
@@ -574,6 +567,46 @@ static void tdls_get_wifi_hal_state(struct tdls_peer *peer, uint32_t *state,
 	}
 }
 
+#ifdef WLAN_FEATURE_TDLS_CONCURRENCIES
+/**
+ * tdls_get_allowed_off_channel_for_concurrency() - Get allowed off-channel
+ * frequency based on current concurrency. Return 0 if all frequencies are
+ * allowed
+ * @pdev: Pointer to PDEV object
+ * @vdev: Pointer to vdev object
+ *
+ * Return: Frequency
+ */
+static inline qdf_freq_t
+tdls_get_allowed_off_channel_for_concurrency(struct wlan_objmgr_pdev *pdev,
+					     struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
+	qdf_freq_t freq = 0;
+
+	if (!psoc)
+		return 0;
+
+	if (!wlan_psoc_nif_fw_ext2_cap_get(psoc,
+					   WLAN_TDLS_CONCURRENCIES_SUPPORT))
+		return 0;
+
+	if (!policy_mgr_get_allowed_tdls_offchannel_freq(psoc, vdev, &freq)) {
+		tdls_debug("off channel not allowed for current concurrency");
+		return 0;
+	}
+
+	return freq;
+}
+#else
+static inline qdf_freq_t
+tdls_get_allowed_off_channel_for_concurrency(struct wlan_objmgr_pdev *pdev,
+					     struct wlan_objmgr_vdev *vdev)
+{
+	return 0;
+}
+#endif
+
 /**
  * tdls_extract_peer_state_param() - extract peer update params from TDLS peer
  * @peer_param: output peer update params
@@ -592,7 +625,7 @@ void tdls_extract_peer_state_param(struct tdls_peer_update_state *peer_param,
 	enum channel_state ch_state;
 	struct wlan_objmgr_pdev *pdev;
 	uint32_t cur_band;
-	qdf_freq_t ch_freq;
+	qdf_freq_t ch_freq, allowed_freq;
 	uint32_t tx_power = 0;
 
 	vdev_obj = peer->vdev_priv;
@@ -654,14 +687,22 @@ void tdls_extract_peer_state_param(struct tdls_peer_update_state *peer_param,
 	}
 
 	num = 0;
+	allowed_freq =
+		tdls_get_allowed_off_channel_for_concurrency(pdev,
+							     vdev_obj->vdev);
+	tdls_debug("allowed freq:%u", allowed_freq);
+
 	for (i = 0; i < peer->supported_channels_len; i++) {
 		ch_freq = peer->supported_chan_freq[i];
+		if (allowed_freq && allowed_freq != ch_freq)
+			continue;
+
 		ch_state = wlan_reg_get_channel_state_for_pwrmode(
 							pdev, ch_freq,
 							REG_CURRENT_PWR_MODE);
 
 		if (CHANNEL_STATE_INVALID != ch_state &&
-		    CHANNEL_STATE_DFS != ch_state &&
+		    !wlan_reg_is_dfs_for_freq(pdev, ch_freq) &&
 		    !wlan_reg_is_dsrc_freq(ch_freq)) {
 			peer_param->peer_cap.peer_chan[num].ch_freq = ch_freq;
 			if (!wlan_reg_is_6ghz_chan_freq(ch_freq)) {
@@ -691,6 +732,7 @@ void tdls_extract_peer_state_param(struct tdls_peer_update_state *peer_param,
 #ifdef TDLS_WOW_ENABLED
 /**
  * tdls_prevent_suspend(): Prevent suspend for TDLS
+ * @tdls_soc: TDLS soc object
  *
  * Acquire wake lock and prevent suspend for TDLS
  *
@@ -705,10 +747,12 @@ static void tdls_prevent_suspend(struct tdls_soc_priv_obj *tdls_soc)
 			      WIFI_POWER_EVENT_WAKELOCK_TDLS);
 	qdf_runtime_pm_prevent_suspend(&tdls_soc->runtime_lock);
 	tdls_soc->is_prevent_suspend = true;
+	tdls_debug("Acquire WIFI_POWER_EVENT_WAKELOCK_TDLS");
 }
 
 /**
  * tdls_allow_suspend(): Allow suspend for TDLS
+ * @tdls_soc: TDLS soc object
  *
  * Release wake lock and allow suspend for TDLS
  *
@@ -723,6 +767,7 @@ static void tdls_allow_suspend(struct tdls_soc_priv_obj *tdls_soc)
 			      WIFI_POWER_EVENT_WAKELOCK_TDLS);
 	qdf_runtime_pm_allow_suspend(&tdls_soc->runtime_lock);
 	tdls_soc->is_prevent_suspend = false;
+	tdls_debug("Release WIFI_POWER_EVENT_WAKELOCK_TDLS");
 }
 
 /**
@@ -766,15 +811,6 @@ static void tdls_update_pmo_status(struct tdls_vdev_priv_obj *tdls_vdev,
 }
 #endif
 
-/**
- * tdls_set_link_status() - set link statue for TDLS peer
- * @vdev_obj: TDLS vdev object
- * @mac: MAC address of current TDLS peer
- * @link_status: link status
- * @link_reason: reason with link status
- *
- * Return: None.
- */
 void tdls_set_link_status(struct tdls_vdev_priv_obj *vdev_obj,
 			  const uint8_t *mac,
 			  enum tdls_link_state link_status,
@@ -819,6 +855,21 @@ void tdls_set_link_status(struct tdls_vdev_priv_obj *vdev_obj,
 	}
 }
 
+static inline char *
+tdls_link_status_str(enum tdls_link_state link_status)
+{
+	switch (link_status) {
+	CASE_RETURN_STRING(TDLS_LINK_IDLE);
+	CASE_RETURN_STRING(TDLS_LINK_DISCOVERING);
+	CASE_RETURN_STRING(TDLS_LINK_DISCOVERED);
+	CASE_RETURN_STRING(TDLS_LINK_CONNECTING);
+	CASE_RETURN_STRING(TDLS_LINK_CONNECTED);
+	CASE_RETURN_STRING(TDLS_LINK_TEARING);
+	default:
+		return "UNKNOWN";
+	}
+}
+
 void tdls_set_peer_link_status(struct tdls_peer *peer,
 			       enum tdls_link_state link_status,
 			       enum tdls_link_state_reason link_reason)
@@ -831,13 +882,15 @@ void tdls_set_peer_link_status(struct tdls_peer *peer,
 	struct tdls_vdev_priv_obj *vdev_obj;
 	enum tdls_link_state old_status;
 
-	tdls_debug("state %d reason %d peer:" QDF_MAC_ADDR_FMT,
-		   link_status, link_reason,
-		   QDF_MAC_ADDR_REF(peer->peer_mac.bytes));
-
 	vdev_obj = peer->vdev_priv;
+
 	old_status = peer->link_status;
 	peer->link_status = link_status;
+	tdls_debug("vdev:%d new state: %s old state:%s reason %d peer:" QDF_MAC_ADDR_FMT,
+		   wlan_vdev_get_id(vdev_obj->vdev),
+		   tdls_link_status_str(link_status),
+		   tdls_link_status_str(old_status), link_reason,
+		   QDF_MAC_ADDR_REF(peer->peer_mac.bytes));
 	tdls_update_pmo_status(vdev_obj, old_status, link_status);
 
 	if (link_status >= TDLS_LINK_DISCOVERED)
@@ -923,6 +976,12 @@ static void tdls_update_off_chan_peer_caps(struct tdls_vdev_priv_obj *vdev_obj,
 						  REG_CLI_DEF_VLP))
 			continue;
 
+		if (wlan_reg_is_6ghz_chan_freq(peer_freq) &&
+		    !wlan_reg_is_6ghz_psc_chan_freq(peer_freq)) {
+			tdls_debug("skipping non-psc channel %d", peer_freq);
+			continue;
+		}
+
 		if (peer->pref_off_chan_freq == peer_freq)
 			break;
 
@@ -930,11 +989,13 @@ static void tdls_update_off_chan_peer_caps(struct tdls_vdev_priv_obj *vdev_obj,
 			peer_5g_supportd = true;
 			peer_5g_freq = ini_pref_non6g_freq;
 		}
+
 		if (!peer_5g_supportd &&
 		    wlan_reg_is_5ghz_ch_freq(peer_freq)) {
 			peer_5g_freq = peer_freq;
 			peer_5g_supportd = true;
 		}
+
 		if (!peer_6g_supportd &&
 		    wlan_reg_is_6ghz_chan_freq(peer_freq)) {
 			peer_6g_freq = peer_freq;
@@ -1096,6 +1157,33 @@ QDF_STATUS tdls_set_extctrl_param(struct tdls_peer *peer, qdf_freq_t ch_freq,
 	}
 	peer->op_class_for_pref_off_chan = (uint8_t)op_class;
 	peer->pref_off_chan_freq = ch_freq;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS tdls_update_peer_kickout_count(struct wlan_objmgr_vdev *vdev,
+					  uint8_t *macaddr)
+{
+	struct tdls_soc_priv_obj *soc_obj;
+	struct tdls_vdev_priv_obj *vdev_obj;
+	struct tdls_peer *curr_peer;
+	QDF_STATUS status;
+
+	status = tdls_get_vdev_objects(vdev, &vdev_obj, &soc_obj);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		tdls_err("Error getting TDLS priv objects");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	curr_peer = tdls_find_peer(vdev_obj, macaddr);
+	if (!curr_peer) {
+		tdls_err("tdls peer not found for mac:");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	curr_peer->sta_kickout_count++;
+	tdls_debug("vdev:%d TDLS peer: " QDF_MAC_ADDR_FMT,
+		   wlan_vdev_get_id(vdev), QDF_MAC_ADDR_REF(macaddr));
 
 	return QDF_STATUS_SUCCESS;
 }

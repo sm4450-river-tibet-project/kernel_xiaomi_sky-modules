@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -17,53 +17,196 @@
 #ifndef _CDP_TXRX_PPE_H_
 #define _CDP_TXRX_PPE_H_
 
+#define CDP_PPEDS_INVALID_NODE_ID 0xff
+/**
+ * cdp_ppesds_vp_setup_fw_recovery() - Setup DS VP on FW recovery.
+ * @soc: data path soc handle
+ * @vdev_id: vdev id
+ * @profile_idx: DS profile index.
+ *
+ * return: qdf_status where DS VP setup is done or not.
+ */
+static inline
+QDF_STATUS cdp_ppesds_vp_setup_fw_recovery(struct cdp_soc_t *soc,
+					   uint8_t vdev_id,
+					   uint16_t profile_idx)
+{
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_NOSUPPORT;
+	}
+
+	if (soc->ops->ppeds_ops->ppeds_vp_setup_recovery)
+		return soc->ops->ppeds_ops->ppeds_vp_setup_recovery(soc,
+								    vdev_id,
+								    profile_idx);
+
+	return QDF_STATUS_E_INVAL;
+}
+
+/*
+ * cdp_ppesds_update_dev_stats() - get the ppe vp node id.
+ * @soc: data path soc handle
+ *
+ * return: node id on success MAX value on failure
+ */
+static inline
+uint32_t cdp_ppesds_get_node_id(struct cdp_soc_t *soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return CDP_PPEDS_INVALID_NODE_ID;
+	}
+
+	if (soc->ops->ppeds_ops->ppeds_get_node_id)
+		return soc->ops->ppeds_ops->ppeds_get_node_id(soc);
+
+	return CDP_PPEDS_INVALID_NODE_ID;
+}
+
+/*
+ * cdp_ppesds_update_dev_stats() - Update dev stats for PPE-DS mode.
+ * @soc: data path soc handle
+ * @vp_params: VP params
+ * @vdev_id: vdev id
+ * @stats: stats pointer from ppe
+ *
+ * return: void
+ */
+static inline
+void cdp_ppesds_update_dev_stats(struct cdp_soc_t *soc,
+				 struct cdp_ds_vp_params *vp_params,
+				 uint16_t vdev_id, void *stats)
+{
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return;
+	}
+
+	if (soc->ops->ppeds_ops->ppeds_stats_sync)
+		return soc->ops->ppeds_ops->ppeds_stats_sync(soc,
+							     vdev_id,
+							     vp_params,
+							     stats);
+}
+
+/**
+ * cdp_ppeds_entry_alloc() - allocate the PPE DS VP entry.
+ * @soc: data path soc handle
+ * @vpai: PPE VP opaque
+ * @ppe_vp_num: Allocated VP Port number
+ * @vp_params: VP params
+ *
+ * return: qdf_status where vp got allocated or not.
+ */
+static inline
+QDF_STATUS cdp_ppeds_entry_alloc(struct cdp_soc_t *soc,
+				 void *vpai, int32_t *ppe_vp_num,
+				 struct cdp_ds_vp_params *vp_params)
+{
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return QDF_STATUS_E_NOSUPPORT;
+	}
+	if (soc->ops->ppeds_ops->ppeds_entry_alloc)
+		return soc->ops->ppeds_ops->ppeds_entry_alloc(soc,
+							      vpai,
+							      ppe_vp_num,
+							      vp_params);
+
+	return QDF_STATUS_E_INVAL;
+}
+
+/**
+ * cdp_ppeds_entry_free() - Free the PPE DS port
+ * @soc: data path soc handle
+ * @vp_num: VP Port number
+ *
+ * return: void
+ */
+static inline
+void cdp_ppeds_entry_free(struct cdp_soc_t *soc, int32_t vp_num)
+{
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return;
+	}
+	if (soc->ops->ppeds_ops->ppeds_entry_free)
+		soc->ops->ppeds_ops->ppeds_entry_free(soc, vp_num);
+}
+
 /**
  * cdp_ppesds_entry_attach() - attach the ppe vp interface.
  * @soc: data path soc handle
  * @vdev_id: vdev id
  * @vpai: PPE VP opaque
- * @ppe_vp_num: Allocated VP Port number
+ * @vp_num: Allocated VP Port number
+ * @vp_params: VP params
  *
  * return: qdf_status where vp entry got allocated or not.
  */
 static inline
 QDF_STATUS cdp_ppesds_entry_attach(struct cdp_soc_t *soc, uint8_t vdev_id,
-				   void *vpai, int32_t *ppe_vp_num)
+				   void *vpai, int32_t vp_num,
+				   struct cdp_ds_vp_params *vp_params)
 {
-	if (!soc || !soc->ops || !soc->ops->ppe_ops) {
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s invalid instance", __func__);
-		return QDF_STATUS_E_INVAL;
+		return QDF_STATUS_E_NOSUPPORT;
 	}
 
-	if (soc->ops->ppe_ops->ppeds_entry_attach) {
-		return soc->ops->ppe_ops->ppeds_entry_attach(soc, vdev_id,
-				vpai, ppe_vp_num);
-	}
+	if (soc->ops->ppeds_ops->ppeds_entry_attach)
+		return soc->ops->ppeds_ops->ppeds_entry_attach(soc, vdev_id,
+							       vpai,
+							       vp_num,
+							       vp_params);
 
-	return QDF_STATUS_E_NOSUPPORT;
+	return QDF_STATUS_E_INVAL;
 }
 
 /**
  * cdp_ppesds_entry_detach() - Detach the PPE VP interface.
  * @soc: data path soc handle
  * @vdev_id: vdev ID
+ * @vp_params: VP params
  *
  * return: void
  */
 static inline
-void cdp_ppesds_entry_detach(struct cdp_soc_t *soc, uint8_t vdev_id)
+void cdp_ppesds_entry_detach(struct cdp_soc_t *soc, uint8_t vdev_id,
+			     struct cdp_ds_vp_params *vp_params)
 {
-	if (!soc || !soc->ops || !soc->ops->ppe_ops) {
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s invalid instance", __func__);
 		return;
 	}
 
-	if (soc->ops->ppe_ops->ppeds_entry_detach) {
-		return soc->ops->ppe_ops->ppeds_entry_detach
-			(soc, vdev_id);
-	}
+	if (soc->ops->ppeds_ops->ppeds_entry_detach)
+		return soc->ops->ppeds_ops->ppeds_entry_detach(soc,
+							       vdev_id,
+							       vp_params);
+}
+
+/**
+ * cdp_ppeds_attached() - Check whether ppeds attached
+ * @soc: data path soc handle
+ *
+ * return: true for ppeds attached otherwise false.
+ */
+static inline
+QDF_STATUS cdp_ppeds_attached(struct cdp_soc_t *soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops)
+		return false;
+
+	return true;
 }
 
 /**
@@ -77,16 +220,14 @@ static inline
 void cdp_ppesds_set_int_pri2tid(struct cdp_soc_t *soc,
 				uint8_t *pri2tid)
 {
-	if (!soc || !soc->ops || !soc->ops->ppe_ops) {
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s invalid instance", __func__);
 		return;
 	}
 
-	if (soc->ops->ppe_ops->ppeds_set_int_pri2tid) {
-		return soc->ops->ppe_ops->ppeds_set_int_pri2tid
-			(soc, pri2tid);
-	}
+	if (soc->ops->ppeds_ops->ppeds_set_int_pri2tid)
+		return soc->ops->ppeds_ops->ppeds_set_int_pri2tid(soc, pri2tid);
 }
 
 /**
@@ -101,15 +242,14 @@ static inline
 void cdp_ppesds_update_int_pri2tid(struct cdp_soc_t *soc,
 				   uint8_t pri, uint8_t tid)
 {
-	if (!soc || !soc->ops || !soc->ops->ppe_ops) {
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s invalid instance", __func__);
 	}
 
-	if (soc->ops->ppe_ops->ppeds_update_int_pri2tid) {
-		return soc->ops->ppe_ops->ppeds_update_int_pri2tid
-		       (soc, pri, tid);
-	}
+	if (soc->ops->ppeds_ops->ppeds_update_int_pri2tid)
+		return soc->ops->ppeds_ops->ppeds_update_int_pri2tid(soc, pri,
+								     tid);
 }
 
 /**
@@ -121,14 +261,14 @@ void cdp_ppesds_update_int_pri2tid(struct cdp_soc_t *soc,
 static inline
 void cdp_ppesds_entry_dump(struct cdp_soc_t *soc)
 {
-	if (!soc || !soc->ops || !soc->ops->ppe_ops) {
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s invalid instance", __func__);
 		return;
 	}
 
-	if (soc->ops->ppe_ops->ppeds_entry_dump)
-		soc->ops->ppe_ops->ppeds_entry_dump(soc);
+	if (soc->ops->ppeds_ops->ppeds_entry_dump)
+		soc->ops->ppeds_ops->ppeds_entry_dump(soc);
 }
 
 /**
@@ -143,16 +283,15 @@ static inline
 QDF_STATUS cdp_ppesds_enable_pri2tid(struct cdp_soc_t *soc,
 				     uint8_t vdev_id, bool val)
 {
-	if (!soc || !soc->ops || !soc->ops->ppe_ops) {
+	if (!soc || !soc->ops || !soc->ops->ppeds_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
 			  "%s invalid instance", __func__);
 		return QDF_STATUS_E_INVAL;
 	}
 
-	if (soc->ops->ppe_ops->ppeds_enable_pri2tid) {
-		return soc->ops->ppe_ops->ppeds_enable_pri2tid(soc,
-				vdev_id, val);
-	}
+	if (soc->ops->ppeds_ops->ppeds_enable_pri2tid)
+		return soc->ops->ppeds_ops->ppeds_enable_pri2tid(soc, vdev_id,
+								 val);
 
 	return QDF_STATUS_E_NOSUPPORT;
 }

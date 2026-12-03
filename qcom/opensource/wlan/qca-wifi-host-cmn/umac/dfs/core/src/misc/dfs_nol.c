@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
  * Copyright (c) 2002-2010, Atheros Communications Inc.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -54,7 +54,8 @@ bool dfs_get_update_nol_flag(struct wlan_dfs *dfs)
 }
 
 /**
- * dfs_nol_elem_free_work_cb -  Free NOL element
+ * dfs_nol_elem_free_work_cb() -  Free NOL element
+ * @context: work context (wlan_dfs)
  *
  * Free the NOL element memory
  */
@@ -88,6 +89,11 @@ void dfs_nol_attach(struct wlan_dfs *dfs)
 	TAILQ_INIT(&dfs->dfs_nol_free_list);
 	dfs->dfs_use_nol = 1;
 	WLAN_DFSNOL_LOCK_CREATE(dfs);
+
+	if (dfs->is_retain_nol_cfg_enabled)
+		dfs->dfs_mm_nolinfo = dfs_mlme_nol_alloc_nol(dfs->dfs_pdev_obj);
+	else
+		dfs->dfs_mm_nolinfo = NULL;
 }
 
 void dfs_nol_detach(struct wlan_dfs *dfs)
@@ -163,6 +169,7 @@ dfs_remove_from_nol(qdf_hrtimer_data_t *arg)
 {
 	struct wlan_dfs *dfs;
 	uint16_t delfreq;
+	qdf_freq_t nolfreq;
 	uint16_t delchwidth;
 	uint8_t chan;
 	struct dfs_nolelem *nol_arg;
@@ -170,6 +177,10 @@ dfs_remove_from_nol(qdf_hrtimer_data_t *arg)
 	nol_arg = container_of(arg, struct dfs_nolelem, nol_timer);
 	dfs = nol_arg->nol_dfs;
 	delfreq = nol_arg->nol_freq;
+	/* Since the content of delfreq might change remember it.
+	 * The NOL freq will be used by NOL puncture handler.
+	 */
+	nolfreq = delfreq;
 	delchwidth = nol_arg->nol_chwidth;
 
 	/* Delete the given NOL entry. */
@@ -190,6 +201,8 @@ dfs_remove_from_nol(qdf_hrtimer_data_t *arg)
 
 	utils_dfs_save_nol(dfs->dfs_pdev_obj);
 
+	if (dfs->dfs_use_puncture)
+		dfs_handle_nol_puncture(dfs, nolfreq);
 	/*
 	 * Check if a channel is configured by the user to which we have to
 	 * switch after it's NOL expiry. If that is the case, change
@@ -348,6 +361,11 @@ void dfs_set_nol(struct wlan_dfs *dfs,
 
 			DFS_NOL_ADD_CHAN_LOCKED(dfs, chan.dfs_ch_freq,
 						(nol_time_lft_ms / TIME_IN_MS));
+
+			utils_dfs_deliver_event(dfs->dfs_pdev_obj,
+						chan.dfs_ch_freq,
+						WLAN_EV_NOL_STARTED);
+
 			utils_dfs_reg_update_nol_chan_for_freq(
 						dfs->dfs_pdev_obj,
 						&chan.dfs_ch_freq,

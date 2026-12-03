@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -59,6 +59,16 @@
 	QDF_TRACE_INFO_NO_FL(QDF_MODULE_ID_MGMT_TXRX, params)
 #define mgmttxrx_nofl_debug(params...) \
 	QDF_TRACE_DEBUG_NO_FL(QDF_MODULE_ID_MGMT_TXRX, params)
+
+/**
+ * mgmt_txrx_frame_hex_dump() - Print the type and dump the rx tx frame
+ * @frame_data: The base address of the mgmt frame data to be logged.
+ * @frame_len: The size of the frame to be logged.
+ * @is_tx: is tx frame
+ *
+ * Return:  None
+ */
+void mgmt_txrx_frame_hex_dump(void *frame_data, int frame_len, bool is_tx);
 
 /**
  * enum mgmt_subtype - enum of mgmt. subtypes
@@ -121,7 +131,7 @@ enum mgmt_subtype {
  * @ACTION_CATEGORY_SIG: S1G Action frame
  * @ACTION_CATEGORY_FLOW_CONTROL: Flow Control Action frame
  * @ACTION_CATEGORY_CONTROL_RSP_MCS_NEGO: Control Response MCS Negotiation frame
- * @ACTION_CATEGORY_FIL: FILS Action frame
+ * @ACTION_CATEGORY_FILS: FILS Action frame
  * @ACTION_CATEGORY_CDMG: CDMG Action frame
  * @ACTION_CATEGORY_CMMG: CMMG Action frame
  * @ACTION_CATEGORY_GLK: GLK Action frame
@@ -235,6 +245,7 @@ enum block_ack_actioncode {
  * @PUB_ACTION_TDLS_DISCRESP: tdls discovery response public action frame
  * @PUB_ACTION_FTM_REQUEST: FTM request action frame
  * @PUB_ACTION_FTM_RESPONSE: FTM response action frame
+ * @PUB_ACTION_FILS_DISCOVERY: FILS Discovery action frame
  */
 enum pub_actioncode {
 	PUB_ACTION_2040_BSS_COEXISTENCE = 0,
@@ -247,6 +258,7 @@ enum pub_actioncode {
 	PUB_ACTION_TDLS_DISCRESP = 14,
 	PUB_ACTION_FTM_REQUEST = 32,
 	PUB_ACTION_FTM_RESPONSE = 33,
+	PUB_ACTION_FILS_DISCOVERY = 34,
 };
 
 /**
@@ -315,16 +327,28 @@ enum sa_query_action {
 
 /**
  * enum protected_dual_actioncode - protected dual action frames
+ * @PDPA_ACTION_VENDOR_SPECIFIC: PDPA action vendor specific frame
  * @PDPA_GAS_INIT_REQ: pdpa gas init request frame
  * @PDPA_GAS_INIT_RSP: pdpa gas init response frame
  * @PDPA_GAS_COMEBACK_REQ: pdpa gas comeback request frame
  * @PDPA_GAS_COMEBACK_RSP: pdpa gas comeback response frame
  */
 enum protected_dual_actioncode {
+	PDPA_ACTION_VENDOR_SPECIFIC = 9,
 	PDPA_GAS_INIT_REQ = 10,
 	PDPA_GAS_INIT_RSP = 11,
 	PDPA_GAS_COMEBACK_REQ = 12,
 	PDPA_GAS_COMEBACK_RSP = 13,
+};
+
+/**
+ * enum chan_usage_mode - Channel usage mode types
+ * @CHAN_USAGE_AIDABLE_BSS_CSA_REQ: Channel usage aided BSS CSA request.
+ * @CHAN_USAGE_CAPABILITY_NOTIFY: Channel usage capability notification.
+ */
+enum chan_usage_mode {
+	CHAN_USAGE_AIDABLE_BSS_CSA_REQ = 4,
+	CHAN_USAGE_CAPABILITY_NOTIFY = 5,
 };
 
 /**
@@ -341,6 +365,8 @@ enum protected_dual_actioncode {
  * @WNM_SLEEP_RESP: wnm sleep response frame
  * @WNM_TIM_REQ: wnm Tim broadcast request frame
  * @WNM_TIM_RESP: wnm Tim broadcast response frame
+ * @WNM_CHAN_USAGE_REQ: wnm channel usage request frame
+ * @WNM_CHAN_USAGE_RESP: wnm channel usage response frame
  * @WNM_NOTIF_REQUEST: wnm notify request frame
  * @WNM_NOTIF_RESPONSE: wnm notify response frame
  */
@@ -357,6 +383,8 @@ enum wnm_actioncode {
 	WNM_SLEEP_RESP = 17,
 	WNM_TIM_REQ = 18,
 	WNM_TIM_RESP = 19,
+	WNM_CHAN_USAGE_REQ = 21,
+	WNM_CHAN_USAGE_RESP = 22,
 	WNM_NOTIF_REQUEST = 26,
 	WNM_NOTIF_RESPONSE = 27,
 };
@@ -374,6 +402,8 @@ enum wnm_actioncode {
  * @TDLS_PEER_PSM_RESPONSE: tdls peer psm response frame
  * @TDLS_PEER_TRAFFIC_RESPONSE: tdls peer traffic response frame
  * @TDLS_DISCOVERY_REQUEST: tdls discovery request frame
+ * @TDLS_DISCOVERY_RESPONSE: tdls discovery response frame
+ * @TDLS_MAX_ACTION_CODE: tdls max number of invalid action
  */
 enum tdls_actioncode {
 	TDLS_SETUP_REQUEST = 0,
@@ -388,6 +418,8 @@ enum tdls_actioncode {
 	TDLS_PEER_TRAFFIC_RESPONSE = 9,
 	TDLS_DISCOVERY_REQUEST = 10,
 	TDLS_DISCOVERY_RESPONSE = 14,
+	/* keep last one */
+	TDLS_MAX_ACTION_CODE,
 };
 
 /**
@@ -499,6 +531,7 @@ enum vht_actioncode {
 /**
  * enum twt_actioncode - twt action frames
  * @TWT_SETUP: twt set up action frame
+ * @TWT_TEARDOWN: twt teardown action frame
  * @TWT_INFORMATION: twt information action frame
  */
 enum twt_actioncode {
@@ -512,11 +545,17 @@ enum twt_actioncode {
  * @EHT_T2LM_REQUEST: T2LM request action frame
  * @EHT_T2LM_RESPONSE: T2LM response action frame
  * @EHT_T2LM_TEARDOWN: T2LM teardown action frame
+ * @EHT_EPCS_REQUEST: EPCS request action frame
+ * @EHT_EPCS_RESPONSE: EPCS response action frame
+ * @EHT_EPCS_TEARDOWN: EPCS teardown action frame
  */
 enum eht_actioncode {
 	EHT_T2LM_REQUEST = 0,
 	EHT_T2LM_RESPONSE = 1,
 	EHT_T2LM_TEARDOWN = 2,
+	EHT_EPCS_REQUEST = 3,
+	EHT_EPCS_RESPONSE = 4,
+	EHT_EPCS_TEARDOWN = 5,
 };
 
 /**
@@ -572,6 +611,10 @@ struct action_frm_hdr {
  * @MGMT_ACTION_RRM_LINK_MEASUREMENT_RPT: rrm link meas. report action frame
  * @MGMT_ACTION_RRM_NEIGHBOR_REQ: rrm neighbor request action frame
  * @MGMT_ACTION_RRM_NEIGHBOR_RPT: rrm neighbor response action frame
+ * @MGMT_ACTION_FT_REQUEST: ft request action frame
+ * @MGMT_ACTION_FT_RESPONSE: ft response action frame
+ * @MGMT_ACTION_FT_CONFIRM: ft confirm action frame
+ * @MGMT_ACTION_FT_ACK: ft ack action frame
  * @MGMT_ACTION_HT_NOTIFY_CHANWIDTH: notify channel width action frame
  * @MGMT_ACTION_HT_SMPS:            spatial multiplexing power save action frame
  * @MGMT_ACTION_HT_PSMP:            psmp action frame
@@ -600,6 +643,8 @@ struct action_frm_hdr {
  * @MGMT_ACTION_WNM_SLEEP_RESP: wnm sleep response frame
  * @MGMT_ACTION_WNM_TIM_REQ:    wnm Tim broadcast request frame
  * @MGMT_ACTION_WNM_TIM_RESP:   wnm Tim broadcast response frame
+ * @MGMT_ACTION_WNM_CHAN_USAGE_REQ: wnm channel usage request frame
+ * @MGMT_ACTION_WNM_CHAN_USAGE_RESP: wnm channel usage response frame
  * @MGMT_ACTION_TDLS_SETUP_REQ:     tdls setup request action frame
  * @MGMT_ACTION_TDLS_SETUP_RSP:     tdls setup response frame
  * @MGMT_ACTION_TDLS_SETUP_CNF:     tdls setup confirm frame
@@ -638,7 +683,7 @@ struct action_frm_hdr {
  * @MGMT_ACTION_GAS_COMEBACK_REQUEST: GAS Comeback request action frame
  * @MGMT_ACTION_GAS_COMEBACK_RESPONSE: GAS Comeback response action frame
  * @MGMT_ACTION_FST_SETUP_REQ: FST setup request frame
- * @MGMT_ACTION_FST_SETUP_RSPA: FST setup response frame
+ * @MGMT_ACTION_FST_SETUP_RSP: FST setup response frame
  * @MGMT_ACTION_FST_TEAR_DOWN: FST qos teardown frame
  * @MGMT_ACTION_FST_ACK_REQ: FST ack frame for request
  * @MGMT_ACTION_FST_ACK_RSP: FST ack frame for response
@@ -657,8 +702,12 @@ struct action_frm_hdr {
  * @MGMT_ACTION_EHT_T2LM_REQUEST: T2LM request frame
  * @MGMT_ACTION_EHT_T2LM_RESPONSE: T2LM response frame
  * @MGMT_ACTION_EHT_T2LM_TEARDOWN: T2LM teardown frame
+ * @MGMT_ACTION_EHT_EPCS_REQUEST: EPCS request frame
+ * @MGMT_ACTION_EHT_EPCS_RESPONSE: EPCS response frame
+ * @MGMT_ACTION_EHT_EPCS_TEARDOWN: EPCS teardown frame
  * @MGMT_ACTION_FTM_REQUEST: FTM request frame
  * @MGMT_ACTION_FTM_RESPONSE: FTM response frame
+ * @MGMT_ACTION_FILS_DISCOVERY: FILS Discovery frame
  * @MGMT_MAX_FRAME_TYPE:         max. mgmt frame types
  */
 enum mgmt_frame_type {
@@ -734,6 +783,8 @@ enum mgmt_frame_type {
 	MGMT_ACTION_WNM_SLEEP_RESP,
 	MGMT_ACTION_WNM_TIM_REQ,
 	MGMT_ACTION_WNM_TIM_RESP,
+	MGMT_ACTION_WNM_CHAN_USAGE_REQ,
+	MGMT_ACTION_WNM_CHAN_USAGE_RESP,
 	MGMT_ACTION_TDLS_SETUP_REQ,
 	MGMT_ACTION_TDLS_SETUP_RSP,
 	MGMT_ACTION_TDLS_SETUP_CNF,
@@ -791,8 +842,12 @@ enum mgmt_frame_type {
 	MGMT_ACTION_EHT_T2LM_REQUEST,
 	MGMT_ACTION_EHT_T2LM_RESPONSE,
 	MGMT_ACTION_EHT_T2LM_TEARDOWN,
+	MGMT_ACTION_EHT_EPCS_REQUEST,
+	MGMT_ACTION_EHT_EPCS_RESPONSE,
+	MGMT_ACTION_EHT_EPCS_TEARDOWN,
 	MGMT_ACTION_FTM_REQUEST,
 	MGMT_ACTION_FTM_RESPONSE,
+	MGMT_ACTION_FILS_DISCOVERY,
 	MGMT_MAX_FRAME_TYPE,
 };
 
@@ -823,21 +878,99 @@ struct frm_conn_ap {
 };
 
 /**
+ * enum mgmt_rx_evt_ext_meta_id - Identifier to rx_params ext data
+ * @MGMT_RX_PARAMS_EXT_META_ADDBA: Tag id to indicate ADDBA meta info
+ * @MGMT_RX_PARAMS_EXT_META_TWT: Tag id to indicate TWT IE in meta info
+ */
+enum mgmt_rx_evt_ext_meta_id {
+	MGMT_RX_PARAMS_EXT_META_ADDBA,
+	MGMT_RX_PARAMS_EXT_META_TWT,
+};
+
+#define MAX_TWT_IE_RX_PARAMS_LEN 255
+/**
  * struct mgmt_rx_event_ext_params - Host mgmt extended params
- * @ba_win_size: Block-Ack window size
- * @reo_win_size: Reo win size
+ * @meta_id: Meta id to identify if this is ADDBA or TWT related info
+ * @add_ba_params: set for meta_id MGMT_RX_PARAMS_EXT_META_ADDBA
+ *     @ba_win_size: Block-Ack window size
+ *     @reo_win_size: Reo win size
+ * @twt_ie:  Set when meta_id is MGMT_RX_PARAMS_EXT_META_TWT
+ *     @ie_len: IE len of TWT IE from FW
+ *     @ie_data: IE data of TWT IE from FW
+ * @u: union of above two params as it is mutually exclusive.
  */
 struct mgmt_rx_event_ext_params {
-	uint16_t ba_win_size;
-	uint16_t reo_win_size;
+	enum mgmt_rx_evt_ext_meta_id meta_id;
+	union {
+		struct add_ba_params {
+			uint16_t ba_win_size;
+			uint16_t reo_win_size;
+		} addba;
+		struct twt_ie {
+			uint16_t ie_len;
+			uint8_t ie_data[MAX_TWT_IE_RX_PARAMS_LEN];
+		} twt;
+	} u;
 };
+
+#ifdef WLAN_FEATURE_11BE_MLO
+#define CU_VDEV_MAP_MASK 0xFFFF
+/*
+ * Maximum number of CU LINKS across the system.
+ * this is not the CU links within and AP MLD.
+ */
+#define CU_MAX_MLO_LINKS 6
+#define MAX_AP_MLDS_PER_LINK 16
+/**
+ * struct mlo_mgmt_ml_info - Ongoing Critical Update information.
+ * @cu_vdev_map: Per link critical update ap vdev bit map.
+ *               bit 0  Indicate vap with least vdev id in a link
+ *               bit 15 Indicate vap with max vdev id in a link
+ * @vdev_bpcc: Each byte contains BPCC value per MLO VAP
+ *             16 byte entries for each link corresponding to AP MLD in a link.
+ *             Max number of byte entries will be
+ *             (max MLO links supported * max AP MLDs in a link).
+ *
+ * The mlo_mgmt_ml_info contain AP MLD CU indication and latest copies of BSS
+ * parameter change count BPCC values of all AP MLDs in an available MLO links.
+ * Per-link contains 16 AP MLDs at max.
+ * 16 bits to indicate respective AP MLD VDEVs in a link.
+ * Number of max links supported are 6.
+ */
+struct mlo_mgmt_ml_info {
+	uint16_t cu_vdev_map[CU_MAX_MLO_LINKS];
+	uint8_t  vdev_bpcc[MAX_AP_MLDS_PER_LINK * CU_MAX_MLO_LINKS];
+};
+
+/**
+ * struct mlo_bcast_t2lm_info - TID-to-link mapping broadcast info
+ * @num_vdevs: Number of vdevs for which FW populated the expected duration
+ * @vdev_id: Array of vdev ids
+ * @expected_duration: Array of expected duration for vdev ids
+ */
+struct mlo_bcast_t2lm_info {
+	uint8_t num_vdevs;
+	uint8_t vdev_id[MAX_AP_MLDS_PER_LINK];
+	uint32_t expected_duration[MAX_AP_MLDS_PER_LINK];
+};
+
+/**
+ * struct mlo_vdev_pause - ML vdev pause info
+ * @vdev_id: vdev id of vdev to be paused
+ * @vdev_pause_duration: vdev pause duration
+ */
+struct mlo_vdev_pause {
+	uint16_t vdev_id;
+	uint32_t vdev_pause_duration;
+};
+#endif
 
 /**
  * struct mgmt_rx_event_params - host mgmt header params
  * @chan_freq: channel frequency on which this frame is received
  * @channel: channel on which this frame is received
  * @snr: snr information used to call rssi
- * @rssi_ctl[WLAN_MGMT_TXRX_HOST_MAX_ANTENNA]: RSSI of PRI 20MHz for each chain
+ * @rssi_ctl: RSSI of PRI 20MHz for each chain
  * @rate: Rate kbps
  * @phy_mode: rx phy mode
  * @buf_len: length of the frame
@@ -851,13 +984,18 @@ struct mgmt_rx_event_ext_params {
  *         scan source for a scan result mgmt frame
  * @rssi: combined RSSI, i.e. the sum of the snr + noise floor (dBm units)
  * @tsf_delta: tsf delta
+ * @tsf_l32: tsf value
  * @pdev_id: pdev id
  * @rx_params: pointer to other rx params
  *             (win specific, will be removed in phase 4)
  * @reo_params: Pointer to MGMT Rx REO params
  * @pn_params: Frame PN params
  * @ext_params: Extended params
- * @frm_con_ap: Frame is from connected ap
+ * @is_conn_ap: Frame is from connected ap
+ * @cu_params: MLO MGMT Critical Update params
+ * @link_removal_info: MLO link removal information array
+ * @num_link_removal_info: Number of elements in @link_removal_info
+ * @t2lm_params: T2LM related info received from FW
  */
 struct mgmt_rx_event_params {
 	uint32_t    chan_freq;
@@ -880,7 +1018,36 @@ struct mgmt_rx_event_params {
 	struct frame_pn_params pn_params;
 	struct mgmt_rx_event_ext_params *ext_params;
 	struct frm_conn_ap is_conn_ap;
+#ifdef WLAN_FEATURE_11BE_MLO
+	struct mlo_mgmt_ml_info cu_params;
+	struct mgmt_rx_mlo_link_removal_info *link_removal_info;
+	int num_link_removal_info;
+	struct mlo_bcast_t2lm_info t2lm_params;
+#endif
 };
+
+/**
+ * struct mgmt_mlo_link_info_sync_params - host mgmt mlo link info header params
+ * @cu_params: MLO MGMT Critical Update params
+ * @link_removal_info: MLO link removal information array
+ * @num_link_removal_info: Number of elements in @link_removal_info
+ * @t2lm_params: T2LM related info received from FW
+ */
+struct mgmt_mlo_link_info_sync_params {
+#ifdef WLAN_FEATURE_11BE_MLO
+	struct mlo_mgmt_ml_info cu_params;
+	struct mgmt_rx_mlo_link_removal_info *link_removal_info;
+	int num_link_removal_info;
+	struct mlo_bcast_t2lm_info t2lm_params;
+#endif
+};
+
+#ifdef WLAN_FEATURE_11BE_MLO
+#define free_mgmt_rx_mlo_link_removal_info(rx_params) \
+			qdf_mem_free((rx_params)->link_removal_info)
+#else
+#define free_mgmt_rx_mlo_link_removal_info(rx_params)
+#endif
 
 #ifdef WLAN_MGMT_RX_REO_SUPPORT
 static inline
@@ -918,6 +1085,7 @@ free_mgmt_rx_event_params(struct mgmt_rx_event_params *rx_params)
 	if (rx_params) {
 		qdf_mem_free(rx_params->ext_params);
 		qdf_mem_free(rx_params->reo_params);
+		free_mgmt_rx_mlo_link_removal_info(rx_params);
 	}
 
 	qdf_mem_free(rx_params);
@@ -946,15 +1114,18 @@ struct mgmt_rx_event_params *alloc_mgmt_rx_event_params(void)
 static inline void
 free_mgmt_rx_event_params(struct mgmt_rx_event_params *rx_params)
 {
-	if (rx_params)
+	if (rx_params) {
 		qdf_mem_free(rx_params->ext_params);
+		free_mgmt_rx_mlo_link_removal_info(rx_params);
+	}
 
 	qdf_mem_free(rx_params);
 }
 #endif
 
 /**
- * mgmt_tx_download_comp_cb - function pointer for tx download completions.
+ * typedef mgmt_tx_download_comp_cb() - function pointer for tx download
+ *                                      completions.
  * @context: caller component specific context
  * @buf: buffer
  * @free: to free/not free the buffer
@@ -968,7 +1139,7 @@ typedef QDF_STATUS (*mgmt_tx_download_comp_cb)(void *context,
 					 qdf_nbuf_t buf, bool free);
 
 /**
- * mgmt_ota_comp_cb - function pointer for tx ota completions.
+ * typedef mgmt_ota_comp_cb() - function pointer for tx ota completions.
  * @context: caller component specific context
  * @buf: buffer
  * @status: tx completion status
@@ -982,7 +1153,8 @@ typedef QDF_STATUS (*mgmt_ota_comp_cb)(void *context, qdf_nbuf_t buf,
 				 uint32_t status, void *tx_compl_params);
 
 /**
- * mgmt_frame_rx_callback - function pointer for receiving mgmt rx frames
+ * typedef mgmt_frame_rx_callback() - function pointer for receiving mgmt
+ *                                    rx frames
  * @psoc: psoc context
  * @peer: peer
  * @buf: buffer
@@ -1001,7 +1173,7 @@ typedef QDF_STATUS (*mgmt_frame_rx_callback)(
 			enum mgmt_frame_type frm_type);
 
 /**
- * mgmt_frame_fill_peer_cb - Function pointer to fill peer in the buf
+ * typedef mgmt_frame_fill_peer_cb() - Function pointer to fill peer in the buf
  * @peer: peer
  * @buf: buffer
  *
@@ -1050,8 +1222,8 @@ QDF_STATUS wlan_mgmt_txrx_deinit(void);
  * @peer: peer
  * @context: caller component specific context
  * @buf: buffer to be transmitted
- * @comp_cb: download completion cb function
- * @ota_cb: post processing cb function
+ * @tx_comp_cb: download completion cb function
+ * @tx_ota_comp_cb: post processing cb function
  * @comp_id: umac component id
  * @mgmt_tx_params: mgmt tx params
  *
@@ -1076,7 +1248,7 @@ bool wlan_mgmt_is_rmf_mgmt_action_frame(uint8_t action_category);
 
 /**
  * wlan_mgmt_txrx_beacon_frame_tx() - transmits mgmt. beacon
- * @psoc: psoc context
+ * @peer: peer context
  * @buf: buffer to be transmitted
  * @comp_id: umac component id
  *

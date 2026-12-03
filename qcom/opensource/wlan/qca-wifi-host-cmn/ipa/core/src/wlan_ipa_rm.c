@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -73,10 +73,24 @@ QDF_STATUS wlan_ipa_set_perf_level(struct wlan_ipa_priv *ipa_ctx,
 static inline
 QDF_STATUS wlan_ipa_update_perf_level(struct wlan_ipa_priv *ipa_ctx, int client)
 {
-	struct wlan_objmgr_pdev *pdev = ipa_ctx->pdev;
-	qdf_freq_t low_2g, high_2g;
+	struct wlan_objmgr_psoc *psoc = ipa_ctx->psoc;
+	struct wlan_objmgr_pdev *pdev = NULL;
+	qdf_freq_t low_2g = 0;
+	qdf_freq_t high_2g = 0;
+	qdf_freq_t low_5g = 0, high_5g = 0;
+	uint8_t pdev_id = 0;
 
-	wlan_reg_get_freq_range(pdev, &low_2g, &high_2g, NULL, NULL);
+	for (pdev_id = 0; pdev_id < psoc->soc_objmgr.wlan_pdev_count; ++pdev_id) {
+		pdev = psoc->soc_objmgr.wlan_pdev_list[pdev_id];
+
+		wlan_reg_get_freq_range(pdev, &low_2g, &high_2g,
+					&low_5g, &high_5g);
+		if (low_5g != 0 || high_5g != 0) {
+			low_2g = 0;
+			high_2g = 0;
+			break;
+		}
+	}
 
 	if (low_2g != 0 || high_2g != 0) {
 		return cdp_ipa_set_perf_level(
@@ -94,8 +108,7 @@ QDF_STATUS wlan_ipa_update_perf_level(struct wlan_ipa_priv *ipa_ctx, int client)
 static inline
 QDF_STATUS wlan_ipa_update_perf_level(struct wlan_ipa_priv *ipa_ctx, int client)
 {
-	return cdp_ipa_set_perf_level(ipa_ctx->dp_soc,
-				      client,
+	return cdp_ipa_set_perf_level(ipa_ctx->dp_soc, client,
 				      WLAN_IPA_MAX_BANDWIDTH, ipa_ctx->hdl);
 }
 #endif
@@ -126,11 +139,73 @@ QDF_STATUS wlan_ipa_init_perf_level(struct wlan_ipa_priv *ipa_ctx)
 	return QDF_STATUS_SUCCESS;
 }
 
+bool wlan_ipa_set_perf_level_bw_enabled(struct wlan_ipa_priv *ipa_ctx)
+{
+	/*
+	 * Do bandwidth-based IPA perf vote only when all below are met.
+	 * a. IPA is enabled.
+	 * b. IPA clk scaling is _not_ enabled.
+	 * c. IPA force voting is enabled.
+	 */
+	return wlan_ipa_is_enabled(ipa_ctx->config) &&
+	       !wlan_ipa_is_clk_scaling_enabled(ipa_ctx->config) &&
+	       ipa_ctx->config->ipa_force_voting;
+}
+
+void wlan_ipa_set_perf_level_bw(struct wlan_ipa_priv *ipa_ctx,
+				enum wlan_ipa_bw_level lvl)
+{
+	uint32_t max_mbps;
+	int ret;
+
+	if (!wlan_ipa_set_perf_level_bw_enabled(ipa_ctx))
+		return;
+
+	ipa_ctx->curr_bw_level = lvl;
+
+	if (!ipa_ctx->uc_loaded) {
+		ipa_info_rl("current bw level %u", ipa_ctx->curr_bw_level);
+		return;
+	}
+
+	ipa_debug("Set perf level to %d", lvl);
+
+	if (lvl == WLAN_IPA_BW_LEVEL_HIGH)
+		max_mbps = ipa_ctx->config->ipa_bw_high;
+	else if (lvl == WLAN_IPA_BW_LEVEL_MEDIUM)
+		max_mbps = ipa_ctx->config->ipa_bw_medium;
+	else
+		max_mbps = ipa_ctx->config->ipa_bw_low;
+
+	ret = cdp_ipa_set_perf_level(ipa_ctx->dp_soc,
+				     QDF_IPA_CLIENT_WLAN1_CONS,
+				     max_mbps,
+				     ipa_ctx->hdl);
+	if (ret) {
+		ipa_err("CONS set perf profile failed: %d", ret);
+		return;
+	}
+
+	ret = cdp_ipa_set_perf_level(ipa_ctx->dp_soc,
+				     QDF_IPA_CLIENT_WLAN1_PROD,
+				     max_mbps,
+				     ipa_ctx->hdl);
+	if (ret)
+		ipa_err("PROD set perf profile failed: %d", ret);
+}
+
 #ifdef FEATURE_METERING
 void wlan_ipa_init_metering(struct wlan_ipa_priv *ipa_ctx)
 {
 	qdf_event_create(&ipa_ctx->ipa_uc_sharing_stats_comp);
 	qdf_event_create(&ipa_ctx->ipa_uc_set_quota_comp);
+}
+#endif
+
+#ifdef IPA_OPT_WIFI_DP
+void wlan_ipa_add_rem_flt_cb_event(struct wlan_ipa_priv *ipa_ctx)
+{
+	qdf_event_create(&ipa_ctx->ipa_flt_evnt);
 }
 #endif
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  * Copyright (c) 2017-2018, 2020-2021 The Linux Foundation. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
@@ -31,7 +31,7 @@
 #include "wlan_scan_manager_6ghz.h"
 
 /**
- * struct scan_event_listners - listeners interested in a particular scan event
+ * struct scan_event_listeners - listeners interested in a particular scan event
  * @count: number of listeners
  * @cb: callback handler
  */
@@ -51,7 +51,6 @@ bool scm_is_scan_allowed(struct wlan_objmgr_vdev *vdev);
 /**
  * scm_scan_start_req() - scan start req core api
  * @msg: scheduler message object containing start scan req params
- * @req: start scan req params
  *
  * The API to start a scan
  *
@@ -62,7 +61,6 @@ QDF_STATUS scm_scan_start_req(struct scheduler_msg *msg);
 /**
  * scm_scan_cancel_req() - scan cancel req core api
  * @msg: scheduler message object containing stop scan params
- * @req: stop scan params
  *
  * The API to cancel a scan
  *
@@ -139,4 +137,11 @@ QDF_STATUS scm_scan_cancel_flush_callback(struct scheduler_msg *msg);
 void scm_disable_obss_pdev_scan(struct wlan_objmgr_psoc *psoc,
 				struct wlan_objmgr_pdev *pdev);
 
+/**
+ * scm_set_obss_scan_enable() - Public API to set obss scan enable
+ * @vdev: vdev pointer
+ *
+ * Return: void
+ */
+void scm_set_obss_scan_enable(struct wlan_objmgr_vdev *vdev);
 #endif

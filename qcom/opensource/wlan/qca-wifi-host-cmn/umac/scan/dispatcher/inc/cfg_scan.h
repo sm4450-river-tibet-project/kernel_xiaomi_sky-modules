@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -44,6 +44,7 @@
  *  channels and doesn't set the flag FLAG_SCAN_ONLY_IF_RNR_FOUND for any 6g
  *  (PSC/non-PSC) channels. Rest of the scans will be done only on RNR (PSC and
  *  non-PSC channels).
+ * @SCAN_MODE_6G_MAX: Max enumeration
  */
 enum scan_mode_6ghz {
 	SCAN_MODE_6G_NO_CHANNEL,
@@ -203,7 +204,7 @@ enum scan_mode_6ghz {
  */
 #define CFG_MIN_6G_CHANNEL_TIME CFG_INI_UINT(\
 		"min_dwell_time_6g",\
-		5, 60, 25,\
+		5, 105, PLATFORM_VALUE(25, 104),\
 		CFG_VALUE_OR_DEFAULT, "min dwell time for 6G channels")
 
 /*
@@ -226,7 +227,7 @@ enum scan_mode_6ghz {
  */
 #define CFG_ACTIVE_MAX_6G_CHANNEL_TIME CFG_INI_UINT(\
 		"active_max_channel_time_6g",\
-		0, 10000, 60,\
+		0, 10000, PLATFORM_VALUE(60, 110),\
 		CFG_VALUE_OR_DEFAULT, "max active dwell time for 6G channels")
 
 /*
@@ -248,7 +249,7 @@ enum scan_mode_6ghz {
  */
 #define CFG_PASSIVE_MAX_6G_CHANNEL_TIME CFG_INI_UINT(\
 		"passive_max_channel_time_6g",\
-		0, 10000, 60,\
+		0, 10000, PLATFORM_VALUE(60, 110),\
 		CFG_VALUE_OR_DEFAULT, "max passive dwell time for 6G channels")
 
 /*
@@ -272,7 +273,7 @@ enum scan_mode_6ghz {
  */
 #define CFG_ACTIVE_MAX_6G_CHANNEL_TIME_CONC CFG_INI_UINT(\
 		"active_max_channel_time_6g_conc",\
-		0, 10000, 40,\
+		0, 10000, PLATFORM_VALUE(40, 110),\
 		CFG_VALUE_OR_DEFAULT, "active conc dwell time for 6G channels")
 
 /*
@@ -296,7 +297,7 @@ enum scan_mode_6ghz {
  */
 #define CFG_PASSIVE_MAX_6G_CHANNEL_TIME_CONC CFG_INI_UINT(\
 		"passive_max_channel_time_6g_conc",\
-		0, 10000, 40,\
+		0, 10000, PLATFORM_VALUE(40, 110),\
 		CFG_VALUE_OR_DEFAULT,\
 		"passive conc dwell time for 6G channels")
 
@@ -1322,6 +1323,31 @@ enum scan_mode_6ghz {
 
 /*
  * <ini>
+ * scan_cache_report_max_time_in_sec - Set max time for scan cache report
+ * @Min: 0
+ * @Max: 180
+ * @Default: 60
+ *
+ * This ini is used to configure Max time for scan cache report
+ *
+ * Related: None
+ *
+ * Supported Feature: STA
+ *
+ * Usage: Internal/External
+ *
+ * </ini>
+ */
+#define CFG_SCAN_CACHE_REPORT_MAX_TIME_IN_SEC CFG_INI_UINT( \
+			"scan_cache_report_max_time_in_sec", \
+			0, \
+			180, \
+			60, \
+			CFG_VALUE_OR_DEFAULT, \
+			"max_scan_cache_report_time_in_sec")
+
+/*
+ * <ini>
  * gEnableSNRMonitoring - Enables SNR Monitoring
  * @Min: 0
  * @Max: 1
@@ -1384,7 +1410,7 @@ enum scan_mode_6ghz {
  * <ini>
  * scan_mode_6ghz_duty_cycle - 6ghz Scan mode duty cycle
  * @Min: 0
- * @Max: 0xFFFF
+ * @Max: 10
  * @Default: 4
  *
  * Configure the 6Ghz scan mode duty cycle
@@ -1407,7 +1433,7 @@ enum scan_mode_6ghz {
 #define CFG_6GHZ_SCAN_MODE_DUTY_CYCLE CFG_INI_UINT( \
 			"scan_mode_6ghz_duty_cycle", \
 			0, \
-			0xFFFF, \
+			10, \
 			4, \
 			CFG_VALUE_OR_DEFAULT, \
 			"6ghz scan mode duty cycle")
@@ -1456,6 +1482,34 @@ enum scan_mode_6ghz {
 			"skip_6g_and_indoor_freq_scan", \
 			false, \
 			"skip sta scan on 6Ghz and 5Ghz indoor channel")
+/*
+ * <ini>
+ * last_scan_ageout_time - To use cached scan results for provided time
+ * duration.
+ * @Min: 0
+ * @Max: 30000 ms
+ * @Default: 0
+ *
+ * This is used to use last cached scan results for provided time.
+ * Instead of issuing new scan, cached scan results can be used to
+ * select best SAP channel if channels are scanned with in the provided
+ * value.
+ *
+ * Related: None.
+ *
+ * Supported Feature: ACS scan optimization
+ *
+ * Usage: Internal
+ *
+ * </ini>
+ */
+#define CFG_LAST_SCAN_AGEOUT_TIME CFG_INI_UINT( \
+			"last_scan_ageout_time", \
+			0, \
+			30000, \
+			30000, \
+			CFG_VALUE_OR_DEFAULT, \
+			"last scan ageout time")
 #define CFG_SCAN_ALL \
 	CFG(CFG_DROP_BCN_ON_CHANNEL_MISMATCH) \
 	CFG(CFG_DROP_BCN_ON_INVALID_FREQ) \
@@ -1495,6 +1549,7 @@ enum scan_mode_6ghz {
 	CFG(CFG_6GHZ_SCAN_MODE_DUTY_CYCLE) \
 	CFG(CFG_SCAN_ALLOW_BSS_WITH_CORRUPTED_IE) \
 	CFG(CFG_SKIP_6GHZ_AND_INDOOR_FREQ_SCAN) \
-	CFG_SCAN_PNO
-
+	CFG_SCAN_PNO \
+	CFG(CFG_LAST_SCAN_AGEOUT_TIME) \
+	CFG(CFG_SCAN_CACHE_REPORT_MAX_TIME_IN_SEC)
 #endif /* __CONFIG_SCAN_H */
