@@ -1,1 +1,10 @@
 include $(WLAN_ROOT)/configs/default_defconfig
+# The vendor fw-api in this tree has no wmi_big_data_dp_stats_tlv_param and no
+# big_data_dp_stats member, so WMI_VDEV_SEND_BIG_DATA_P2_EVENTID cannot be
+# decoded. default_defconfig enables CONFIG_WLAN_FEATURE_BIG_DATA_STATS anyway,
+# which is why wmi_unified_mc_cp_stats_tlv.c fails to compile (it reads
+# param_buf->big_data_dp_stats at line 547). The code is already guarded by
+# #ifdef WLAN_FEATURE_BIG_DATA_STATS, so turning the feature off is the
+# supported way to say this firmware does not implement it -- it is not a
+# workaround, it is the config for the firmware actually shipped here.
+CONFIG_WLAN_FEATURE_BIG_DATA_STATS := n
