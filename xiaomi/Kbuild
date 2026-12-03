@@ -3,7 +3,8 @@
 # The notifier headers are included as "misc/xiaomi_*.h" from
 # touch/, thermal/ and fingerprint/, so the tree root has to be on
 # the include path for every subdirectory.
-subdir-ccflags-y += -I$(src)
+subdir-ccflags-y += -I$(src)/include
+ccflags-y += -I$(src)/include
 obj-y += fingerprint/
 obj-y += misc/
 obj-y += nfc/
