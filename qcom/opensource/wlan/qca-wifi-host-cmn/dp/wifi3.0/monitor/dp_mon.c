@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -22,7 +22,6 @@
 #include <dp_htt.h>
 #include <dp_mon.h>
 #include <dp_rx_mon.h>
-#include <dp_internal.h>
 #include "htt_ppdu_stats.h"
 #include "dp_cal_client_api.h"
 #if defined(DP_CON_MON)
@@ -34,9 +33,6 @@
 #ifdef FEATURE_PERPKT_INFO
 #include "dp_ratetable.h"
 #endif
-#ifdef QCA_SUPPORT_LITE_MONITOR
-#include "dp_lite_mon.h"
-#endif
 
 #define DP_INTR_POLL_TIMER_MS	5
 #define INVALID_FREE_BUFF 0xffffffff
@@ -45,11 +41,6 @@
 #include "dp_rx_mon_feature.h"
 #endif /* WLAN_RX_PKT_CAPTURE_ENH */
 
-#ifdef QCA_UNDECODED_METADATA_SUPPORT
-#define MAX_STRING_LEN_PER_FIELD 6
-#define DP_UNDECODED_ERR_LENGTH (MAX_STRING_LEN_PER_FIELD * CDP_PHYRX_ERR_MAX)
-#endif
-
 #ifdef QCA_MCOPY_SUPPORT
 static inline void
 dp_pdev_disable_mcopy_code(struct dp_pdev *pdev)
@@ -57,6 +48,7 @@ dp_pdev_disable_mcopy_code(struct dp_pdev *pdev)
 	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
 
 	mon_pdev->mcopy_mode = M_COPY_DISABLED;
+	mon_pdev->monitor_configured = false;
 	mon_pdev->mvdev = NULL;
 }
 
@@ -141,68 +133,6 @@ dp_config_mcopy_mode(struct dp_pdev *pdev, int val)
 }
 #endif /* QCA_MCOPY_SUPPORT */
 
-#ifdef QCA_UNDECODED_METADATA_SUPPORT
-static QDF_STATUS
-dp_reset_undecoded_metadata_capture(struct dp_pdev *pdev)
-{
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
-
-	if (mon_pdev->undecoded_metadata_capture) {
-		dp_mon_filter_reset_undecoded_metadata_mode(pdev);
-		status = dp_mon_filter_update(pdev);
-		if (status != QDF_STATUS_SUCCESS) {
-			QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_ERROR,
-				  FL("Undecoded capture filter reset failed"));
-		}
-	}
-	mon_pdev->undecoded_metadata_capture = 0;
-	return status;
-}
-
-static QDF_STATUS
-dp_enable_undecoded_metadata_capture(struct dp_pdev *pdev, int val)
-{
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
-	struct dp_mon_ops *mon_ops;
-
-	if (!mon_pdev->mvdev) {
-		qdf_err("monitor_pdev is NULL");
-		return QDF_STATUS_E_RESOURCES;
-	}
-
-	mon_pdev->undecoded_metadata_capture = val;
-	mon_pdev->monitor_configured = true;
-
-	mon_ops = dp_mon_ops_get(pdev->soc);
-
-	/* Setup the undecoded metadata capture mode filter. */
-	dp_mon_filter_setup_undecoded_metadata_mode(pdev);
-	status = dp_mon_filter_update(pdev);
-	if (status != QDF_STATUS_SUCCESS) {
-		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_ERROR,
-			  FL("Failed to set Undecoded capture filters"));
-		dp_mon_filter_reset_undecoded_metadata_mode(pdev);
-		return status;
-	}
-
-	return status;
-}
-#else
-static inline QDF_STATUS
-dp_reset_undecoded_metadata_capture(struct dp_pdev *pdev)
-{
-	return QDF_STATUS_E_INVAL;
-}
-
-static inline QDF_STATUS
-dp_enable_undecoded_metadata_capture(struct dp_pdev *pdev, int val)
-{
-	return QDF_STATUS_E_INVAL;
-}
-#endif /* QCA_UNDECODED_METADATA_SUPPORT */
-
 QDF_STATUS dp_reset_monitor_mode(struct cdp_soc_t *soc_hdl,
 				 uint8_t pdev_id,
 				 uint8_t special_monitor)
@@ -227,6 +157,7 @@ QDF_STATUS dp_reset_monitor_mode(struct cdp_soc_t *soc_hdl,
 		cdp_ops->soc_config_full_mon_mode((struct cdp_pdev *)pdev,
 						  DP_FULL_MON_DISABLE);
 	mon_pdev->mvdev = NULL;
+	mon_pdev->monitor_configured = false;
 
 	/*
 	 * Lite monitor mode, smart monitor mode and monitor
@@ -241,24 +172,15 @@ QDF_STATUS dp_reset_monitor_mode(struct cdp_soc_t *soc_hdl,
 #if defined(ATH_SUPPORT_NAC)
 		dp_mon_filter_reset_smart_monitor(pdev);
 #endif /* ATH_SUPPORT_NAC */
-		/* for mon 2.0 we make use of lite mon to
-		 * set filters for smart monitor use case.
-		 */
-		dp_monitor_lite_mon_disable_rx(pdev);
-	} else if (mon_pdev->undecoded_metadata_capture) {
-#ifdef QCA_UNDECODED_METADATA_SUPPORT
-		dp_reset_undecoded_metadata_capture(pdev);
-#endif
 	} else {
 		dp_mon_filter_reset_mon_mode(pdev);
 	}
+
 	status = dp_mon_filter_update(pdev);
 	if (status != QDF_STATUS_SUCCESS) {
 		dp_rx_mon_dest_err("%pK: Failed to reset monitor filters",
 				   soc);
 	}
-
-	mon_pdev->monitor_configured = false;
 
 	qdf_spin_unlock_bh(&mon_pdev->mon_lock);
 	return QDF_STATUS_SUCCESS;
@@ -510,12 +432,6 @@ static QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *dp_soc,
 
 	mon_pdev->monitor_configured = true;
 
-	/* disable lite mon if configured, monitor vap takes
-	 * priority over lite mon when its created. Lite mon
-	 * can be configured later again.
-	 */
-	dp_monitor_lite_mon_disable_rx(pdev);
-
 	cdp_ops = dp_mon_cdp_ops_get(soc);
 	if (cdp_ops  && cdp_ops->soc_config_full_mon_mode)
 		cdp_ops->soc_config_full_mon_mode((struct cdp_pdev *)pdev,
@@ -619,27 +535,6 @@ dp_config_debug_sniffer(struct dp_pdev *pdev, int val)
 		status = QDF_STATUS_E_INVAL;
 		break;
 	}
-	return status;
-}
-#endif
-
-#ifdef QCA_UNDECODED_METADATA_SUPPORT
-QDF_STATUS
-dp_mon_config_undecoded_metadata_capture(struct dp_pdev *pdev, int val)
-{
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
-
-	if (!mon_pdev->mvdev && !mon_pdev->scan_spcl_vap_configured) {
-		qdf_err("No monitor or Special vap, undecoded capture not supported");
-		return QDF_STATUS_E_RESOURCES;
-	}
-
-	if (val)
-		status = dp_enable_undecoded_metadata_capture(pdev, val);
-	else
-		status = dp_reset_undecoded_metadata_capture(pdev);
-
 	return status;
 }
 #endif
@@ -765,60 +660,6 @@ void dp_htt_ppdu_stats_detach(struct dp_pdev *pdev)
 		qdf_mem_free(mon_pdev->ppdu_tlv_buf);
 }
 
-QDF_STATUS dp_pdev_get_rx_mon_stats(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
-				    struct cdp_pdev_mon_stats *stats)
-{
-	struct dp_soc *soc = (struct dp_soc *)soc_hdl;
-	struct dp_pdev *pdev = dp_get_pdev_from_soc_pdev_id_wifi3(soc, pdev_id);
-	struct dp_mon_pdev *mon_pdev;
-
-	if (!pdev)
-		return QDF_STATUS_E_FAILURE;
-
-	mon_pdev = pdev->monitor_pdev;
-	if (!mon_pdev)
-		return QDF_STATUS_E_FAILURE;
-
-	qdf_mem_copy(stats, &mon_pdev->rx_mon_stats,
-		     sizeof(struct cdp_pdev_mon_stats));
-
-	return QDF_STATUS_SUCCESS;
-}
-
-#ifdef QCA_UNDECODED_METADATA_SUPPORT
-/**
- * dp_pdev_get_undecoded_capture_stats() - Get undecoded metadata captured
- * monitor pdev stats
- * @mon_pdev: Monitor PDEV handle
- * @rx_mon_stats: Monitor pdev status/destination ring stats
- *
- * Return: None
- */
-static inline void
-dp_pdev_get_undecoded_capture_stats(struct dp_mon_pdev *mon_pdev,
-				    struct cdp_pdev_mon_stats *rx_mon_stats)
-{
-	char undecoded_error[DP_UNDECODED_ERR_LENGTH];
-	uint8_t index = 0, i;
-
-	DP_PRINT_STATS("Rx Undecoded Frame count:%d",
-		       rx_mon_stats->rx_undecoded_count);
-	index = 0;
-	for (i = 0; i < (CDP_PHYRX_ERR_MAX); i++) {
-		index += qdf_snprint(&undecoded_error[index],
-				DP_UNDECODED_ERR_LENGTH - index,
-				" %d", rx_mon_stats->rx_undecoded_error[i]);
-	}
-	DP_PRINT_STATS("Undecoded Error (0-63):%s", undecoded_error);
-}
-#else
-static inline void
-dp_pdev_get_undecoded_capture_stats(struct dp_mon_pdev *mon_pdev,
-				    struct cdp_pdev_mon_stats *rx_mon_stats)
-{
-}
-#endif
-
 void
 dp_print_pdev_rx_mon_stats(struct dp_pdev *pdev)
 {
@@ -870,10 +711,6 @@ dp_print_pdev_rx_mon_stats(struct dp_pdev *pdev)
 		       rx_mon_stats->status_ppdu_drop);
 	DP_PRINT_STATS("ppdus dropped frm dest ring = %d",
 		       rx_mon_stats->dest_ppdu_drop);
-	DP_PRINT_STATS("mpdu_ppdu_id_mismatch_drop = %u",
-		       rx_mon_stats->mpdu_ppdu_id_mismatch_drop);
-	DP_PRINT_STATS("mpdu_decap_type_invalid = %u",
-		       rx_mon_stats->mpdu_decap_type_invalid);
 	stat_ring_ppdu_ids =
 		(uint32_t *)qdf_mem_malloc(sizeof(uint32_t) * MAX_PPDU_ID_HIST);
 	dest_ring_ppdu_ids =
@@ -904,9 +741,6 @@ dp_print_pdev_rx_mon_stats(struct dp_pdev *pdev)
 	qdf_mem_free(dest_ring_ppdu_ids);
 	DP_PRINT_STATS("mon_rx_dest_stuck = %d",
 		       rx_mon_stats->mon_rx_dest_stuck);
-
-	dp_pdev_get_undecoded_capture_stats(mon_pdev, rx_mon_stats);
-	dp_mon_rx_print_advanced_stats(pdev->soc, pdev);
 }
 
 #ifdef QCA_SUPPORT_BPR
@@ -924,58 +758,6 @@ dp_set_bpr_enable(struct dp_pdev *pdev, int val)
 #endif
 
 #ifdef WDI_EVENT_ENABLE
-#ifdef BE_PKTLOG_SUPPORT
-static bool
-dp_set_hybrid_pktlog_enable(struct dp_pdev *pdev,
-			    struct dp_mon_pdev *mon_pdev,
-			    struct dp_soc *soc)
-{
-	if (mon_pdev->mvdev) {
-		/* Nothing needs to be done if monitor mode is
-		 * enabled
-		 */
-		mon_pdev->pktlog_hybrid_mode = true;
-		return false;
-	}
-
-	if (!mon_pdev->pktlog_hybrid_mode) {
-		mon_pdev->pktlog_hybrid_mode = true;
-		dp_mon_filter_setup_pktlog_hybrid(pdev);
-		if (dp_mon_filter_update(pdev) !=
-		    QDF_STATUS_SUCCESS) {
-			dp_cdp_err("Set hybrid filters failed");
-			dp_mon_filter_reset_pktlog_hybrid(pdev);
-			mon_pdev->rx_pktlog_mode =
-				DP_RX_PKTLOG_DISABLED;
-			return false;
-		}
-
-		dp_monitor_reap_timer_start(soc, CDP_MON_REAP_SOURCE_PKTLOG);
-	}
-
-	return true;
-}
-
-static void
-dp_set_hybrid_pktlog_disable(struct dp_mon_pdev *mon_pdev)
-{
-	mon_pdev->pktlog_hybrid_mode = false;
-}
-#else
-static void
-dp_set_hybrid_pktlog_disable(struct dp_mon_pdev *mon_pdev)
-{
-}
-
-static bool
-dp_set_hybrid_pktlog_enable(struct dp_pdev *pdev,
-			    struct dp_mon_pdev *mon_pdev,
-			    struct dp_soc *soc)
-{
-	dp_cdp_err("Hybrid mode is supported only on beryllium");
-	return true;
-}
-#endif
 int dp_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 		        bool enable)
 {
@@ -1011,22 +793,23 @@ int dp_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 				return 0;
 			}
 
-			if (mon_pdev->rx_pktlog_mode == DP_RX_PKTLOG_FULL)
-				break;
+			if (mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_FULL) {
+				mon_pdev->rx_pktlog_mode = DP_RX_PKTLOG_FULL;
+				dp_mon_filter_setup_rx_pkt_log_full(pdev);
+				if (dp_mon_filter_update(pdev) !=
+						QDF_STATUS_SUCCESS) {
+					dp_cdp_err("%pK: Pktlog full filters set failed", soc);
+					dp_mon_filter_reset_rx_pkt_log_full(pdev);
+					mon_pdev->rx_pktlog_mode =
+							DP_RX_PKTLOG_DISABLED;
+					return 0;
+				}
 
-			mon_pdev->rx_pktlog_mode = DP_RX_PKTLOG_FULL;
-			dp_mon_filter_setup_rx_pkt_log_full(pdev);
-			if (dp_mon_filter_update(pdev) != QDF_STATUS_SUCCESS) {
-				dp_cdp_err("%pK: Pktlog full filters set failed",
-					   soc);
-				dp_mon_filter_reset_rx_pkt_log_full(pdev);
-				mon_pdev->rx_pktlog_mode =
-					DP_RX_PKTLOG_DISABLED;
-				return 0;
+				if (mon_soc->reap_timer_init &&
+				    (!dp_mon_is_enable_reap_timer_non_pkt(pdev)))
+					qdf_timer_mod(&mon_soc->mon_reap_timer,
+						      DP_INTR_POLL_TIMER_MS);
 			}
-
-			dp_monitor_reap_timer_start(soc,
-						    CDP_MON_REAP_SOURCE_PKTLOG);
 			break;
 
 		case WDI_EVENT_LITE_RX:
@@ -1037,28 +820,29 @@ int dp_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 				mon_pdev->rx_pktlog_mode = DP_RX_PKTLOG_LITE;
 				return 0;
 			}
+			if (mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_LITE) {
+				mon_pdev->rx_pktlog_mode = DP_RX_PKTLOG_LITE;
 
-			if (mon_pdev->rx_pktlog_mode == DP_RX_PKTLOG_LITE)
-				break;
+				/*
+				 * Set the packet log lite mode filter.
+				 */
+				dp_mon_filter_setup_rx_pkt_log_lite(pdev);
+				if (dp_mon_filter_update(pdev) !=
+				    QDF_STATUS_SUCCESS) {
+					dp_cdp_err("%pK: Pktlog lite filters set failed", soc);
+					dp_mon_filter_reset_rx_pkt_log_lite(pdev);
+					mon_pdev->rx_pktlog_mode =
+						DP_RX_PKTLOG_DISABLED;
+					return 0;
+				}
 
-			mon_pdev->rx_pktlog_mode = DP_RX_PKTLOG_LITE;
-
-			/*
-			 * Set the packet log lite mode filter.
-			 */
-			dp_mon_filter_setup_rx_pkt_log_lite(pdev);
-			if (dp_mon_filter_update(pdev) != QDF_STATUS_SUCCESS) {
-				dp_cdp_err("%pK: Pktlog lite filters set failed",
-					   soc);
-				dp_mon_filter_reset_rx_pkt_log_lite(pdev);
-				mon_pdev->rx_pktlog_mode =
-					DP_RX_PKTLOG_DISABLED;
-				return 0;
+				if (mon_soc->reap_timer_init &&
+				    (!dp_mon_is_enable_reap_timer_non_pkt(pdev)))
+					qdf_timer_mod(&mon_soc->mon_reap_timer,
+						      DP_INTR_POLL_TIMER_MS);
 			}
-
-			dp_monitor_reap_timer_start(soc,
-						    CDP_MON_REAP_SOURCE_PKTLOG);
 			break;
+
 		case WDI_EVENT_LITE_T2H:
 			for (mac_id = 0; mac_id < max_mac_rings; mac_id++) {
 				int mac_for_pdev = dp_get_mac_id_for_pdev(
@@ -1080,38 +864,63 @@ int dp_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 				mon_pdev->rx_pktlog_cbf = true;
 				return 0;
 			}
+			if (!mon_pdev->rx_pktlog_cbf) {
+				mon_pdev->rx_pktlog_cbf = true;
+				mon_pdev->monitor_configured = true;
+				if (mon_ops->mon_vdev_set_monitor_mode_buf_rings)
+					mon_ops->mon_vdev_set_monitor_mode_buf_rings(pdev);
+				/*
+				 * Set the packet log lite mode filter.
+				 */
+				qdf_info("Non mon mode: Enable destination ring");
 
-			if (mon_pdev->rx_pktlog_cbf)
-				break;
+				dp_mon_filter_setup_rx_pkt_log_cbf(pdev);
+				if (dp_mon_filter_update(pdev) !=
+				    QDF_STATUS_SUCCESS) {
+					dp_mon_err("Pktlog set CBF filters failed");
+					dp_mon_filter_reset_rx_pktlog_cbf(pdev);
+					mon_pdev->rx_pktlog_mode =
+						DP_RX_PKTLOG_DISABLED;
+					mon_pdev->monitor_configured = false;
+					return 0;
+				}
 
-			mon_pdev->rx_pktlog_cbf = true;
-			mon_pdev->monitor_configured = true;
-			if (mon_ops->mon_vdev_set_monitor_mode_buf_rings)
-				mon_ops->mon_vdev_set_monitor_mode_buf_rings(
-					pdev);
+				if (mon_soc->reap_timer_init &&
+				    !dp_mon_is_enable_reap_timer_non_pkt(pdev))
+					qdf_timer_mod(&mon_soc->mon_reap_timer,
+						      DP_INTR_POLL_TIMER_MS);
+			}
+			break;
 
-			/*
-			 * Set the packet log lite mode filter.
-			 */
-			qdf_info("Non mon mode: Enable destination ring");
-
-			dp_mon_filter_setup_rx_pkt_log_cbf(pdev);
-			if (dp_mon_filter_update(pdev) != QDF_STATUS_SUCCESS) {
-				dp_mon_err("Pktlog set CBF filters failed");
-				dp_mon_filter_reset_rx_pktlog_cbf(pdev);
-				mon_pdev->rx_pktlog_mode =
-					DP_RX_PKTLOG_DISABLED;
-				mon_pdev->monitor_configured = false;
+#ifdef QCA_WIFI_QCN9224
+		case WDI_EVENT_HYBRID_TX:
+			if (mon_pdev->mvdev) {
+				/* Nothing needs to be done if monitor mode is
+				 * enabled
+				 */
+				mon_pdev->pktlog_hybrid_mode = true;
 				return 0;
 			}
 
-			dp_monitor_reap_timer_start(soc,
-						    CDP_MON_REAP_SOURCE_PKTLOG);
+			if (!mon_pdev->pktlog_hybrid_mode) {
+				mon_pdev->pktlog_hybrid_mode = true;
+				dp_mon_filter_setup_pktlog_hybrid(pdev);
+				if (dp_mon_filter_update(pdev) !=
+				    QDF_STATUS_SUCCESS) {
+					dp_cdp_err("Set hybrid filters failed");
+					dp_mon_filter_reset_pktlog_hybrid(pdev);
+					mon_pdev->rx_pktlog_mode =
+						DP_RX_PKTLOG_DISABLED;
+					return 0;
+				}
+
+				if (mon_soc->reap_timer_init &&
+				    !dp_mon_is_enable_reap_timer_non_pkt(pdev))
+					qdf_timer_mod(&mon_soc->mon_reap_timer,
+						      DP_INTR_POLL_TIMER_MS);
+			}
 			break;
-		case WDI_EVENT_HYBRID_TX:
-			if (!dp_set_hybrid_pktlog_enable(pdev, mon_pdev, soc))
-				return 0;
-			break;
+#endif
 
 		default:
 			/* Nothing needs to be done for other pktlog types */
@@ -1129,27 +938,27 @@ int dp_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 						DP_RX_PKTLOG_DISABLED;
 				return 0;
 			}
+			if (mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_DISABLED) {
+				mon_pdev->rx_pktlog_mode =
+						DP_RX_PKTLOG_DISABLED;
+				dp_mon_filter_reset_rx_pkt_log_full(pdev);
+				if (dp_mon_filter_update(pdev) !=
+						QDF_STATUS_SUCCESS) {
+					dp_cdp_err("%pK: Pktlog filters reset failed", soc);
+					return 0;
+				}
 
-			if (mon_pdev->rx_pktlog_mode == DP_RX_PKTLOG_DISABLED)
-				break;
+				dp_mon_filter_reset_rx_pkt_log_lite(pdev);
+				if (dp_mon_filter_update(pdev) !=
+						QDF_STATUS_SUCCESS) {
+					dp_cdp_err("%pK: Pktlog filters reset failed", soc);
+					return 0;
+				}
 
-			mon_pdev->rx_pktlog_mode = DP_RX_PKTLOG_DISABLED;
-			dp_mon_filter_reset_rx_pkt_log_full(pdev);
-			if (dp_mon_filter_update(pdev) != QDF_STATUS_SUCCESS) {
-				dp_cdp_err("%pK: Pktlog filters reset failed",
-					   soc);
-				return 0;
+				if (mon_soc->reap_timer_init &&
+				    (!dp_mon_is_enable_reap_timer_non_pkt(pdev)))
+					qdf_timer_stop(&mon_soc->mon_reap_timer);
 			}
-
-			dp_mon_filter_reset_rx_pkt_log_lite(pdev);
-			if (dp_mon_filter_update(pdev) != QDF_STATUS_SUCCESS) {
-				dp_cdp_err("%pK: Pktlog filters reset failed",
-					   soc);
-				return 0;
-			}
-
-			dp_monitor_reap_timer_stop(soc,
-						   CDP_MON_REAP_SOURCE_PKTLOG);
 			break;
 		case WDI_EVENT_LITE_T2H:
 			/*
@@ -1185,9 +994,11 @@ int dp_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 			mon_pdev->rx_pktlog_cbf = false;
 			break;
 
+#ifdef QCA_WIFI_QCN9224
 		case WDI_EVENT_HYBRID_TX:
-			dp_set_hybrid_pktlog_disable(mon_pdev);
+			mon_pdev->pktlog_hybrid_mode = false;
 			break;
+#endif
 
 		default:
 			/* Nothing needs to be done for other pktlog types */
@@ -1204,6 +1015,7 @@ void dp_pktlogmod_exit(struct dp_pdev *pdev)
 {
 	struct dp_soc *soc = pdev->soc;
 	struct hif_opaque_softc *scn = soc->hif_handle;
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
 	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
 
 	if (!scn) {
@@ -1211,86 +1023,45 @@ void dp_pktlogmod_exit(struct dp_pdev *pdev)
 		return;
 	}
 
-	dp_monitor_reap_timer_stop(soc, CDP_MON_REAP_SOURCE_PKTLOG);
+	/* stop mon_reap_timer if it has been started */
+	if (mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_DISABLED &&
+	    mon_soc->reap_timer_init &&
+	    (!dp_mon_is_enable_reap_timer_non_pkt(pdev)))
+		qdf_timer_sync_cancel(&mon_soc->mon_reap_timer);
+
 	pktlogmod_exit(scn);
 	mon_pdev->pkt_log_init = false;
 }
 #endif /*DP_CON_MON*/
 
-#if defined(WDI_EVENT_ENABLE) && defined(QCA_ENHANCED_STATS_SUPPORT)
-#ifdef IPA_OFFLOAD
-void dp_peer_get_tx_rx_stats(struct dp_peer *peer,
-			     struct cdp_interface_peer_stats *peer_stats_intf)
-{
-	struct dp_rx_tid *rx_tid = NULL;
-	uint8_t i = 0;
-
-	for (i = 0; i < DP_MAX_TIDS; i++) {
-		rx_tid = &peer->rx_tid[i];
-		peer_stats_intf->rx_byte_count +=
-			rx_tid->rx_msdu_cnt.bytes;
-		peer_stats_intf->rx_packet_count +=
-			rx_tid->rx_msdu_cnt.num;
-	}
-	peer_stats_intf->tx_packet_count =
-		peer->monitor_peer->stats.tx.tx_ucast_success.num;
-	peer_stats_intf->tx_byte_count =
-		peer->monitor_peer->stats.tx.tx_ucast_success.bytes;
-}
-#else
-void dp_peer_get_tx_rx_stats(struct dp_peer *peer,
-			     struct cdp_interface_peer_stats *peer_stats_intf)
-{
-	struct dp_txrx_peer *txrx_peer = NULL;
-	struct dp_peer *tgt_peer = NULL;
-
-	tgt_peer = dp_get_tgt_peer_from_peer(peer);
-	txrx_peer = tgt_peer->txrx_peer;
-	peer_stats_intf->rx_packet_count = txrx_peer->to_stack.num;
-	peer_stats_intf->rx_byte_count = txrx_peer->to_stack.bytes;
-	peer_stats_intf->tx_packet_count =
-			txrx_peer->stats.per_pkt_stats.tx.ucast.num;
-	peer_stats_intf->tx_byte_count =
-			txrx_peer->stats.per_pkt_stats.tx.tx_success.bytes;
-}
-#endif
-
+#ifdef WDI_EVENT_ENABLE
 QDF_STATUS dp_peer_stats_notify(struct dp_pdev *dp_pdev, struct dp_peer *peer)
 {
-	struct cdp_interface_peer_stats peer_stats_intf = {0};
-	struct dp_mon_peer_stats *mon_peer_stats = NULL;
-	struct dp_peer *tgt_peer = NULL;
-	struct dp_txrx_peer *txrx_peer = NULL;
+	struct cdp_interface_peer_stats peer_stats_intf;
+	struct cdp_peer_stats *peer_stats = &peer->stats;
 
-	if (qdf_unlikely(!peer || !peer->vdev || !peer->monitor_peer))
+	if (!peer->vdev)
 		return QDF_STATUS_E_FAULT;
 
-	tgt_peer = dp_get_tgt_peer_from_peer(peer);
-	if (qdf_unlikely(!tgt_peer))
-		return QDF_STATUS_E_FAULT;
-
-	txrx_peer = tgt_peer->txrx_peer;
-	if (!qdf_unlikely(txrx_peer))
-		return QDF_STATUS_E_FAULT;
-
-	mon_peer_stats = &peer->monitor_peer->stats;
-
-	if (mon_peer_stats->rx.last_snr != mon_peer_stats->rx.snr)
+	qdf_mem_zero(&peer_stats_intf, sizeof(peer_stats_intf));
+	if (peer_stats->rx.last_snr != peer_stats->rx.snr)
 		peer_stats_intf.rssi_changed = true;
 
-	if ((mon_peer_stats->rx.snr && peer_stats_intf.rssi_changed) ||
-	    (mon_peer_stats->tx.tx_rate &&
-	     mon_peer_stats->tx.tx_rate != mon_peer_stats->tx.last_tx_rate)) {
+	if ((peer_stats->rx.snr && peer_stats_intf.rssi_changed) ||
+	    (peer_stats->tx.tx_rate &&
+	     peer_stats->tx.tx_rate != peer_stats->tx.last_tx_rate)) {
 		qdf_mem_copy(peer_stats_intf.peer_mac, peer->mac_addr.raw,
 			     QDF_MAC_ADDR_SIZE);
 		peer_stats_intf.vdev_id = peer->vdev->vdev_id;
-		peer_stats_intf.last_peer_tx_rate =
-					mon_peer_stats->tx.last_tx_rate;
-		peer_stats_intf.peer_tx_rate = mon_peer_stats->tx.tx_rate;
-		peer_stats_intf.peer_rssi = mon_peer_stats->rx.snr;
-		peer_stats_intf.ack_rssi = mon_peer_stats->tx.last_ack_rssi;
-		dp_peer_get_tx_rx_stats(peer, &peer_stats_intf);
-		peer_stats_intf.per = tgt_peer->stats.tx.last_per;
+		peer_stats_intf.last_peer_tx_rate = peer_stats->tx.last_tx_rate;
+		peer_stats_intf.peer_tx_rate = peer_stats->tx.tx_rate;
+		peer_stats_intf.peer_rssi = peer_stats->rx.snr;
+		peer_stats_intf.tx_packet_count = peer_stats->tx.ucast.num;
+		peer_stats_intf.rx_packet_count = peer_stats->rx.to_stack.num;
+		peer_stats_intf.tx_byte_count = peer_stats->tx.tx_success.bytes;
+		peer_stats_intf.rx_byte_count = peer_stats->rx.to_stack.bytes;
+		peer_stats_intf.per = peer_stats->tx.last_per;
+		peer_stats_intf.ack_rssi = peer_stats->tx.last_ack_rssi;
 		peer_stats_intf.free_buff = INVALID_FREE_BUFF;
 		dp_wdi_event_handler(WDI_EVENT_PEER_STATS, dp_pdev->soc,
 				     (void *)&peer_stats_intf, 0,
@@ -1479,54 +1250,6 @@ fail0:
 }
 #endif /* ATH_SUPPORT_NAC_RSSI || ATH_SUPPORT_NAC */
 
-/*
- * dp_update_mon_mac_filter() - Set/reset monitor mac filter
- * @soc_hdl: cdp soc handle
- * @vdev_id: id of virtual device object
- * @cmd: Add/Del command
- *
- * Return: 0 for success. nonzero for failure.
- */
-static QDF_STATUS dp_update_mon_mac_filter(struct cdp_soc_t *soc_hdl,
-					   uint8_t vdev_id, uint32_t cmd)
-{
-	struct dp_soc *soc = (struct dp_soc *)soc_hdl;
-	struct dp_pdev *pdev;
-	struct dp_vdev *vdev = dp_vdev_get_ref_by_id(soc, vdev_id,
-						     DP_MOD_ID_CDP);
-	struct dp_mon_pdev *mon_pdev;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-
-	if (!vdev)
-		return status;
-
-	pdev = vdev->pdev;
-	if (!pdev) {
-		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
-		return status;
-	}
-
-	mon_pdev = pdev->monitor_pdev;
-	if (cmd == DP_NAC_PARAM_ADD) {
-		/* first neighbour added */
-		dp_mon_filter_set_reset_mon_mac_filter(pdev, true);
-		status = dp_mon_filter_update(pdev);
-		if (status != QDF_STATUS_SUCCESS) {
-			dp_cdp_err("%pK: Mon mac filter set failed", soc);
-			dp_mon_filter_set_reset_mon_mac_filter(pdev, false);
-		}
-	} else if (cmd == DP_NAC_PARAM_DEL) {
-		/* last neighbour deleted */
-		dp_mon_filter_set_reset_mon_mac_filter(pdev, false);
-		status = dp_mon_filter_update(pdev);
-		if (status != QDF_STATUS_SUCCESS)
-			dp_cdp_err("%pK: Mon mac filter reset failed", soc);
-	}
-
-	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
-	return status;
-}
-
 #ifdef ATH_SUPPORT_NAC_RSSI
 /**
  * dp_vdev_get_neighbour_rssi(): Store RSSI for configured NAC
@@ -1616,18 +1339,129 @@ dp_config_for_nac_rssi(struct cdp_soc_t *cdp_soc,
 }
 #endif
 
-bool
-dp_enable_mon_reap_timer(struct cdp_soc_t *soc_hdl,
-			 enum cdp_mon_reap_source source,
+#if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
+/*
+ * dp_cfr_filter() -  Configure HOST RX monitor status ring for CFR
+ * @soc_hdl: Datapath soc handle
+ * @pdev_id: id of data path pdev handle
+ * @enable: Enable/Disable CFR
+ * @filter_val: Flag to select Filter for monitor mode
+ */
+static void dp_cfr_filter(struct cdp_soc_t *soc_hdl,
+			  uint8_t pdev_id,
+			  bool enable,
+			  struct cdp_monitor_filter *filter_val)
+{
+	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
+	struct dp_pdev *pdev = NULL;
+	struct htt_rx_ring_tlv_filter htt_tlv_filter = {0};
+	int max_mac_rings;
+	uint8_t mac_id = 0;
+	struct dp_mon_pdev *mon_pdev;
+
+	pdev = dp_get_pdev_from_soc_pdev_id_wifi3(soc, pdev_id);
+	if (!pdev) {
+		dp_mon_err("pdev is NULL");
+		return;
+	}
+
+	mon_pdev = pdev->monitor_pdev;
+
+	if (mon_pdev->mvdev) {
+		dp_mon_info("No action is needed since mon mode is enabled\n");
+		return;
+	}
+	soc = pdev->soc;
+	pdev->cfr_rcc_mode = false;
+	max_mac_rings = wlan_cfg_get_num_mac_rings(pdev->wlan_cfg_ctx);
+	dp_update_num_mac_rings_for_dbs(soc, &max_mac_rings);
+
+	dp_mon_debug("Max_mac_rings %d", max_mac_rings);
+	dp_mon_info("enable : %d, mode: 0x%x", enable, filter_val->mode);
+
+	if (enable) {
+		pdev->cfr_rcc_mode = true;
+
+		htt_tlv_filter.ppdu_start = 1;
+		htt_tlv_filter.ppdu_end = 1;
+		htt_tlv_filter.ppdu_end_user_stats = 1;
+		htt_tlv_filter.ppdu_end_user_stats_ext = 1;
+		htt_tlv_filter.ppdu_end_status_done = 1;
+		htt_tlv_filter.mpdu_start = 1;
+		htt_tlv_filter.offset_valid = false;
+
+		htt_tlv_filter.enable_fp =
+			(filter_val->mode & MON_FILTER_PASS) ? 1 : 0;
+		htt_tlv_filter.enable_md = 0;
+		htt_tlv_filter.enable_mo =
+			(filter_val->mode & MON_FILTER_OTHER) ? 1 : 0;
+		htt_tlv_filter.fp_mgmt_filter = filter_val->fp_mgmt;
+		htt_tlv_filter.fp_ctrl_filter = filter_val->fp_ctrl;
+		htt_tlv_filter.fp_data_filter = filter_val->fp_data;
+		htt_tlv_filter.mo_mgmt_filter = filter_val->mo_mgmt;
+		htt_tlv_filter.mo_ctrl_filter = filter_val->mo_ctrl;
+		htt_tlv_filter.mo_data_filter = filter_val->mo_data;
+	}
+
+	for (mac_id = 0;
+	     mac_id  < soc->wlan_cfg_ctx->num_rxdma_status_rings_per_pdev;
+	     mac_id++) {
+		int mac_for_pdev =
+			dp_get_mac_id_for_pdev(mac_id,
+					       pdev->pdev_id);
+
+		htt_h2t_rx_ring_cfg(soc->htt_handle,
+				    mac_for_pdev,
+				    soc->rxdma_mon_status_ring[mac_id]
+				    .hal_srng,
+				    RXDMA_MONITOR_STATUS,
+				    RX_MON_STATUS_BUF_SIZE,
+				    &htt_tlv_filter);
+	}
+}
+
+/*
+ * dp_enable_mon_reap_timer() - enable/disable reap timer
+ * @soc_hdl: Datapath soc handle
+ * @pdev_id: id of objmgr pdev
+ * @enable: Enable/Disable reap timer of monitor status ring
+ *
+ * Return: none
+ */
+static void
+dp_enable_mon_reap_timer(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 			 bool enable)
 {
 	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
+	struct dp_pdev *pdev = NULL;
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_pdev *mon_pdev;
+
+	pdev = dp_get_pdev_from_soc_pdev_id_wifi3(soc, pdev_id);
+	if (!pdev) {
+		dp_mon_err("pdev is NULL");
+		return;
+	}
+
+	mon_pdev = pdev->monitor_pdev;
+	mon_pdev->enable_reap_timer_non_pkt = enable;
+	if (mon_pdev->rx_pktlog_mode != DP_RX_PKTLOG_DISABLED) {
+		dp_mon_debug("pktlog enabled %d", mon_pdev->rx_pktlog_mode);
+		return;
+	}
+
+	if (!mon_soc->reap_timer_init) {
+		dp_mon_err("reap timer not init");
+		return;
+	}
 
 	if (enable)
-		return dp_monitor_reap_timer_start(soc, source);
+		qdf_timer_mod(&mon_soc->mon_reap_timer,
+			      DP_INTR_POLL_TIMER_MS);
 	else
-		return dp_monitor_reap_timer_stop(soc, source);
+		qdf_timer_sync_cancel(&mon_soc->mon_reap_timer);
 }
+#endif
 
 #if defined(DP_CON_MON)
 #ifndef REMOVE_PKT_LOG
@@ -1736,23 +1570,25 @@ void dp_neighbour_peers_detach(struct dp_pdev *pdev)
 	qdf_spinlock_destroy(&mon_pdev->neighbour_peer_mutex);
 }
 
-#ifdef QCA_ENHANCED_STATS_SUPPORT
 /*
- * dp_mon_tx_enable_enhanced_stats() - Enable enhanced Tx stats
- * @pdev: Datapath pdev handle
+ * is_ppdu_txrx_capture_enabled() - API to check both pktlog and debug_sniffer
+ *                              modes are enabled or not.
+ * @dp_pdev: dp pdev handle.
  *
- * Return: void
+ * Return: bool
  */
-static void dp_mon_tx_enable_enhanced_stats(struct dp_pdev *pdev)
+static inline bool is_ppdu_txrx_capture_enabled(struct dp_pdev *pdev)
 {
-	struct dp_soc *soc = pdev->soc;
-	struct dp_mon_ops *mon_ops = NULL;
+	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
 
-	mon_ops = dp_mon_ops_get(soc);
-	if (mon_ops && mon_ops->mon_tx_enable_enhanced_stats)
-		mon_ops->mon_tx_enable_enhanced_stats(pdev);
+	if (!mon_pdev->pktlog_ppdu_stats && !mon_pdev->tx_sniffer_enable &&
+	    !mon_pdev->mcopy_mode)
+		return true;
+	else
+		return false;
 }
 
+#ifdef QCA_ENHANCED_STATS_SUPPORT
 /*
  * dp_enable_enhanced_stats()- API to enable enhanced statistcs
  * @soc_handle: DP_SOC handle
@@ -1782,7 +1618,6 @@ dp_enable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id)
 		dp_cal_client_timer_start(mon_pdev->cal_client_ctx);
 
 	mon_pdev->enhanced_stats_en = 1;
-	pdev->enhanced_stats_en = true;
 
 	dp_mon_filter_setup_enhanced_stats(pdev);
 	status = dp_mon_filter_update(pdev);
@@ -1791,29 +1626,21 @@ dp_enable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id)
 		dp_mon_filter_reset_enhanced_stats(pdev);
 		dp_cal_client_timer_stop(mon_pdev->cal_client_ctx);
 		mon_pdev->enhanced_stats_en = 0;
-		pdev->enhanced_stats_en = false;
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	dp_mon_tx_enable_enhanced_stats(pdev);
+	pdev->enhanced_stats_en = true;
+	if (is_ppdu_txrx_capture_enabled(pdev) && !mon_pdev->bpr_enable) {
+		dp_h2t_cfg_stats_msg_send(pdev, DP_PPDU_STATS_CFG_ENH_STATS,
+					  pdev->pdev_id);
+	} else if (is_ppdu_txrx_capture_enabled(pdev) &&
+		   mon_pdev->bpr_enable) {
+		dp_h2t_cfg_stats_msg_send(pdev,
+					  DP_PPDU_STATS_CFG_BPR_ENH,
+					  pdev->pdev_id);
+	}
 
 	return QDF_STATUS_SUCCESS;
-}
-
-/*
- * dp_mon_tx_disable_enhanced_stats() - Disable enhanced Tx stats
- * @pdev: Datapath pdev handle
- *
- * Return: void
- */
-static void dp_mon_tx_disable_enhanced_stats(struct dp_pdev *pdev)
-{
-	struct dp_soc *soc = pdev->soc;
-	struct dp_mon_ops *mon_ops = NULL;
-
-	mon_ops = dp_mon_ops_get(soc);
-	if (mon_ops && mon_ops->mon_tx_disable_enhanced_stats)
-		mon_ops->mon_tx_disable_enhanced_stats(pdev);
 }
 
 /*
@@ -1832,7 +1659,7 @@ dp_disable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id)
 	struct dp_mon_pdev *mon_pdev;
 
 
-	if (!pdev || !pdev->monitor_pdev)
+	if (!pdev)
 		return QDF_STATUS_E_FAILURE;
 
 	mon_pdev = pdev->monitor_pdev;
@@ -1843,7 +1670,13 @@ dp_disable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id)
 	mon_pdev->enhanced_stats_en = 0;
 	pdev->enhanced_stats_en = false;
 
-	dp_mon_tx_disable_enhanced_stats(pdev);
+	if (is_ppdu_txrx_capture_enabled(pdev) && !mon_pdev->bpr_enable) {
+		dp_h2t_cfg_stats_msg_send(pdev, 0, pdev->pdev_id);
+	} else if (is_ppdu_txrx_capture_enabled(pdev) && mon_pdev->bpr_enable) {
+		dp_h2t_cfg_stats_msg_send(pdev,
+					  DP_PPDU_STATS_CFG_BPR,
+					  pdev->pdev_id);
+	}
 
 	dp_mon_filter_reset_enhanced_stats(pdev);
 	if (dp_mon_filter_update(pdev) != QDF_STATUS_SUCCESS) {
@@ -1858,12 +1691,13 @@ dp_disable_enhanced_stats(struct cdp_soc_t *soc, uint8_t pdev_id)
 QDF_STATUS dp_peer_qos_stats_notify(struct dp_pdev *dp_pdev,
 				    struct cdp_rx_stats_ppdu_user *ppdu_user)
 {
-	struct cdp_interface_peer_qos_stats qos_stats_intf = {0};
+	struct cdp_interface_peer_qos_stats qos_stats_intf;
 
-	if (qdf_unlikely(ppdu_user->peer_id == HTT_INVALID_PEER)) {
+	if (ppdu_user->peer_id == HTT_INVALID_PEER) {
 		dp_mon_warn("Invalid peer id");
 		return QDF_STATUS_E_FAILURE;
 	}
+	qdf_mem_zero(&qos_stats_intf, sizeof(qos_stats_intf));
 
 	qdf_mem_copy(qos_stats_intf.peer_mac, ppdu_user->mac_addr,
 		     QDF_MAC_ADDR_SIZE);
@@ -1905,7 +1739,6 @@ dp_enable_peer_based_pktlog(struct cdp_soc_t *soc, uint8_t pdev_id,
 			    uint8_t *mac_addr, uint8_t enb_dsb)
 {
 	struct dp_peer *peer;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 	struct dp_pdev *pdev =
 		dp_get_pdev_from_soc_pdev_id_wifi3((struct dp_soc *)soc,
 						   pdev_id);
@@ -1924,15 +1757,12 @@ dp_enable_peer_based_pktlog(struct cdp_soc_t *soc, uint8_t pdev_id,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (!IS_MLO_DP_MLD_PEER(peer) && peer->monitor_peer) {
-		peer->monitor_peer->peer_based_pktlog_filter = enb_dsb;
-		mon_pdev->dp_peer_based_pktlog = enb_dsb;
-		status = QDF_STATUS_SUCCESS;
-	}
+	peer->peer_based_pktlog_filter = enb_dsb;
+	mon_pdev->dp_peer_based_pktlog = enb_dsb;
 
 	dp_peer_unref_delete(peer, DP_MOD_ID_CDP);
 
-	return status;
+	return QDF_STATUS_SUCCESS;
 }
 
 /**
@@ -1955,7 +1785,7 @@ dp_peer_update_pkt_capture_params(ol_txrx_soc_handle soc,
 				  uint8_t *peer_mac)
 {
 	struct dp_peer *peer;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	QDF_STATUS status;
 	struct dp_pdev *pdev =
 			dp_get_pdev_from_soc_pdev_id_wifi3((struct dp_soc *)soc,
 							   pdev_id);
@@ -1969,16 +1799,13 @@ dp_peer_update_pkt_capture_params(ol_txrx_soc_handle soc,
 		return QDF_STATUS_E_FAILURE;
 
 	/* we need to set tx pkt capture for non associated peer */
-	if (!IS_MLO_DP_MLD_PEER(peer)) {
-		status = dp_monitor_tx_peer_filter(pdev, peer,
-						   is_tx_pkt_cap_enable,
-						   peer_mac);
+	status = dp_peer_set_tx_capture_enabled(pdev, peer,
+						is_tx_pkt_cap_enable,
+						peer_mac);
 
-		status = dp_peer_set_rx_capture_enabled(pdev, peer,
-							is_rx_pkt_cap_enable,
-							peer_mac);
-	}
-
+	status = dp_peer_set_rx_capture_enabled(pdev, peer,
+						is_rx_pkt_cap_enable,
+						peer_mac);
 	dp_peer_unref_delete(peer, DP_MOD_ID_CDP);
 
 	return status;
@@ -2098,130 +1925,18 @@ QDF_STATUS dp_rx_populate_cbf_hdr(struct dp_soc *soc,
 }
 
 #ifdef ATH_SUPPORT_EXT_STAT
-#ifdef WLAN_TELEMETRY_STATS_SUPPORT
-/* dp_pdev_clear_link_airtime_stats- clear pdev airtime stats for current index
- * @peer : Datapath peer
- */
-static inline
-void dp_pdev_clear_link_airtime_stats(struct dp_pdev *pdev)
-{
-	uint8_t ac;
-
-	for (ac = 0; ac < WME_AC_MAX; ac++)
-		pdev->stats.telemetry_stats.link_airtime[ac] = 0;
-}
-
-/* dp_peer_update_telemetry_stats- update peer telemetry stats
- * @peer : Datapath peer
- */
-static inline
-void dp_peer_update_telemetry_stats(struct dp_peer *peer)
-{
-	struct dp_pdev *pdev;
-	struct dp_vdev *vdev;
-	struct dp_mon_peer *mon_peer = NULL;
-	uint8_t ac;
-
-	vdev = peer->vdev;
-	if (!vdev)
-		return;
-
-	pdev = vdev->pdev;
-	if (!pdev)
-		return;
-
-	mon_peer = peer->monitor_peer;
-	if (qdf_likely(mon_peer)) {
-		for (ac = 0; ac < WME_AC_MAX; ac++) {
-			mon_peer->stats.airtime_consumption[ac].avg_consumption_per_sec =
-					mon_peer->stats.airtime_consumption[ac].consumption;
-			/* Store each peer airtime consumption in pdev
-			 * link_airtime to calculate pdev's total airtime
-			 * consumption
-			 */
-			DP_STATS_INC(
-				pdev,
-				telemetry_stats.link_airtime[ac],
-				mon_peer->stats.airtime_consumption[ac].consumption);
-			mon_peer->stats.airtime_consumption[ac].consumption = 0;
-		}
-	}
-}
-#else
-static inline
-void dp_pdev_clear_link_airtime_stats(struct dp_pdev *pdev)
-{ }
-
-static inline
-void dp_peer_update_telemetry_stats(struct dp_peer *peer)
-{ }
-#endif
-
 /*dp_peer_cal_clients_stats_update - update peer stats on cal client timer
  * @soc : Datapath SOC
  * @peer : Datapath peer
  * @arg : argument to iter function
  */
-#ifdef IPA_OFFLOAD
 static void
 dp_peer_cal_clients_stats_update(struct dp_soc *soc,
 				 struct dp_peer *peer,
 				 void *arg)
 {
-	struct cdp_calibr_stats_intf peer_stats_intf = {0};
-	struct dp_peer *tgt_peer = NULL;
-	struct dp_txrx_peer *txrx_peer = NULL;
-
-	dp_peer_update_telemetry_stats(peer);
-
-	if (!dp_peer_is_primary_link_peer(peer))
-		return;
-
-	tgt_peer = dp_get_tgt_peer_from_peer(peer);
-	if (!tgt_peer || !(tgt_peer->txrx_peer))
-		return;
-
-	txrx_peer = tgt_peer->txrx_peer;
-	peer_stats_intf.to_stack = txrx_peer->to_stack;
-	peer_stats_intf.tx_success =
-				peer->monitor_peer->stats.tx.tx_ucast_success;
-	peer_stats_intf.tx_ucast =
-				peer->monitor_peer->stats.tx.tx_ucast_total;
-
-	dp_cal_client_update_peer_stats_wifi3(&peer_stats_intf,
-					      &tgt_peer->stats);
-	dp_peer_get_rxtid_stats_ipa(peer, dp_peer_update_tid_stats_from_reo);
+	dp_cal_client_update_peer_stats(&peer->stats);
 }
-#else
-static void
-dp_peer_cal_clients_stats_update(struct dp_soc *soc,
-				 struct dp_peer *peer,
-				 void *arg)
-{
-	struct cdp_calibr_stats_intf peer_stats_intf = {0};
-	struct dp_peer *tgt_peer = NULL;
-	struct dp_txrx_peer *txrx_peer = NULL;
-
-	dp_peer_update_telemetry_stats(peer);
-
-	if (!dp_peer_is_primary_link_peer(peer))
-		return;
-
-	tgt_peer = dp_get_tgt_peer_from_peer(peer);
-	if (!tgt_peer || !(tgt_peer->txrx_peer))
-		return;
-
-	txrx_peer = tgt_peer->txrx_peer;
-	peer_stats_intf.to_stack = txrx_peer->to_stack;
-	peer_stats_intf.tx_success =
-				txrx_peer->stats.per_pkt_stats.tx.tx_success;
-	peer_stats_intf.tx_ucast =
-				txrx_peer->stats.per_pkt_stats.tx.ucast;
-
-	dp_cal_client_update_peer_stats_wifi3(&peer_stats_intf,
-					      &tgt_peer->stats);
-}
-#endif
 
 /*dp_iterate_update_peer_list - update peer stats on cal client timer
  * @pdev_hdl: pdev handle
@@ -2230,10 +1945,6 @@ static void dp_iterate_update_peer_list(struct cdp_pdev *pdev_hdl)
 {
 	struct dp_pdev *pdev = (struct dp_pdev *)pdev_hdl;
 
-	/* Clear current airtime stats as the below API will increment the stats
-	 * for all peers on top of current value
-	 */
-	dp_pdev_clear_link_airtime_stats(pdev);
 	dp_pdev_iterate_peer(pdev, dp_peer_cal_clients_stats_update, NULL,
 			     DP_MOD_ID_CDP);
 }
@@ -2488,7 +2199,6 @@ dp_tx_rate_stats_update(struct dp_peer *peer,
 	uint64_t ppdu_tx_rate = 0;
 	uint32_t rix;
 	uint16_t ratecode = 0;
-	struct dp_mon_peer *mon_peer = NULL;
 
 	if (!peer || !ppdu)
 		return;
@@ -2496,18 +2206,15 @@ dp_tx_rate_stats_update(struct dp_peer *peer,
 	if (ppdu->completion_status != HTT_PPDU_STATS_USER_STATUS_OK)
 		return;
 
-	mon_peer = peer->monitor_peer;
-	if (!mon_peer)
-		return;
-
 	ratekbps = dp_getrateindex(ppdu->gi,
 				   ppdu->mcs,
 				   ppdu->nss,
 				   ppdu->preamble,
 				   ppdu->bw,
-				   ppdu->punc_mode,
 				   &rix,
 				   &ratecode);
+
+	DP_STATS_UPD(peer, tx.last_tx_rate, ratekbps);
 
 	if (!ratekbps)
 		return;
@@ -2523,17 +2230,16 @@ dp_tx_rate_stats_update(struct dp_peer *peer,
 	ppdu->rix = rix;
 	ppdu->tx_ratekbps = ratekbps;
 	ppdu->tx_ratecode = ratecode;
-	DP_STATS_UPD(mon_peer, tx.tx_rate, ratekbps);
-	mon_peer->stats.tx.avg_tx_rate =
-		dp_ath_rate_lpf(mon_peer->stats.tx.avg_tx_rate, ratekbps);
-	ppdu_tx_rate = dp_ath_rate_out(mon_peer->stats.tx.avg_tx_rate);
-	DP_STATS_UPD(mon_peer, tx.rnd_avg_tx_rate, ppdu_tx_rate);
+	peer->stats.tx.avg_tx_rate =
+		dp_ath_rate_lpf(peer->stats.tx.avg_tx_rate, ratekbps);
+	ppdu_tx_rate = dp_ath_rate_out(peer->stats.tx.avg_tx_rate);
+	DP_STATS_UPD(peer, tx.rnd_avg_tx_rate, ppdu_tx_rate);
 
-	mon_peer->stats.tx.bw_info = ppdu->bw;
-	mon_peer->stats.tx.gi_info = ppdu->gi;
-	mon_peer->stats.tx.nss_info = ppdu->nss;
-	mon_peer->stats.tx.mcs_info = ppdu->mcs;
-	mon_peer->stats.tx.preamble_info = ppdu->preamble;
+	peer->stats.tx.bw_info = ppdu->bw;
+	peer->stats.tx.gi_info = ppdu->gi;
+	peer->stats.tx.nss_info = ppdu->nss;
+	peer->stats.tx.mcs_info = ppdu->mcs;
+	peer->stats.tx.preamble_info = ppdu->preamble;
 	if (peer->vdev) {
 		/*
 		 * In STA mode:
@@ -2554,264 +2260,20 @@ dp_tx_rate_stats_update(struct dp_peer *peer,
 }
 
 #if defined(FEATURE_PERPKT_INFO) && defined(WDI_EVENT_ENABLE)
-void dp_send_stats_event(struct dp_pdev *pdev, struct dp_peer *peer,
-			 uint16_t peer_id)
+static inline void dp_send_stats_event(struct dp_pdev *pdev,
+				       struct dp_peer *peer,
+				       u_int16_t peer_id)
 {
-	struct cdp_interface_peer_stats peer_stats_intf = {0};
-	struct dp_mon_peer *mon_peer = peer->monitor_peer;
-	struct dp_txrx_peer *txrx_peer = NULL;
-
-	if (qdf_unlikely(!mon_peer))
-		return;
-
-	mon_peer->stats.rx.rx_snr_measured_time = qdf_system_ticks();
-	peer_stats_intf.rx_avg_snr = mon_peer->stats.rx.avg_snr;
-
-	txrx_peer = dp_get_txrx_peer(peer);
-	if (qdf_likely(txrx_peer)) {
-		peer_stats_intf.rx_byte_count = txrx_peer->to_stack.bytes;
-		peer_stats_intf.tx_byte_count =
-			txrx_peer->stats.per_pkt_stats.tx.tx_success.bytes;
-	}
-
 	dp_wdi_event_handler(WDI_EVENT_UPDATE_DP_STATS, pdev->soc,
-			     &peer_stats_intf, peer_id,
+			     &peer->stats, peer_id,
 			     UPDATE_PEER_STATS, pdev->pdev_id);
 }
-#endif
-
-#ifdef WLAN_FEATURE_11BE
-/*
- * dp_get_ru_index_frm_ru_tones() - get ru index
- * @ru_tones: ru tones
- *
- * Return: ru index
- */
-static inline enum cdp_ru_index dp_get_ru_index_frm_ru_tones(uint16_t ru_tones)
-{
-	enum cdp_ru_index ru_index;
-
-	switch (ru_tones) {
-	case RU_26:
-		ru_index = RU_26_INDEX;
-		break;
-	case RU_52:
-		ru_index = RU_52_INDEX;
-		break;
-	case RU_52_26:
-		ru_index = RU_52_26_INDEX;
-		break;
-	case RU_106:
-		ru_index = RU_106_INDEX;
-		break;
-	case RU_106_26:
-		ru_index = RU_106_26_INDEX;
-		break;
-	case RU_242:
-		ru_index = RU_242_INDEX;
-		break;
-	case RU_484:
-		ru_index = RU_484_INDEX;
-		break;
-	case RU_484_242:
-		ru_index = RU_484_242_INDEX;
-		break;
-	case RU_996:
-		ru_index = RU_996_INDEX;
-		break;
-	case RU_996_484:
-		ru_index = RU_996_484_INDEX;
-		break;
-	case RU_996_484_242:
-		ru_index = RU_996_484_242_INDEX;
-		break;
-	case RU_2X996:
-		ru_index = RU_2X996_INDEX;
-		break;
-	case RU_2X996_484:
-		ru_index = RU_2X996_484_INDEX;
-		break;
-	case RU_3X996:
-		ru_index = RU_3X996_INDEX;
-		break;
-	case RU_3X996_484:
-		ru_index = RU_2X996_484_INDEX;
-		break;
-	case RU_4X996:
-		ru_index = RU_4X996_INDEX;
-		break;
-	default:
-		ru_index = RU_INDEX_MAX;
-		break;
-	}
-
-	return ru_index;
-}
-
-/*
- * dp_mon_get_ru_width_from_ru_size() - get ru_width from ru_size enum
- * @ru_size: HTT ru_size enum
- *
- * Return: ru_width of uint32_t type
- */
-static uint32_t dp_mon_get_ru_width_from_ru_size(uint16_t ru_size)
-{
-	uint32_t width = 0;
-
-	switch (ru_size) {
-	case HTT_PPDU_STATS_RU_26:
-		width = RU_26;
-		break;
-	case HTT_PPDU_STATS_RU_52:
-		width = RU_52;
-		break;
-	case HTT_PPDU_STATS_RU_52_26:
-		width = RU_52_26;
-		break;
-	case HTT_PPDU_STATS_RU_106:
-		width = RU_106;
-		break;
-	case HTT_PPDU_STATS_RU_106_26:
-		width = RU_106_26;
-		break;
-	case HTT_PPDU_STATS_RU_242:
-		width = RU_242;
-		break;
-	case HTT_PPDU_STATS_RU_484:
-		width = RU_484;
-		break;
-	case HTT_PPDU_STATS_RU_484_242:
-		width = RU_484_242;
-		break;
-	case HTT_PPDU_STATS_RU_996:
-		width = RU_996;
-		break;
-	case HTT_PPDU_STATS_RU_996_484:
-		width = RU_996_484;
-		break;
-	case HTT_PPDU_STATS_RU_996_484_242:
-		width = RU_996_484_242;
-		break;
-	case HTT_PPDU_STATS_RU_996x2:
-		width = RU_2X996;
-		break;
-	case HTT_PPDU_STATS_RU_996x2_484:
-		width = RU_2X996_484;
-		break;
-	case HTT_PPDU_STATS_RU_996x3:
-		width = RU_3X996;
-		break;
-	case HTT_PPDU_STATS_RU_996x3_484:
-		width = RU_3X996_484;
-		break;
-	case HTT_PPDU_STATS_RU_996x4:
-		width = RU_4X996;
-		break;
-	default:
-		dp_mon_debug("Unsupported ru_size: %d rcvd", ru_size);
-	}
-
-	return width;
-}
 #else
-static inline enum cdp_ru_index dp_get_ru_index_frm_ru_tones(uint16_t ru_tones)
+static inline void dp_send_stats_event(struct dp_pdev *pdev,
+				       struct dp_peer *peer,
+				       u_int16_t peer_id)
 {
-	enum cdp_ru_index ru_index;
-
-	switch (ru_tones) {
-	case RU_26:
-		ru_index = RU_26_INDEX;
-		break;
-	case RU_52:
-		ru_index = RU_52_INDEX;
-		break;
-	case RU_106:
-		ru_index = RU_106_INDEX;
-		break;
-	case RU_242:
-		ru_index = RU_242_INDEX;
-		break;
-	case RU_484:
-		ru_index = RU_484_INDEX;
-		break;
-	case RU_996:
-		ru_index = RU_996_INDEX;
-		break;
-	default:
-		ru_index = RU_INDEX_MAX;
-		break;
-	}
-
-	return ru_index;
 }
-
-static uint32_t dp_mon_get_ru_width_from_ru_size(uint16_t ru_size)
-{
-	uint32_t width = 0;
-
-	switch (ru_size) {
-	case HTT_PPDU_STATS_RU_26:
-		width = RU_26;
-		break;
-	case HTT_PPDU_STATS_RU_52:
-		width = RU_52;
-		break;
-	case HTT_PPDU_STATS_RU_106:
-		width = RU_106;
-		break;
-	case HTT_PPDU_STATS_RU_242:
-		width = RU_242;
-		break;
-	case HTT_PPDU_STATS_RU_484:
-		width = RU_484;
-		break;
-	case HTT_PPDU_STATS_RU_996:
-		width = RU_996;
-		break;
-	default:
-		dp_mon_debug("Unsupported ru_size: %d rcvd", ru_size);
-	}
-
-	return width;
-}
-#endif
-
-#ifdef WLAN_TELEMETRY_STATS_SUPPORT
-/*
- * dp_pdev_telemetry_stats_update() - Update pdev telemetry stats
- * @pdev: Datapath pdev handle
- * @ppdu: PPDU Descriptor
- *
- * Return: None
- */
-static void
-dp_pdev_telemetry_stats_update(
-		struct dp_pdev *pdev,
-		struct cdp_tx_completion_ppdu_user *ppdu)
-{
-	uint16_t mpdu_tried;
-	uint16_t mpdu_failed;
-	uint16_t num_mpdu;
-	uint8_t ac = 0;
-
-	num_mpdu = ppdu->mpdu_success;
-	mpdu_tried = ppdu->mpdu_tried_ucast + ppdu->mpdu_tried_mcast;
-	mpdu_failed = mpdu_tried - num_mpdu;
-
-	ac = TID_TO_WME_AC(ppdu->tid);
-
-	DP_STATS_INC(pdev, telemetry_stats.tx_mpdu_failed[ac],
-		     mpdu_failed);
-
-	DP_STATS_INC(pdev, telemetry_stats.tx_mpdu_total[ac],
-		     mpdu_tried);
-}
-#else
-static inline void
-dp_pdev_telemetry_stats_update(
-		struct dp_pdev *pdev,
-		struct cdp_tx_completion_ppdu_user *ppdu)
-{ }
 #endif
 
 /*
@@ -2833,11 +2295,6 @@ dp_tx_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
 	uint16_t num_mpdu;
 	uint16_t mpdu_tried;
 	uint16_t mpdu_failed;
-	struct dp_mon_ops *mon_ops;
-	enum cdp_ru_index ru_index;
-	struct dp_mon_peer *mon_peer = NULL;
-	uint32_t ratekbps = 0;
-	uint64_t tx_byte_count;
 
 	preamble = ppdu->preamble;
 	mcs = ppdu->mcs;
@@ -2845,7 +2302,6 @@ dp_tx_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
 	num_mpdu = ppdu->mpdu_success;
 	mpdu_tried = ppdu->mpdu_tried_ucast + ppdu->mpdu_tried_mcast;
 	mpdu_failed = mpdu_tried - num_mpdu;
-	tx_byte_count = ppdu->success_bytes;
 
 	/* If the peer statistics are already processed as part of
 	 * per-MSDU completion handler, do not process these again in per-PPDU
@@ -2854,16 +2310,6 @@ dp_tx_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
 	if (pdev->soc->process_tx_status)
 		return;
 
-	mon_peer = peer->monitor_peer;
-	if (!mon_peer)
-		return;
-
-	if (!ppdu->is_mcast) {
-		DP_STATS_INC(mon_peer, tx.tx_ucast_total.num, num_msdu);
-		DP_STATS_INC(mon_peer, tx.tx_ucast_total.bytes,
-			     tx_byte_count);
-	}
-
 	if (ppdu->completion_status != HTT_PPDU_STATS_USER_STATUS_OK) {
 		/*
 		 * All failed mpdu will be retried, so incrementing
@@ -2871,37 +2317,77 @@ dp_tx_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
 		 * ack failure i.e for long retries we get
 		 * mpdu failed equal mpdu tried.
 		 */
-		DP_STATS_INC(mon_peer, tx.retries, mpdu_failed);
-		dp_pdev_telemetry_stats_update(pdev, ppdu);
+		DP_STATS_INC(peer, tx.retries, mpdu_failed);
+		DP_STATS_INC(peer, tx.tx_failed, ppdu->failed_msdus);
 		return;
 	}
 
 	if (ppdu->is_ppdu_cookie_valid)
-		DP_STATS_INC(mon_peer, tx.num_ppdu_cookie_valid, 1);
+		DP_STATS_INC(peer, tx.num_ppdu_cookie_valid, 1);
 
 	if (ppdu->mu_group_id <= MAX_MU_GROUP_ID &&
 	    ppdu->ppdu_type != HTT_PPDU_STATS_PPDU_TYPE_SU) {
-		if (qdf_unlikely(ppdu->mu_group_id &&
-				 !(ppdu->mu_group_id & (MAX_MU_GROUP_ID - 1))))
+		if (unlikely(!(ppdu->mu_group_id & (MAX_MU_GROUP_ID - 1))))
 			QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
 				  "mu_group_id out of bound!!\n");
 		else
-			DP_STATS_UPD(mon_peer, tx.mu_group_id[ppdu->mu_group_id],
+			DP_STATS_UPD(peer, tx.mu_group_id[ppdu->mu_group_id],
 				     (ppdu->user_pos + 1));
 	}
 
 	if (ppdu->ppdu_type == HTT_PPDU_STATS_PPDU_TYPE_MU_OFDMA ||
 	    ppdu->ppdu_type == HTT_PPDU_STATS_PPDU_TYPE_MU_MIMO_OFDMA) {
-		DP_STATS_UPD(mon_peer, tx.ru_tones, ppdu->ru_tones);
-		DP_STATS_UPD(mon_peer, tx.ru_start, ppdu->ru_start);
-		ru_index = dp_get_ru_index_frm_ru_tones(ppdu->ru_tones);
-		if (ru_index != RU_INDEX_MAX) {
-			DP_STATS_INC(mon_peer, tx.ru_loc[ru_index].num_msdu,
+		DP_STATS_UPD(peer, tx.ru_tones, ppdu->ru_tones);
+		DP_STATS_UPD(peer, tx.ru_start, ppdu->ru_start);
+		switch (ppdu->ru_tones) {
+		case RU_26:
+			DP_STATS_INC(peer, tx.ru_loc[RU_26_INDEX].num_msdu,
 				     num_msdu);
-			DP_STATS_INC(mon_peer, tx.ru_loc[ru_index].num_mpdu,
+			DP_STATS_INC(peer, tx.ru_loc[RU_26_INDEX].num_mpdu,
 				     num_mpdu);
-			DP_STATS_INC(mon_peer, tx.ru_loc[ru_index].mpdu_tried,
+			DP_STATS_INC(peer, tx.ru_loc[RU_26_INDEX].mpdu_tried,
 				     mpdu_tried);
+		break;
+		case RU_52:
+			DP_STATS_INC(peer, tx.ru_loc[RU_52_INDEX].num_msdu,
+				     num_msdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_52_INDEX].num_mpdu,
+				     num_mpdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_52_INDEX].mpdu_tried,
+				     mpdu_tried);
+		break;
+		case RU_106:
+			DP_STATS_INC(peer, tx.ru_loc[RU_106_INDEX].num_msdu,
+				     num_msdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_106_INDEX].num_mpdu,
+				     num_mpdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_106_INDEX].mpdu_tried,
+				     mpdu_tried);
+		break;
+		case RU_242:
+			DP_STATS_INC(peer, tx.ru_loc[RU_242_INDEX].num_msdu,
+				     num_msdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_242_INDEX].num_mpdu,
+				     num_mpdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_242_INDEX].mpdu_tried,
+				     mpdu_tried);
+		break;
+		case RU_484:
+			DP_STATS_INC(peer, tx.ru_loc[RU_484_INDEX].num_msdu,
+				     num_msdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_484_INDEX].num_mpdu,
+				     num_mpdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_484_INDEX].mpdu_tried,
+				     mpdu_tried);
+		break;
+		case RU_996:
+			DP_STATS_INC(peer, tx.ru_loc[RU_996_INDEX].num_msdu,
+				     num_msdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_996_INDEX].num_mpdu,
+				     num_mpdu);
+			DP_STATS_INC(peer, tx.ru_loc[RU_996_INDEX].mpdu_tried,
+				     mpdu_tried);
+		break;
 		}
 	}
 
@@ -2911,80 +2397,63 @@ dp_tx_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
 	 * ack failure i.e for long retries we get
 	 * mpdu failed equal mpdu tried.
 	 */
-	DP_STATS_INC(mon_peer, tx.retries, mpdu_failed);
+	DP_STATS_INC(peer, tx.retries, mpdu_failed);
+	DP_STATS_INC(peer, tx.tx_failed, ppdu->failed_msdus);
 
-	DP_STATS_INC(mon_peer, tx.transmit_type[ppdu->ppdu_type].num_msdu,
+	DP_STATS_INC(peer, tx.transmit_type[ppdu->ppdu_type].num_msdu,
 		     num_msdu);
-	DP_STATS_INC(mon_peer, tx.transmit_type[ppdu->ppdu_type].num_mpdu,
+	DP_STATS_INC(peer, tx.transmit_type[ppdu->ppdu_type].num_mpdu,
 		     num_mpdu);
-	DP_STATS_INC(mon_peer, tx.transmit_type[ppdu->ppdu_type].mpdu_tried,
+	DP_STATS_INC(peer, tx.transmit_type[ppdu->ppdu_type].mpdu_tried,
 		     mpdu_tried);
 
-	DP_STATS_INC(mon_peer, tx.sgi_count[ppdu->gi], num_msdu);
-	DP_STATS_INC(mon_peer, tx.bw[ppdu->bw], num_msdu);
-	DP_STATS_INC(mon_peer, tx.nss[ppdu->nss], num_msdu);
+	DP_STATS_UPD(peer, tx.tx_rate, ppdu->tx_rate);
+	DP_STATS_INC(peer, tx.sgi_count[ppdu->gi], num_msdu);
+	DP_STATS_INC(peer, tx.bw[ppdu->bw], num_msdu);
+	DP_STATS_INC(peer, tx.nss[ppdu->nss], num_msdu);
 	if (ppdu->tid < CDP_DATA_TID_MAX)
-		DP_STATS_INC(mon_peer, tx.wme_ac_type[TID_TO_WME_AC(ppdu->tid)],
+		DP_STATS_INC(peer, tx.wme_ac_type[TID_TO_WME_AC(ppdu->tid)],
 			     num_msdu);
-	DP_STATS_INCC(mon_peer, tx.stbc, num_msdu, ppdu->stbc);
-	DP_STATS_INCC(mon_peer, tx.ldpc, num_msdu, ppdu->ldpc);
+	DP_STATS_INCC(peer, tx.stbc, num_msdu, ppdu->stbc);
+	DP_STATS_INCC(peer, tx.ldpc, num_msdu, ppdu->ldpc);
 	if (!(ppdu->is_mcast) && ppdu->ack_rssi_valid)
-		DP_STATS_UPD(mon_peer, tx.last_ack_rssi, ack_rssi);
+		DP_STATS_UPD(peer, tx.last_ack_rssi, ack_rssi);
 
-	if (!ppdu->is_mcast) {
-		DP_STATS_INC(mon_peer, tx.tx_ucast_success.num, num_msdu);
-		DP_STATS_INC(mon_peer, tx.tx_ucast_success.bytes,
-			     tx_byte_count);
-	}
-
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[MAX_MCS - 1], num_msdu,
 		      ((mcs >= MAX_MCS_11A) && (preamble == DOT11_A)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[mcs], num_msdu,
 		      ((mcs < MAX_MCS_11A) && (preamble == DOT11_A)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[MAX_MCS - 1], num_msdu,
 		      ((mcs >= MAX_MCS_11B) && (preamble == DOT11_B)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[mcs], num_msdu,
 		      ((mcs < (MAX_MCS_11B)) && (preamble == DOT11_B)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[MAX_MCS - 1], num_msdu,
 		      ((mcs >= MAX_MCS_11A) && (preamble == DOT11_N)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[mcs], num_msdu,
 		      ((mcs < MAX_MCS_11A) && (preamble == DOT11_N)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[MAX_MCS - 1], num_msdu,
 		      ((mcs >= MAX_MCS_11AC) && (preamble == DOT11_AC)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[mcs], num_msdu,
 		      ((mcs < MAX_MCS_11AC) && (preamble == DOT11_AC)));
-	DP_STATS_INCC(mon_peer,
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[MAX_MCS - 1], num_msdu,
-		      ((mcs >= MAX_MCS_11AX) && (preamble == DOT11_AX)));
-	DP_STATS_INCC(mon_peer,
+		      ((mcs >= (MAX_MCS - 1)) && (preamble == DOT11_AX)));
+	DP_STATS_INCC(peer,
 		      tx.pkt_type[preamble].mcs_count[mcs], num_msdu,
-		      ((mcs < MAX_MCS_11AX) && (preamble == DOT11_AX)));
-	DP_STATS_INCC(mon_peer, tx.ampdu_cnt, num_mpdu, ppdu->is_ampdu);
-	DP_STATS_INCC(mon_peer, tx.non_ampdu_cnt, num_mpdu, !(ppdu->is_ampdu));
-	DP_STATS_INCC(mon_peer, tx.pream_punct_cnt, 1, ppdu->pream_punct);
-	DP_STATS_INC(mon_peer, tx.tx_ppdus, 1);
-	DP_STATS_INC(mon_peer, tx.tx_mpdus_success, num_mpdu);
-	DP_STATS_INC(mon_peer, tx.tx_mpdus_tried, mpdu_tried);
-
-	mon_ops = dp_mon_ops_get(pdev->soc);
-	if (mon_ops && mon_ops->mon_tx_stats_update)
-		mon_ops->mon_tx_stats_update(mon_peer, ppdu);
-
-	dp_tx_rate_stats_update(peer, ppdu);
-	dp_pdev_telemetry_stats_update(pdev, ppdu);
+		      ((mcs < (MAX_MCS - 1)) && (preamble == DOT11_AX)));
+	DP_STATS_INCC(peer, tx.ampdu_cnt, num_mpdu, ppdu->is_ampdu);
+	DP_STATS_INCC(peer, tx.non_ampdu_cnt, num_mpdu, !(ppdu->is_ampdu));
+	DP_STATS_INCC(peer, tx.pream_punct_cnt, 1, ppdu->pream_punct);
 
 	dp_peer_stats_notify(pdev, peer);
-
-	ratekbps = mon_peer->stats.tx.tx_rate;
-	DP_STATS_UPD(mon_peer, tx.last_tx_rate, ratekbps);
 
 	dp_send_stats_event(pdev, peer, ppdu->peer_id);
 }
@@ -3087,7 +2556,6 @@ dp_process_ppdu_stats_common_tlv(struct dp_pdev *pdev,
 	break;
 	case HTT_STATS_FTYPE_SGEN_MU_BAR:
 	case HTT_STATS_FTYPE_SGEN_BAR:
-	case HTT_STATS_FTYPE_SGEN_BE_MU_BAR:
 		ppdu_desc->frame_type = CDP_PPDU_FTYPE_BAR;
 	break;
 	default:
@@ -3290,8 +2758,6 @@ dp_process_ppdu_stats_user_rate_tlv(struct dp_pdev *pdev,
 	uint8_t curr_user_index = 0;
 	struct dp_vdev *vdev;
 	uint32_t tlv_type = HTT_STATS_TLV_TAG_GET(*tag_buf);
-	uint8_t bw, ru_format;
-	uint16_t ru_size;
 
 	ppdu_desc =
 		(struct cdp_tx_completion_ppdu *)qdf_nbuf_data(ppdu_info->nbuf);
@@ -3324,25 +2790,13 @@ dp_process_ppdu_stats_user_rate_tlv(struct dp_pdev *pdev,
 	ppdu_user_desc->mu_group_id =
 		HTT_PPDU_STATS_USER_RATE_TLV_MU_GROUPID_GET(*tag_buf);
 
-	ru_format = HTT_PPDU_STATS_USER_RATE_TLV_RU_FORMAT_GET(*tag_buf);
-
 	tag_buf += 1;
 
-	if (!ru_format) {
-		/* ru_format = 0: ru_end, ru_start */
-		ppdu_user_desc->ru_start =
-			HTT_PPDU_STATS_USER_RATE_TLV_RU_START_GET(*tag_buf);
-		ppdu_user_desc->ru_tones =
-			(HTT_PPDU_STATS_USER_RATE_TLV_RU_END_GET(*tag_buf) -
-			HTT_PPDU_STATS_USER_RATE_TLV_RU_START_GET(*tag_buf)) + 1;
-	} else if (ru_format == 1) {
-		/* ru_format = 1: ru_index, ru_size */
-		ru_size = HTT_PPDU_STATS_USER_RATE_TLV_RU_SIZE_GET(*tag_buf);
-		ppdu_user_desc->ru_tones =
-				dp_mon_get_ru_width_from_ru_size(ru_size);
-	} else {
-		dp_mon_debug("Unsupported ru_format: %d rcvd", ru_format);
-	}
+	ppdu_user_desc->ru_start =
+		HTT_PPDU_STATS_USER_RATE_TLV_RU_START_GET(*tag_buf);
+	ppdu_user_desc->ru_tones =
+		(HTT_PPDU_STATS_USER_RATE_TLV_RU_END_GET(*tag_buf) -
+		HTT_PPDU_STATS_USER_RATE_TLV_RU_START_GET(*tag_buf)) + 1;
 	ppdu_desc->usr_ru_tones_sum += ppdu_user_desc->ru_tones;
 
 	tag_buf += 2;
@@ -3361,12 +2815,8 @@ dp_process_ppdu_stats_user_rate_tlv(struct dp_pdev *pdev,
 		HTT_PPDU_STATS_USER_RATE_TLV_HE_RE_GET(*tag_buf);
 	ppdu_user_desc->txbf =
 		HTT_PPDU_STATS_USER_RATE_TLV_TXBF_GET(*tag_buf);
-	bw = HTT_PPDU_STATS_USER_RATE_TLV_BW_GET(*tag_buf);
-	/* Align bw value as per host data structures */
-	if (bw == HTT_PPDU_STATS_BANDWIDTH_320MHZ)
-		ppdu_user_desc->bw = bw - 3;
-	else
-		ppdu_user_desc->bw = bw - 2;
+	ppdu_user_desc->bw =
+		HTT_PPDU_STATS_USER_RATE_TLV_BW_GET(*tag_buf) - 2;
 	ppdu_user_desc->nss = HTT_PPDU_STATS_USER_RATE_TLV_NSS_GET(*tag_buf);
 	ppdu_desc->usr_nss_sum += ppdu_user_desc->nss;
 	ppdu_user_desc->mcs = HTT_PPDU_STATS_USER_RATE_TLV_MCS_GET(*tag_buf);
@@ -3375,10 +2825,6 @@ dp_process_ppdu_stats_user_rate_tlv(struct dp_pdev *pdev,
 	ppdu_user_desc->gi = HTT_PPDU_STATS_USER_RATE_TLV_GI_GET(*tag_buf);
 	ppdu_user_desc->dcm = HTT_PPDU_STATS_USER_RATE_TLV_DCM_GET(*tag_buf);
 	ppdu_user_desc->ldpc = HTT_PPDU_STATS_USER_RATE_TLV_LDPC_GET(*tag_buf);
-
-	tag_buf += 2;
-	ppdu_user_desc->punc_pattern_bitmap =
-		HTT_PPDU_STATS_USER_RATE_TLV_PUNC_PATTERN_BITMAP_GET(*tag_buf);
 }
 
 /*
@@ -3540,7 +2986,7 @@ static void dp_process_ppdu_stats_user_cmpltn_common_tlv(
 
 	ppdu_user_desc->short_retries =
 	HTT_PPDU_STATS_USER_CMPLTN_COMMON_TLV_SHORT_RETRY_GET(*tag_buf);
-	ppdu_user_desc->retry_mpdus =
+	ppdu_user_desc->retry_msdus =
 		ppdu_user_desc->long_retries + ppdu_user_desc->short_retries;
 
 	ppdu_user_desc->is_ampdu =
@@ -3555,11 +3001,6 @@ static void dp_process_ppdu_stats_user_cmpltn_common_tlv(
 		HTT_PPDU_STATS_USER_CMPLTN_COMMON_TLV_RTS_SUCCESS_GET(*tag_buf);
 	ppdu_desc->rts_failure =
 		HTT_PPDU_STATS_USER_CMPLTN_COMMON_TLV_RTS_FAILURE_GET(*tag_buf);
-
-	ppdu_user_desc->mprot_type = ppdu_desc->mprot_type;
-	ppdu_user_desc->rts_success = ppdu_desc->rts_success;
-	ppdu_user_desc->rts_failure = ppdu_desc->rts_failure;
-
 	ppdu_user_desc->pream_punct =
 		HTT_PPDU_STATS_USER_CMPLTN_COMMON_TLV_PREAM_PUNC_TX_GET(*tag_buf);
 
@@ -3796,7 +3237,7 @@ static void dp_process_ppdu_stats_user_common_array_tlv(
 
 	ppdu_user_desc->success_msdus =
 		HTT_PPDU_STATS_ARRAY_ITEM_TLV_TX_SUCC_MSDUS_GET(*tag_buf);
-	ppdu_user_desc->retry_msdus =
+	ppdu_user_desc->retry_bytes =
 		HTT_PPDU_STATS_ARRAY_ITEM_TLV_TX_RETRY_MSDUS_GET(*tag_buf);
 	tag_buf++;
 	ppdu_user_desc->failed_msdus =
@@ -3822,7 +3263,6 @@ dp_process_ppdu_stats_user_compltn_flush_tlv(struct dp_pdev *pdev,
 	uint8_t tid;
 	struct dp_peer *peer;
 	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
-	struct dp_mon_peer *mon_peer = NULL;
 
 	ppdu_desc = (struct cdp_tx_completion_ppdu *)
 				qdf_nbuf_data(ppdu_info->nbuf);
@@ -3853,8 +3293,7 @@ dp_process_ppdu_stats_user_compltn_flush_tlv(struct dp_pdev *pdev,
 		goto add_ppdu_to_sched_list;
 
 	if (ppdu_desc->drop_reason == HTT_FLUSH_EXCESS_RETRIES) {
-		mon_peer = peer->monitor_peer;
-		DP_STATS_INC(mon_peer,
+		DP_STATS_INC(peer,
 			     tx.excess_retries_per_ac[TID_TO_WME_AC(tid)],
 			     ppdu_desc->num_msdu);
 	}
@@ -3932,12 +3371,6 @@ dp_process_ppdu_stats_sch_cmd_status_tlv(struct dp_pdev *pdev,
 			if (!peer)
 				continue;
 
-			if (!peer->monitor_peer) {
-				dp_peer_unref_delete(peer,
-						     DP_MOD_ID_TX_PPDU_STATS);
-				continue;
-			}
-
 			mon_peer = peer->monitor_peer;
 			delay_ppdu = &mon_peer->delayed_ba_ppdu_stats;
 			start_tsf = ppdu_desc->ppdu_start_timestamp;
@@ -3994,12 +3427,6 @@ dp_process_ppdu_stats_sch_cmd_status_tlv(struct dp_pdev *pdev,
 			 */
 			if (!peer)
 				continue;
-
-			if (!peer->monitor_peer) {
-				dp_peer_unref_delete(peer,
-						     DP_MOD_ID_TX_PPDU_STATS);
-				continue;
-			}
 
 			mon_peer = peer->monitor_peer;
 			if (ppdu_desc->user[i].completion_status !=
@@ -4177,49 +3604,24 @@ static void dp_process_ppdu_tag(struct dp_pdev *pdev,
 	}
 }
 
-#ifdef WLAN_TELEMETRY_STATS_SUPPORT
-static inline
-void dp_ppdu_desc_user_airtime_consumption_update(
-			struct dp_peer *peer,
-			struct cdp_tx_completion_ppdu_user *user)
-{
-	struct dp_mon_peer *mon_peer = NULL;
-	uint8_t ac = 0;
-
-	mon_peer = peer->monitor_peer;
-	if (qdf_unlikely(!mon_peer))
-		return;
-
-	ac = TID_TO_WME_AC(user->tid);
-	DP_STATS_INC(mon_peer, airtime_consumption[ac].consumption,
-		     user->phy_tx_time_us);
-}
-#else
-static inline
-void dp_ppdu_desc_user_airtime_consumption_update(
-			struct dp_peer *peer,
-			struct cdp_tx_completion_ppdu_user *user)
-{ }
-#endif
-
-#if defined(WLAN_ATF_ENABLE) || defined(WLAN_TELEMETRY_STATS_SUPPORT)
+#ifdef WLAN_ATF_ENABLE
 static void
 dp_ppdu_desc_user_phy_tx_time_update(struct dp_pdev *pdev,
-				     struct dp_peer *peer,
 				     struct cdp_tx_completion_ppdu *ppdu_desc,
 				     struct cdp_tx_completion_ppdu_user *user)
 {
 	uint32_t nss_ru_width_sum = 0;
-	struct dp_mon_peer *mon_peer = NULL;
+	struct dp_mon_pdev *mon_pdev = NULL;
 
-	if (!pdev || !ppdu_desc || !user || !peer)
+	if (!pdev || !ppdu_desc || !user)
+		return;
+
+	mon_pdev = pdev->monitor_pdev;
+
+	if (!mon_pdev || !mon_pdev->dp_atf_stats_enable)
 		return;
 
 	if (ppdu_desc->frame_type != CDP_PPDU_FTYPE_DATA)
-		return;
-
-	mon_peer = peer->monitor_peer;
-	if (qdf_unlikely(!mon_peer))
 		return;
 
 	nss_ru_width_sum = ppdu_desc->usr_nss_sum * ppdu_desc->usr_ru_tones_sum;
@@ -4241,58 +3643,15 @@ dp_ppdu_desc_user_phy_tx_time_update(struct dp_pdev *pdev,
 		user->phy_tx_time_us = (ppdu_desc->phy_ppdu_tx_time_us *
 				user->nss * user->ru_tones) / nss_ru_width_sum;
 	}
-
-	dp_ppdu_desc_user_airtime_consumption_update(peer, user);
 }
 #else
 static void
 dp_ppdu_desc_user_phy_tx_time_update(struct dp_pdev *pdev,
-				     struct dp_peer *peer,
 				     struct cdp_tx_completion_ppdu *ppdu_desc,
 				     struct cdp_tx_completion_ppdu_user *user)
 {
 }
 #endif
-
-#ifdef WLAN_SUPPORT_CTRL_FRAME_STATS
-static void
-dp_tx_ctrl_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
-			struct cdp_tx_completion_ppdu_user *user)
-{
-	struct dp_mon_peer *mon_peer = NULL;
-	uint16_t fc = 0;
-
-	if (!pdev || !peer || !user)
-		return;
-
-	mon_peer = peer->monitor_peer;
-	if (qdf_unlikely(!mon_peer))
-		return;
-
-	if (user->mprot_type) {
-		DP_STATS_INCC(mon_peer,
-			      tx.rts_success, 1, user->rts_success);
-		DP_STATS_INCC(mon_peer,
-			      tx.rts_failure, 1, user->rts_failure);
-	}
-	fc = user->frame_ctrl;
-	if ((qdf_cpu_to_le16(fc) & QDF_IEEE80211_FC0_TYPE_MASK) ==
-	    QDF_IEEE80211_FC0_TYPE_CTL) {
-		if ((qdf_cpu_to_le16(fc) & QDF_IEEE80211_FC0_SUBTYPE_MASK) ==
-		    QDF_IEEE80211_FC0_SUBTYPE_VHT_NDP_AN)
-			DP_STATS_INC(mon_peer, tx.ndpa_cnt, 1);
-		if ((qdf_cpu_to_le16(fc) & QDF_IEEE80211_FC0_SUBTYPE_MASK) ==
-		    QDF_IEEE80211_FC0_SUBTYPE_BAR)
-			DP_STATS_INC(mon_peer, tx.bar_cnt, 1);
-	}
-}
-#else
-static void
-dp_tx_ctrl_stats_update(struct dp_pdev *pdev, struct dp_peer *peer,
-			struct cdp_tx_completion_ppdu_user *user)
-{
-}
-#endif /* WLAN_SUPPORT_CTRL_FRAME_STATS */
 
 /**
  * dp_ppdu_desc_user_stats_update(): Function to update TX user stats
@@ -4353,12 +3712,6 @@ dp_ppdu_desc_user_stats_update(struct dp_pdev *pdev,
 			continue;
 
 		ppdu_desc->user[i].is_bss_peer = peer->bss_peer;
-
-		dp_ppdu_desc_user_phy_tx_time_update(pdev, peer, ppdu_desc,
-						     &ppdu_desc->user[i]);
-
-		dp_tx_ctrl_stats_update(pdev, peer, &ppdu_desc->user[i]);
-
 		/*
 		 * different frame like DATA, BAR or CTRL has different
 		 * tlv bitmap expected. Apart from ACK_BA_STATUS TLV, we
@@ -4395,34 +3748,28 @@ dp_ppdu_desc_user_stats_update(struct dp_pdev *pdev,
 			dp_tx_stats_update(pdev, peer,
 					   &ppdu_desc->user[i],
 					   ppdu_desc->ack_rssi);
+			dp_tx_rate_stats_update(peer, &ppdu_desc->user[i]);
 		}
+
+		dp_ppdu_desc_user_phy_tx_time_update(pdev, ppdu_desc,
+						     &ppdu_desc->user[i]);
 
 		dp_peer_unref_delete(peer, DP_MOD_ID_TX_PPDU_STATS);
 		tlv_bitmap_expected = tlv_bitmap_default;
 	}
 }
 
-#if !defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(QCA_MONITOR_2_0_SUPPORT)
-/*
- * dp_tx_ppdu_desc_notify() - Notify to upper layer about PPDU via WDI
+#ifndef WLAN_TX_PKT_CAPTURE_ENH
+
+/**
+ * dp_ppdu_desc_deliver(): Function to deliver Tx PPDU status descriptor
+ * to upper layer
+ * @pdev: DP pdev handle
+ * @ppdu_info: per PPDU TLV descriptor
  *
- * @pdev: Datapath pdev handle
- * @nbuf: Buffer to be delivered to upper layer
- *
- * Return: void
+ * return: void
  */
-static void dp_tx_ppdu_desc_notify(struct dp_pdev *pdev, qdf_nbuf_t nbuf)
-{
-	struct dp_soc *soc = pdev->soc;
-	struct dp_mon_ops *mon_ops = NULL;
-
-	mon_ops = dp_mon_ops_get(soc);
-	if (mon_ops && mon_ops->mon_ppdu_desc_notify)
-		mon_ops->mon_ppdu_desc_notify(pdev, nbuf);
-	else
-		qdf_nbuf_free(nbuf);
-}
-
+static
 void dp_ppdu_desc_deliver(struct dp_pdev *pdev,
 			  struct ppdu_info *ppdu_info)
 {
@@ -4479,11 +3826,11 @@ void dp_ppdu_desc_deliver(struct dp_pdev *pdev,
 		ppdu_desc->tlv_bitmap = s_ppdu_info->tlv_bitmap;
 
 		if (starved) {
-			dp_mon_info("ppdu starved fc[0x%x] h_ftype[%d] tlv_bitmap[0x%x] cs[%d]\n",
-				    ppdu_desc->frame_ctrl,
-				    ppdu_desc->htt_frame_type,
-				    ppdu_desc->tlv_bitmap,
-				    ppdu_desc->user[0].completion_status);
+			dp_mon_err("ppdu starved fc[0x%x] h_ftype[%d] tlv_bitmap[0x%x] cs[%d]\n",
+				   ppdu_desc->frame_ctrl,
+				   ppdu_desc->htt_frame_type,
+				   ppdu_desc->tlv_bitmap,
+				   ppdu_desc->user[0].completion_status);
 			starved = 0;
 		}
 
@@ -4495,38 +3842,40 @@ void dp_ppdu_desc_deliver(struct dp_pdev *pdev,
 
 		qdf_mem_free(s_ppdu_info);
 
-		dp_tx_ppdu_desc_notify(pdev, nbuf);
+		/**
+		 * Deliver PPDU stats only for valid (acked) data
+		 * frames if sniffer mode is not enabled.
+		 * If sniffer mode is enabled, PPDU stats
+		 * for all frames including mgmt/control
+		 * frames should be delivered to upper layer
+		 */
+		if (mon_pdev->tx_sniffer_enable || mon_pdev->mcopy_mode) {
+			dp_wdi_event_handler(WDI_EVENT_TX_PPDU_DESC,
+					     pdev->soc,
+					     nbuf, HTT_INVALID_PEER,
+					     WDI_NO_VAL,
+					     pdev->pdev_id);
+		} else {
+			if (ppdu_desc->num_mpdu != 0 &&
+			    ppdu_desc->num_users != 0 &&
+			    ppdu_desc->frame_ctrl &
+			    HTT_FRAMECTRL_DATATYPE) {
+				dp_wdi_event_handler(WDI_EVENT_TX_PPDU_DESC,
+						     pdev->soc,
+						     nbuf, HTT_INVALID_PEER,
+						     WDI_NO_VAL,
+						     pdev->pdev_id);
+			} else {
+				qdf_nbuf_free(nbuf);
+			}
+		}
 
 		if (matched)
 			break;
 	}
 }
+
 #endif
-
-/*
- * dp_tx_ppdu_desc_deliver() - Deliver PPDU desc to upper layer
- *
- * @pdev: Datapath pdev handle
- * @ppdu_info: per PPDU TLV descriptor
- *
- * Return: void
- */
-static void dp_tx_ppdu_desc_deliver(struct dp_pdev *pdev,
-				    struct ppdu_info *ppdu_info)
-{
-	struct dp_soc *soc = pdev->soc;
-	struct dp_mon_ops *mon_ops = NULL;
-
-	mon_ops = dp_mon_ops_get(soc);
-
-	if (mon_ops && mon_ops->mon_ppdu_desc_deliver) {
-		mon_ops->mon_ppdu_desc_deliver(pdev, ppdu_info);
-	} else {
-		qdf_nbuf_free(ppdu_info->nbuf);
-		ppdu_info->nbuf = NULL;
-		qdf_mem_free(ppdu_info);
-	}
-}
 
 /**
  * dp_get_ppdu_desc(): Function to allocate new PPDU status
@@ -4653,13 +4002,11 @@ struct ppdu_info *dp_get_ppdu_desc(struct dp_pdev *pdev, uint32_t ppdu_id,
 			 */
 			if ((tlv_type ==
 			     HTT_PPDU_STATS_USR_COMPLTN_ACK_BA_STATUS_TLV) &&
-			    ((ppdu_desc->htt_frame_type ==
-			     HTT_STATS_FTYPE_SGEN_MU_BAR) ||
 			    (ppdu_desc->htt_frame_type ==
-			     HTT_STATS_FTYPE_SGEN_BE_MU_BAR)))
+			     HTT_STATS_FTYPE_SGEN_MU_BAR))
 				return ppdu_info;
 
-			dp_tx_ppdu_desc_deliver(pdev, ppdu_info);
+			dp_ppdu_desc_deliver(pdev, ppdu_info);
 		} else {
 			return ppdu_info;
 		}
@@ -4892,29 +4239,46 @@ static struct ppdu_info *dp_htt_process_tlv(struct dp_pdev *pdev,
 }
 #endif /* QCA_ENHANCED_STATS_SUPPORT */
 
-#ifdef QCA_ENHANCED_STATS_SUPPORT
-/**
- * dp_tx_ppdu_stats_feat_enable_check() - Check if feature(s) is enabled to
- *			consume stats received from FW via HTT
- * @pdev: Datapath pdev handle
- *
- * Return: void
- */
-static bool dp_tx_ppdu_stats_feat_enable_check(struct dp_pdev *pdev)
+#ifdef WLAN_FEATURE_PKT_CAPTURE_V2
+static void dp_htt_process_smu_ppdu_stats_tlv(struct dp_soc *soc,
+					      qdf_nbuf_t htt_t2h_msg)
 {
-	struct dp_soc *soc = pdev->soc;
-	struct dp_mon_ops *mon_ops = NULL;
+	uint32_t length;
+	uint8_t tlv_type;
+	uint32_t tlv_length, tlv_expected_size;
+	uint8_t *tlv_buf;
 
-	mon_ops = dp_mon_ops_get(soc);
-	if (mon_ops && mon_ops->mon_ppdu_stats_feat_enable_check)
-		return mon_ops->mon_ppdu_stats_feat_enable_check(pdev);
-	else
-		return false;
+	uint32_t *msg_word = (uint32_t *)qdf_nbuf_data(htt_t2h_msg);
+
+	length = HTT_T2H_PPDU_STATS_PAYLOAD_SIZE_GET(*msg_word);
+
+	msg_word = msg_word + 4;
+
+	while (length > 0) {
+		tlv_buf = (uint8_t *)msg_word;
+		tlv_type = HTT_STATS_TLV_TAG_GET(*msg_word);
+		tlv_length = HTT_STATS_TLV_LENGTH_GET(*msg_word);
+
+		if (tlv_length == 0)
+			break;
+
+		tlv_length += HTT_TLV_HDR_LEN;
+
+		if (tlv_type == HTT_PPDU_STATS_FOR_SMU_TLV) {
+			tlv_expected_size = sizeof(htt_ppdu_stats_for_smu_tlv);
+
+			if (tlv_length >= tlv_expected_size)
+				dp_wdi_event_handler(
+					WDI_EVENT_PKT_CAPTURE_PPDU_STATS,
+					soc, msg_word, HTT_INVALID_VDEV,
+					WDI_NO_VAL, 0);
+		}
+		msg_word = (uint32_t *)((uint8_t *)tlv_buf + tlv_length);
+		length -= (tlv_length);
+	}
 }
 #endif
 
-#if defined(WDI_EVENT_ENABLE)
-#ifdef QCA_ENHANCED_STATS_SUPPORT
 /**
  * dp_txrx_ppdu_stats_handler() - Function to process HTT PPDU stats from FW
  * @soc: DP SOC handle
@@ -4923,13 +4287,15 @@ static bool dp_tx_ppdu_stats_feat_enable_check(struct dp_pdev *pdev)
  *
  * return:void
  */
+#if defined(WDI_EVENT_ENABLE)
+#ifdef QCA_ENHANCED_STATS_SUPPORT
 static bool dp_txrx_ppdu_stats_handler(struct dp_soc *soc,
 				       uint8_t pdev_id, qdf_nbuf_t htt_t2h_msg)
 {
-	struct dp_pdev *pdev;
+	struct dp_pdev *pdev = soc->pdev_list[pdev_id];
 	struct ppdu_info *ppdu_info = NULL;
 	bool free_buf = true;
-	struct dp_mon_pdev *mon_pdev;
+	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
 
 	if (pdev_id >= MAX_PDEV_CNT)
 		return true;
@@ -4938,11 +4304,8 @@ static bool dp_txrx_ppdu_stats_handler(struct dp_soc *soc,
 	if (!pdev)
 		return true;
 
-	mon_pdev = pdev->monitor_pdev;
-	if (!mon_pdev)
-		return true;
-
-	if (!dp_tx_ppdu_stats_feat_enable_check(pdev))
+	if (!mon_pdev->enhanced_stats_en && !mon_pdev->tx_sniffer_enable &&
+	    !mon_pdev->mcopy_mode && !mon_pdev->bpr_enable)
 		return free_buf;
 
 	qdf_spin_lock_bh(&mon_pdev->ppdu_stats_lock);
@@ -4956,7 +4319,7 @@ static bool dp_txrx_ppdu_stats_handler(struct dp_soc *soc,
 	}
 
 	if (ppdu_info)
-		dp_tx_ppdu_desc_deliver(pdev, ppdu_info);
+		dp_ppdu_desc_deliver(pdev, ppdu_info);
 
 	mon_pdev->mgmtctrl_frm_info.mgmt_buf = NULL;
 	mon_pdev->mgmtctrl_frm_info.mgmt_buf_len = 0;
@@ -4965,6 +4328,15 @@ static bool dp_txrx_ppdu_stats_handler(struct dp_soc *soc,
 	qdf_spin_unlock_bh(&mon_pdev->ppdu_stats_lock);
 
 	return free_buf;
+}
+#elif defined(WLAN_FEATURE_PKT_CAPTURE_V2)
+static bool dp_txrx_ppdu_stats_handler(struct dp_soc *soc,
+				       uint8_t pdev_id, qdf_nbuf_t htt_t2h_msg)
+{
+	if (wlan_cfg_get_pkt_capture_mode(soc->wlan_cfg_ctx))
+		dp_htt_process_smu_ppdu_stats_tlv(soc, htt_t2h_msg);
+
+	return true;
 }
 #elif (!defined(REMOVE_PKT_LOG))
 static bool dp_txrx_ppdu_stats_handler(struct dp_soc *soc,
@@ -5068,7 +4440,6 @@ QDF_STATUS dp_mon_soc_cfg_init(struct dp_soc *soc)
 	case TARGET_TYPE_QCA6490:
 	case TARGET_TYPE_QCA6750:
 	case TARGET_TYPE_KIWI:
-	case TARGET_TYPE_MANGO:
 		/* do nothing */
 		break;
 	case TARGET_TYPE_QCA8074:
@@ -5093,13 +4464,11 @@ QDF_STATUS dp_mon_soc_cfg_init(struct dp_soc *soc)
 		break;
 	case TARGET_TYPE_QCA5018:
 	case TARGET_TYPE_QCN6122:
-	case TARGET_TYPE_QCN9160:
 		wlan_cfg_set_mon_delayed_replenish_entries(soc->wlan_cfg_ctx,
 							   MON_BUF_MIN_ENTRIES);
 		mon_soc->hw_nac_monitor_support = 1;
 		break;
 	case TARGET_TYPE_QCN9224:
-	case TARGET_TYPE_QCA5332:
 		wlan_cfg_set_mon_delayed_replenish_entries(soc->wlan_cfg_ctx,
 							   MON_BUF_MIN_ENTRIES);
 		mon_soc->hw_nac_monitor_support = 1;
@@ -5132,7 +4501,6 @@ static void dp_mon_pdev_per_target_config(struct dp_pdev *pdev)
 	target_type = hal_get_target_type(soc->hal_soc);
 	switch (target_type) {
 	case TARGET_TYPE_KIWI:
-	case TARGET_TYPE_MANGO:
 		mon_pdev->is_tlv_hdr_64_bit = true;
 		break;
 	default:
@@ -5146,7 +4514,6 @@ QDF_STATUS dp_mon_pdev_attach(struct dp_pdev *pdev)
 	struct dp_soc *soc;
 	struct dp_mon_pdev *mon_pdev;
 	struct dp_mon_ops *mon_ops;
-	qdf_size_t mon_pdev_context_size;
 
 	if (!pdev) {
 		dp_mon_err("pdev is NULL");
@@ -5155,14 +4522,12 @@ QDF_STATUS dp_mon_pdev_attach(struct dp_pdev *pdev)
 
 	soc = pdev->soc;
 
-	mon_pdev_context_size = soc->arch_ops.txrx_get_mon_context_size(DP_CONTEXT_TYPE_MON_PDEV);
-	mon_pdev = dp_context_alloc_mem(soc, DP_MON_PDEV_TYPE, mon_pdev_context_size);
+	mon_pdev = (struct dp_mon_pdev *)qdf_mem_malloc(sizeof(*mon_pdev));
 	if (!mon_pdev) {
 		dp_mon_err("%pK: MONITOR pdev allocation failed", pdev);
 		goto fail0;
 	}
 
-	pdev->monitor_pdev = mon_pdev;
 	mon_ops = dp_mon_ops_get(pdev->soc);
 	if (!mon_ops) {
 		dp_mon_err("%pK: Invalid monitor ops", pdev);
@@ -5191,19 +4556,10 @@ QDF_STATUS dp_mon_pdev_attach(struct dp_pdev *pdev)
 		}
 	}
 
-	if (mon_ops->mon_rx_ppdu_info_cache_create) {
-		if (mon_ops->mon_rx_ppdu_info_cache_create(pdev)) {
-			dp_mon_err("%pK: dp_rx_pdev_mon_attach failed", pdev);
-			goto fail4;
-		}
-	}
 	pdev->monitor_pdev = mon_pdev;
 	dp_mon_pdev_per_target_config(pdev);
 
 	return QDF_STATUS_SUCCESS;
-fail4:
-	if (mon_ops->rx_mon_desc_pool_free)
-		mon_ops->rx_mon_desc_pool_free(pdev);
 fail3:
 	if (mon_ops->mon_rings_free)
 		mon_ops->mon_rings_free(pdev);
@@ -5212,7 +4568,7 @@ fail2:
 		mon_ops->mon_pdev_free(pdev);
 fail1:
 	pdev->monitor_pdev = NULL;
-	dp_context_free_mem(soc, DP_MON_PDEV_TYPE, mon_pdev);
+	qdf_mem_free(mon_pdev);
 fail0:
 	return QDF_STATUS_E_NOMEM;
 }
@@ -5226,21 +4582,13 @@ QDF_STATUS dp_mon_pdev_detach(struct dp_pdev *pdev)
 		dp_mon_err("pdev is NULL");
 		return QDF_STATUS_E_FAILURE;
 	}
-
 	mon_pdev = pdev->monitor_pdev;
-	if (!mon_pdev) {
-		dp_mon_err("Monitor pdev is NULL");
-		return QDF_STATUS_E_FAILURE;
-	}
-
 	mon_ops = dp_mon_ops_get(pdev->soc);
 	if (!mon_ops) {
 		dp_mon_err("Monitor ops is NULL");
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (mon_ops->mon_rx_ppdu_info_cache_destroy)
-		mon_ops->mon_rx_ppdu_info_cache_destroy(pdev);
 	if (mon_ops->rx_mon_desc_pool_free)
 		mon_ops->rx_mon_desc_pool_free(pdev);
 	if (mon_ops->mon_rings_free)
@@ -5248,8 +4596,8 @@ QDF_STATUS dp_mon_pdev_detach(struct dp_pdev *pdev)
 	if (mon_ops->mon_pdev_free)
 		mon_ops->mon_pdev_free(pdev);
 
-	dp_context_free_mem(pdev->soc, DP_MON_PDEV_TYPE, mon_pdev);
 	pdev->monitor_pdev = NULL;
+	qdf_mem_free(mon_pdev);
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -5267,32 +4615,11 @@ QDF_STATUS dp_mon_pdev_init(struct dp_pdev *pdev)
 	soc = pdev->soc;
 	mon_pdev = pdev->monitor_pdev;
 
-	mon_pdev->invalid_mon_peer = qdf_mem_malloc(sizeof(struct dp_mon_peer));
-	if (!mon_pdev->invalid_mon_peer) {
-		dp_mon_err("%pK: Memory allocation failed for invalid "
-			   "monitor peer", pdev);
-		return QDF_STATUS_E_NOMEM;
-	}
-
-	mon_ops = dp_mon_ops_get(pdev->soc);
-	if (!mon_ops) {
-		dp_mon_err("Monitor ops is NULL");
-		goto fail0;
-	}
-
 	mon_pdev->filter = dp_mon_filter_alloc(mon_pdev);
 	if (!mon_pdev->filter) {
 		dp_mon_err("%pK: Memory allocation failed for monitor filter",
 			   pdev);
-		goto fail0;
-	}
-
-	if (mon_ops->tx_mon_filter_alloc) {
-		if (mon_ops->tx_mon_filter_alloc(pdev)) {
-			dp_mon_err("%pK: Memory allocation failed for tx monitor "
-				   "filter", pdev);
-			goto fail1;
-		}
+		return QDF_STATUS_E_NOMEM;
 	}
 
 	qdf_spinlock_create(&mon_pdev->ppdu_stats_lock);
@@ -5326,19 +4653,18 @@ QDF_STATUS dp_mon_pdev_init(struct dp_pdev *pdev)
 			     pdev->soc->osdev,
 			     &dp_iterate_update_peer_list);
 	if (dp_htt_ppdu_stats_attach(pdev) != QDF_STATUS_SUCCESS)
-		goto fail2;
+		goto fail0;
 
-	if (mon_ops->mon_lite_mon_alloc) {
-		if (mon_ops->mon_lite_mon_alloc(pdev) != QDF_STATUS_SUCCESS) {
-			dp_mon_err("%pK: lite mon alloc failed", pdev);
-			goto fail3;
-		}
+	mon_ops = dp_mon_ops_get(pdev->soc);
+	if (!mon_ops) {
+		dp_mon_err("Monitor ops is NULL");
+		goto fail1;
 	}
 
 	if (mon_ops->mon_rings_init) {
 		if (mon_ops->mon_rings_init(pdev)) {
 			dp_mon_err("%pK: MONITOR rings setup failed", pdev);
-			goto fail4;
+			goto fail1;
 		}
 	}
 
@@ -5350,41 +4676,28 @@ QDF_STATUS dp_mon_pdev_init(struct dp_pdev *pdev)
 	if (mon_ops->rx_mon_buffers_alloc) {
 		if (mon_ops->rx_mon_buffers_alloc(pdev)) {
 			dp_mon_err("%pK: rx mon buffers alloc failed", pdev);
-			goto fail5;
+			goto fail2;
 		}
 	}
 
-	/* attach monitor function */
-	dp_monitor_tx_ppdu_stats_attach(pdev);
-
-	/* mon pdev extended init */
-	if (mon_ops->mon_pdev_ext_init)
-		mon_ops->mon_pdev_ext_init(pdev);
-
+	dp_tx_ppdu_stats_attach(pdev);
 	mon_pdev->is_dp_mon_pdev_initialized = true;
 
 	return QDF_STATUS_SUCCESS;
 
-fail5:
+fail2:
 	if (mon_ops->rx_mon_desc_pool_deinit)
 		mon_ops->rx_mon_desc_pool_deinit(pdev);
 
 	if (mon_ops->mon_rings_deinit)
 		mon_ops->mon_rings_deinit(pdev);
-fail4:
-	if (mon_ops->mon_lite_mon_dealloc)
-		mon_ops->mon_lite_mon_dealloc(pdev);
-fail3:
+
+fail1:
 	dp_htt_ppdu_stats_detach(pdev);
-fail2:
+fail0:
 	qdf_spinlock_destroy(&mon_pdev->neighbour_peer_mutex);
 	qdf_spinlock_destroy(&mon_pdev->ppdu_stats_lock);
-	if (mon_ops->tx_mon_filter_dealloc)
-		mon_ops->tx_mon_filter_dealloc(pdev);
-fail1:
 	dp_mon_filter_dealloc(mon_pdev);
-fail0:
-	qdf_mem_free(mon_pdev->invalid_mon_peer);
 	return QDF_STATUS_E_FAILURE;
 }
 
@@ -5402,14 +4715,7 @@ QDF_STATUS dp_mon_pdev_deinit(struct dp_pdev *pdev)
 	if (!mon_pdev->is_dp_mon_pdev_initialized)
 		return QDF_STATUS_SUCCESS;
 
-	dp_mon_filters_reset(pdev);
-
-	/* mon pdev extended deinit */
-	if (mon_ops->mon_pdev_ext_deinit)
-		mon_ops->mon_pdev_ext_deinit(pdev);
-
-	/* detach monitor function */
-	dp_monitor_tx_ppdu_stats_detach(pdev);
+	dp_tx_ppdu_stats_detach(pdev);
 
 	if (mon_ops->rx_mon_buffers_free)
 		mon_ops->rx_mon_buffers_free(pdev);
@@ -5418,20 +4724,14 @@ QDF_STATUS dp_mon_pdev_deinit(struct dp_pdev *pdev)
 	if (mon_ops->mon_rings_deinit)
 		mon_ops->mon_rings_deinit(pdev);
 	dp_cal_client_detach(&mon_pdev->cal_client_ctx);
-	if (mon_ops->mon_lite_mon_dealloc)
-		mon_ops->mon_lite_mon_dealloc(pdev);
 	dp_htt_ppdu_stats_detach(pdev);
 	qdf_spinlock_destroy(&mon_pdev->ppdu_stats_lock);
 	dp_neighbour_peers_detach(pdev);
 	dp_pktlogmod_exit(pdev);
-	if (mon_ops->tx_mon_filter_dealloc)
-		mon_ops->tx_mon_filter_dealloc(pdev);
 	if (mon_pdev->filter)
 		dp_mon_filter_dealloc(mon_pdev);
 	if (mon_ops->mon_rings_deinit)
 		mon_ops->mon_rings_deinit(pdev);
-	if (mon_pdev->invalid_mon_peer)
-		qdf_mem_free(mon_pdev->invalid_mon_peer);
 	mon_pdev->is_dp_mon_pdev_initialized = false;
 
 	return QDF_STATUS_SUCCESS;
@@ -5448,8 +4748,7 @@ QDF_STATUS dp_mon_vdev_attach(struct dp_vdev *vdev)
 		return QDF_STATUS_E_NOMEM;
 	}
 
-	if (pdev && pdev->monitor_pdev &&
-	    pdev->monitor_pdev->scan_spcl_vap_configured)
+	if (pdev->monitor_pdev->scan_spcl_vap_configured)
 		dp_scan_spcl_vap_stats_attach(mon_vdev);
 
 	vdev->monitor_vdev = mon_vdev;
@@ -5461,10 +4760,6 @@ QDF_STATUS dp_mon_vdev_detach(struct dp_vdev *vdev)
 {
 	struct dp_mon_vdev *mon_vdev = vdev->monitor_vdev;
 	struct dp_pdev *pdev = vdev->pdev;
-	struct dp_mon_ops *mon_ops = dp_mon_ops_get(pdev->soc);
-
-	if (!mon_ops)
-		return QDF_STATUS_E_FAILURE;
 
 	if (!mon_vdev)
 		return QDF_STATUS_E_FAILURE;
@@ -5479,98 +4774,8 @@ QDF_STATUS dp_mon_vdev_detach(struct dp_vdev *vdev)
 	if (pdev->monitor_pdev->mvdev == vdev)
 		pdev->monitor_pdev->mvdev = NULL;
 
-	if (mon_ops->mon_lite_mon_vdev_delete)
-		mon_ops->mon_lite_mon_vdev_delete(pdev, vdev);
-
 	return QDF_STATUS_SUCCESS;
 }
-
-#if defined(FEATURE_PERPKT_INFO) && WDI_EVENT_ENABLE
-/**
- * dp_mon_peer_attach_notify() - Raise WDI event for peer create
- * @peer: DP Peer handle
- *
- * Return: none
- */
-static inline
-void dp_mon_peer_attach_notify(struct dp_peer *peer)
-{
-	struct dp_mon_peer *mon_peer = peer->monitor_peer;
-	struct dp_pdev *pdev;
-	struct dp_soc *soc;
-	struct cdp_peer_cookie peer_cookie;
-
-	pdev = peer->vdev->pdev;
-	soc = pdev->soc;
-
-	qdf_mem_copy(peer_cookie.mac_addr, peer->mac_addr.raw,
-		     QDF_MAC_ADDR_SIZE);
-
-	peer_cookie.ctx = NULL;
-	peer_cookie.pdev_id = pdev->pdev_id;
-	peer_cookie.cookie = pdev->next_peer_cookie++;
-
-	dp_wdi_event_handler(WDI_EVENT_PEER_CREATE, soc,
-			     (void *)&peer_cookie,
-			     peer->peer_id, WDI_NO_VAL, pdev->pdev_id);
-
-	if (soc->peerstats_enabled) {
-		if (!peer_cookie.ctx) {
-			pdev->next_peer_cookie--;
-			qdf_err("Failed to initialize peer rate stats");
-			mon_peer->peerstats_ctx = NULL;
-		} else {
-			mon_peer->peerstats_ctx =
-				(struct cdp_peer_rate_stats_ctx *)
-				 peer_cookie.ctx;
-		}
-	}
-}
-
-/**
- * dp_mon_peer_detach_notify() - Raise WDI event for peer destroy
- * @peer: DP Peer handle
- *
- * Return: none
- */
-static inline
-void dp_mon_peer_detach_notify(struct dp_peer *peer)
-{
-	struct dp_mon_peer *mon_peer = peer->monitor_peer;
-	struct dp_pdev *pdev;
-	struct dp_soc *soc;
-	struct cdp_peer_cookie peer_cookie;
-
-	pdev = peer->vdev->pdev;
-	soc = pdev->soc;
-	/* send peer destroy event to upper layer */
-	qdf_mem_copy(peer_cookie.mac_addr, peer->mac_addr.raw,
-		     QDF_MAC_ADDR_SIZE);
-	peer_cookie.ctx = NULL;
-	peer_cookie.ctx = (struct cdp_stats_cookie *)mon_peer->peerstats_ctx;
-
-	dp_wdi_event_handler(WDI_EVENT_PEER_DESTROY,
-			     soc,
-			     (void *)&peer_cookie,
-			     peer->peer_id,
-			     WDI_NO_VAL,
-			     pdev->pdev_id);
-
-	mon_peer->peerstats_ctx = NULL;
-}
-#else
-static inline
-void dp_mon_peer_attach_notify(struct dp_peer *peer)
-{
-	peer->monitor_peer->peerstats_ctx = NULL;
-}
-
-static inline
-void dp_mon_peer_detach_notify(struct dp_peer *peer)
-{
-	peer->monitor_peer->peerstats_ctx = NULL;
-}
-#endif
 
 #if defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(FEATURE_PERPKT_INFO)
 QDF_STATUS dp_mon_peer_attach(struct dp_peer *peer)
@@ -5591,12 +4796,7 @@ QDF_STATUS dp_mon_peer_attach(struct dp_peer *peer)
 	 * when unassociated peer get associated peer need to
 	 * update tx_cap_enabled flag to support peer filter.
 	 */
-	dp_monitor_peer_tx_capture_filter_check(pdev, peer);
-
-	DP_STATS_INIT(mon_peer);
-	DP_STATS_UPD(mon_peer, rx.avg_snr, CDP_INVALID_SNR);
-
-	dp_mon_peer_attach_notify(peer);
+	dp_peer_tx_capture_filter_check(pdev, peer);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -5605,11 +4805,6 @@ QDF_STATUS dp_mon_peer_attach(struct dp_peer *peer)
 QDF_STATUS dp_mon_peer_detach(struct dp_peer *peer)
 {
 	struct dp_mon_peer *mon_peer = peer->monitor_peer;
-
-	if (!mon_peer)
-		return QDF_STATUS_SUCCESS;
-
-	dp_mon_peer_detach_notify(peer);
 
 	qdf_mem_free(mon_peer);
 	peer->monitor_peer = NULL;
@@ -5632,124 +4827,6 @@ void dp_mon_register_intr_ops(struct dp_soc *soc)
 }
 #endif
 
-struct cdp_peer_rate_stats_ctx *dp_mon_peer_get_peerstats_ctx(struct
-							      dp_peer *peer)
-{
-	struct dp_mon_peer *mon_peer = peer->monitor_peer;
-
-	if (mon_peer)
-		return mon_peer->peerstats_ctx;
-	else
-		return NULL;
-}
-
-#ifdef QCA_ENHANCED_STATS_SUPPORT
-void dp_mon_peer_reset_stats(struct dp_peer *peer)
-{
-	struct dp_mon_peer *mon_peer = NULL;
-
-	mon_peer = peer->monitor_peer;
-	if (!mon_peer)
-		return;
-
-	DP_STATS_CLR(mon_peer);
-	DP_STATS_UPD(mon_peer, rx.avg_snr, CDP_INVALID_SNR);
-}
-
-void dp_mon_peer_get_stats(struct dp_peer *peer, void *arg,
-			   enum cdp_stat_update_type type)
-{
-	struct dp_mon_peer *mon_peer = peer->monitor_peer;
-	struct dp_mon_peer_stats *mon_peer_stats;
-
-	if (!mon_peer || !arg)
-		return;
-
-	mon_peer_stats = &mon_peer->stats;
-
-	switch (type) {
-	case UPDATE_PEER_STATS:
-	{
-		struct cdp_peer_stats *peer_stats =
-						(struct cdp_peer_stats *)arg;
-		DP_UPDATE_MON_STATS(peer_stats, mon_peer_stats);
-		break;
-	}
-	case UPDATE_VDEV_STATS:
-	{
-		struct cdp_vdev_stats *vdev_stats =
-						(struct cdp_vdev_stats *)arg;
-		DP_UPDATE_MON_STATS(vdev_stats, mon_peer_stats);
-		break;
-	}
-	default:
-		dp_mon_err("Invalid stats_update_type");
-	}
-}
-
-void dp_mon_invalid_peer_update_pdev_stats(struct dp_pdev *pdev)
-{
-	struct dp_mon_peer *mon_peer;
-	struct dp_mon_peer_stats *mon_peer_stats;
-	struct cdp_pdev_stats *pdev_stats;
-
-	if (!pdev || !pdev->monitor_pdev)
-		return;
-
-	mon_peer = pdev->monitor_pdev->invalid_mon_peer;
-	if (!mon_peer)
-		return;
-
-	mon_peer_stats = &mon_peer->stats;
-	pdev_stats = &pdev->stats;
-	DP_UPDATE_MON_STATS(pdev_stats, mon_peer_stats);
-}
-
-QDF_STATUS
-dp_mon_peer_get_stats_param(struct dp_peer *peer, enum cdp_peer_stats_type type,
-			    cdp_peer_stats_param_t *buf)
-{
-	QDF_STATUS ret = QDF_STATUS_SUCCESS;
-	struct dp_mon_peer *mon_peer;
-
-	mon_peer = peer->monitor_peer;
-	if (!mon_peer)
-		return QDF_STATUS_E_FAILURE;
-
-	switch (type) {
-	case cdp_peer_tx_rate:
-		buf->tx_rate = mon_peer->stats.tx.tx_rate;
-		break;
-	case cdp_peer_tx_last_tx_rate:
-		buf->last_tx_rate = mon_peer->stats.tx.last_tx_rate;
-		break;
-	case cdp_peer_tx_ratecode:
-		buf->tx_ratecode = mon_peer->stats.tx.tx_ratecode;
-		break;
-	case cdp_peer_rx_rate:
-		buf->rx_rate = mon_peer->stats.rx.rx_rate;
-		break;
-	case cdp_peer_rx_last_rx_rate:
-		buf->last_rx_rate = mon_peer->stats.rx.last_rx_rate;
-		break;
-	case cdp_peer_rx_ratecode:
-		buf->rx_ratecode = mon_peer->stats.rx.rx_ratecode;
-		break;
-	case cdp_peer_rx_avg_snr:
-		buf->rx_avg_snr = mon_peer->stats.rx.avg_snr;
-		break;
-	case cdp_peer_rx_snr:
-		buf->rx_snr = mon_peer->stats.rx.snr;
-		break;
-	default:
-		dp_err("Invalid stats type requested");
-		ret = QDF_STATUS_E_FAILURE;
-	}
-
-	return ret;
-}
-#endif
-
 void dp_mon_ops_register(struct dp_soc *soc)
 {
 	struct dp_mon_soc *mon_soc = soc->monitor_soc;
@@ -5762,21 +4839,18 @@ void dp_mon_ops_register(struct dp_soc *soc)
 	case TARGET_TYPE_QCA6490:
 	case TARGET_TYPE_QCA6750:
 	case TARGET_TYPE_KIWI:
-	case TARGET_TYPE_MANGO:
 	case TARGET_TYPE_QCA8074:
 	case TARGET_TYPE_QCA8074V2:
 	case TARGET_TYPE_QCA6018:
 	case TARGET_TYPE_QCA9574:
-	case TARGET_TYPE_QCN9160:
 	case TARGET_TYPE_QCN9000:
 	case TARGET_TYPE_QCA5018:
 	case TARGET_TYPE_QCN6122:
-		dp_mon_ops_register_1_0(mon_soc);
+		mon_soc->mon_ops = dp_mon_ops_get_1_0();
 		break;
 	case TARGET_TYPE_QCN9224:
-	case TARGET_TYPE_QCA5332:
 #ifdef QCA_MONITOR_2_0_SUPPORT
-		dp_mon_ops_register_2_0(mon_soc);
+		mon_soc->mon_ops = dp_mon_ops_get_2_0();
 #endif
 		break;
 	default:
@@ -5785,26 +4859,6 @@ void dp_mon_ops_register(struct dp_soc *soc)
 		break;
 	}
 }
-
-#ifdef QCA_MONITOR_OPS_PER_SOC_SUPPORT
-void dp_mon_ops_free(struct dp_soc *soc)
-{
-	struct cdp_ops *ops = soc->cdp_soc.ops;
-	struct cdp_mon_ops *cdp_mon_ops = ops->mon_ops;
-	struct dp_mon_soc *mon_soc = soc->monitor_soc;
-	struct dp_mon_ops *mon_ops = mon_soc->mon_ops;
-
-	if (cdp_mon_ops)
-		qdf_mem_free(cdp_mon_ops);
-
-	if (mon_ops)
-		qdf_mem_free(mon_ops);
-}
-#else
-void dp_mon_ops_free(struct dp_soc *soc)
-{
-}
-#endif
 
 void dp_mon_cdp_ops_register(struct dp_soc *soc)
 {
@@ -5823,54 +4877,19 @@ void dp_mon_cdp_ops_register(struct dp_soc *soc)
 	case TARGET_TYPE_QCA6490:
 	case TARGET_TYPE_QCA6750:
 	case TARGET_TYPE_KIWI:
-	case TARGET_TYPE_MANGO:
 	case TARGET_TYPE_QCA8074:
 	case TARGET_TYPE_QCA8074V2:
 	case TARGET_TYPE_QCA6018:
 	case TARGET_TYPE_QCA9574:
-	case TARGET_TYPE_QCN9160:
 	case TARGET_TYPE_QCN9000:
 	case TARGET_TYPE_QCA5018:
 	case TARGET_TYPE_QCN6122:
-		dp_mon_cdp_ops_register_1_0(ops);
-#ifdef ATH_SUPPORT_NAC_RSSI
-		ops->ctrl_ops->txrx_vdev_config_for_nac_rssi =
-					dp_config_for_nac_rssi;
-		ops->ctrl_ops->txrx_vdev_get_neighbour_rssi =
-					dp_vdev_get_neighbour_rssi;
-#endif
-#if defined(ATH_SUPPORT_NAC_RSSI) || defined(ATH_SUPPORT_NAC)
-		ops->ctrl_ops->txrx_update_filter_neighbour_peers =
-					dp_update_filter_neighbour_peers;
-#endif /* ATH_SUPPORT_NAC_RSSI || ATH_SUPPORT_NAC */
-#if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
-		dp_cfr_filter_register_1_0(ops);
-#endif
-		if (target_type == TARGET_TYPE_QCN9000)
-			ops->ctrl_ops->txrx_update_mon_mac_filter =
-					dp_update_mon_mac_filter;
-		else
-			ops->ctrl_ops->txrx_update_mon_mac_filter = NULL;
+		ops->mon_ops = dp_mon_cdp_ops_get_1_0();
 		break;
 	case TARGET_TYPE_QCN9224:
-	case TARGET_TYPE_QCA5332:
 #ifdef QCA_MONITOR_2_0_SUPPORT
-		dp_mon_cdp_ops_register_2_0(ops);
-#ifdef ATH_SUPPORT_NAC_RSSI
-		ops->ctrl_ops->txrx_vdev_config_for_nac_rssi =
-				dp_lite_mon_config_nac_rssi_peer;
-		ops->ctrl_ops->txrx_vdev_get_neighbour_rssi =
-				dp_lite_mon_get_nac_peer_rssi;
+		ops->mon_ops = dp_mon_cdp_ops_get_2_0();
 #endif
-#if defined(ATH_SUPPORT_NAC_RSSI) || defined(ATH_SUPPORT_NAC)
-		ops->ctrl_ops->txrx_update_filter_neighbour_peers =
-					dp_lite_mon_config_nac_peer;
-#endif /* ATH_SUPPORT_NAC_RSSI || ATH_SUPPORT_NAC */
-#if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
-		dp_cfr_filter_register_2_0(ops);
-#endif
-#endif /* QCA_MONITOR_2_0_SUPPORT */
-		ops->ctrl_ops->txrx_update_mon_mac_filter = NULL;
 		break;
 	default:
 		dp_mon_err("%s: Unknown tgt type %d", __func__, target_type);
@@ -5878,6 +4897,10 @@ void dp_mon_cdp_ops_register(struct dp_soc *soc)
 		break;
 	}
 
+#if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
+	ops->cfr_ops->txrx_cfr_filter = dp_cfr_filter;
+	ops->cfr_ops->txrx_enable_mon_reap_timer = dp_enable_mon_reap_timer;
+#endif
 	ops->cmn_drv_ops->txrx_set_monitor_mode = dp_vdev_set_monitor_mode;
 	ops->cmn_drv_ops->txrx_get_mon_vdev_from_pdev =
 				dp_get_mon_vdev_from_pdev_wifi3;
@@ -5886,6 +4909,15 @@ void dp_mon_cdp_ops_register(struct dp_soc *soc)
 	ops->misc_ops->pkt_log_con_service = dp_pkt_log_con_service;
 	ops->misc_ops->pkt_log_exit = dp_pkt_log_exit;
 #endif
+#ifdef ATH_SUPPORT_NAC_RSSI
+	ops->ctrl_ops->txrx_vdev_config_for_nac_rssi = dp_config_for_nac_rssi;
+	ops->ctrl_ops->txrx_vdev_get_neighbour_rssi =
+					dp_vdev_get_neighbour_rssi;
+#endif
+#if defined(ATH_SUPPORT_NAC_RSSI) || defined(ATH_SUPPORT_NAC)
+	ops->ctrl_ops->txrx_update_filter_neighbour_peers =
+		dp_update_filter_neighbour_peers;
+#endif /* ATH_SUPPORT_NAC_RSSI || ATH_SUPPORT_NAC */
 	ops->ctrl_ops->enable_peer_based_pktlog =
 				dp_enable_peer_based_pktlog;
 #if defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(WLAN_RX_PKT_CAPTURE_ENH)
@@ -5908,23 +4940,6 @@ void dp_mon_cdp_ops_register(struct dp_soc *soc)
 	return;
 }
 
-#ifdef QCA_MONITOR_OPS_PER_SOC_SUPPORT
-static inline void
-dp_mon_cdp_mon_ops_deregister(struct cdp_ops *ops)
-{
-	if (ops->mon_ops) {
-		qdf_mem_free(ops->mon_ops);
-		ops->mon_ops = NULL;
-	}
-}
-#else
-static inline void
-dp_mon_cdp_mon_ops_deregister(struct cdp_ops *ops)
-{
-	ops->mon_ops = NULL;
-}
-#endif
-
 void dp_mon_cdp_ops_deregister(struct dp_soc *soc)
 {
 	struct cdp_ops *ops = soc->cdp_soc.ops;
@@ -5934,10 +4949,10 @@ void dp_mon_cdp_ops_deregister(struct dp_soc *soc)
 		return;
 	}
 
-	dp_mon_cdp_mon_ops_deregister(ops);
-
+	ops->mon_ops = NULL;
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
 	ops->cfr_ops->txrx_cfr_filter = NULL;
+	ops->cfr_ops->txrx_enable_mon_reap_timer = NULL;
 #endif
 	ops->cmn_drv_ops->txrx_set_monitor_mode = NULL;
 	ops->cmn_drv_ops->txrx_get_mon_vdev_from_pdev = NULL;
@@ -5965,257 +4980,6 @@ void dp_mon_cdp_ops_deregister(struct dp_soc *soc)
 	ops->ctrl_ops->txrx_get_pldev = NULL;
 #endif
 	return;
-}
-
-#if defined(WDI_EVENT_ENABLE) &&\
-	(defined(QCA_ENHANCED_STATS_SUPPORT) || !defined(REMOVE_PKT_LOG))
-static inline
-void dp_mon_ppdu_stats_handler_deregister(struct dp_mon_soc *mon_soc)
-{
-	mon_soc->mon_ops->mon_ppdu_stats_ind_handler = NULL;
-}
-#else
-static inline
-void dp_mon_ppdu_stats_handler_deregister(struct dp_mon_soc *mon_soc)
-{
-}
-#endif
-
-#ifdef QCA_RSSI_DB2DBM
-/*
- * dp_mon_compute_min_nf() - calculate the min nf value in the
- *                      active chains 20MHZ subbands.
- * computation: Need to calculate nfInDbm[][] to A_MIN(nfHwDbm[][])
- *              considering row index as active chains and column
- *              index as 20MHZ subbands per chain.
- * example: chain_mask = 0x07 (consider 3 active chains 0,1,2 index)
- *          BandWidth = 40MHZ (40MHZ includes two 20MHZ subbands so need to
- *                      consider 0,1 index calculate min_nf value)
- *
- *@conv_params: cdp_rssi_dbm_conv_param_dp structure value
- *@chain_idx: active chain index in nfHwdbm array
- *
- * Return: QDF_STATUS_SUCCESS if value set successfully
- *         QDF_STATUS_E_INVAL false if error
- */
-static QDF_STATUS
-dp_mon_compute_min_nf(struct cdp_rssi_dbm_conv_param_dp *conv_params,
-		      int8_t *min_nf, int chain_idx)
-{
-	int j;
-	*min_nf = conv_params->nf_hw_dbm[chain_idx][0];
-
-	switch (conv_params->curr_bw) {
-	case CHAN_WIDTH_20:
-	case CHAN_WIDTH_5:
-	case CHAN_WIDTH_10:
-		break;
-	case CHAN_WIDTH_40:
-		for (j = 1; j < SUB40BW; j++) {
-			if (conv_params->nf_hw_dbm[chain_idx][j] < *min_nf)
-				*min_nf = conv_params->nf_hw_dbm[chain_idx][j];
-		}
-		break;
-	case CHAN_WIDTH_80:
-		for (j = 1; j < SUB80BW; j++) {
-			if (conv_params->nf_hw_dbm[chain_idx][j] < *min_nf)
-				*min_nf = conv_params->nf_hw_dbm[chain_idx][j];
-		}
-		break;
-	case CHAN_WIDTH_160:
-	case CHAN_WIDTH_80P80:
-	case CHAN_WIDTH_165:
-		for (j = 1; j < SUB160BW; j++) {
-			if (conv_params->nf_hw_dbm[chain_idx][j] < *min_nf)
-				*min_nf = conv_params->nf_hw_dbm[chain_idx][j];
-		}
-		break;
-	case CHAN_WIDTH_160P160:
-	case CHAN_WIDTH_320:
-		for (j = 1; j < SUB320BW; j++) {
-			if (conv_params->nf_hw_dbm[chain_idx][j] < *min_nf)
-				*min_nf = conv_params->nf_hw_dbm[chain_idx][j];
-		}
-		break;
-	default:
-		dp_cdp_err("Invalid bandwidth %u", conv_params->curr_bw);
-		return QDF_STATUS_E_INVAL;
-	}
-	return QDF_STATUS_SUCCESS;
-}
-
-/*
- * dp_mon_pdev_params_rssi_dbm_conv() --> to set rssi in dbm conversion
- *                                      params into monitor pdev.
- *@cdp_soc: dp soc handle.
- *@params: cdp_rssi_db2dbm_param_dp structure value.
- *
- * Return: QDF_STATUS_SUCCESS if value set successfully
- *         QDF_STATUS_E_INVAL false if error
- */
-QDF_STATUS
-dp_mon_pdev_params_rssi_dbm_conv(struct cdp_soc_t *cdp_soc,
-				 struct cdp_rssi_db2dbm_param_dp *params)
-{
-	struct cdp_rssi_db2dbm_param_dp *dp_rssi_params = params;
-	uint8_t pdev_id = params->pdev_id;
-	struct dp_soc *soc = (struct dp_soc *)cdp_soc;
-	struct dp_pdev *pdev =
-		dp_get_pdev_from_soc_pdev_id_wifi3(soc, pdev_id);
-	struct dp_mon_pdev *mon_pdev;
-	struct cdp_rssi_temp_off_param_dp temp_off_param;
-	struct cdp_rssi_dbm_conv_param_dp conv_params;
-	int8_t min_nf = 0;
-	int i;
-
-	if (!soc->features.rssi_dbm_conv_support) {
-		dp_cdp_err("rssi dbm conversion support is false");
-		return QDF_STATUS_E_INVAL;
-	}
-	if (!pdev || !pdev->monitor_pdev) {
-		dp_cdp_err("Invalid pdev_id %u", pdev_id);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	mon_pdev = pdev->monitor_pdev;
-	mon_pdev->rssi_dbm_conv_support =
-				soc->features.rssi_dbm_conv_support;
-
-	if (dp_rssi_params->rssi_temp_off_present) {
-		temp_off_param = dp_rssi_params->temp_off_param;
-		mon_pdev->rssi_offsets.rssi_temp_offset =
-				temp_off_param.rssi_temp_offset;
-	}
-	if (dp_rssi_params->rssi_dbm_info_present) {
-		conv_params = dp_rssi_params->rssi_dbm_param;
-		for (i = 0; i < CDP_MAX_NUM_ANTENNA; i++) {
-			if (conv_params.curr_rx_chainmask & (0x01 << i)) {
-				if (QDF_STATUS_E_INVAL == dp_mon_compute_min_nf
-						(&conv_params, &min_nf, i))
-					return QDF_STATUS_E_INVAL;
-			} else {
-				continue;
-			}
-		}
-		mon_pdev->rssi_offsets.xlna_bypass_offset =
-					conv_params.xlna_bypass_offset;
-		mon_pdev->rssi_offsets.xlna_bypass_threshold =
-					conv_params.xlna_bypass_threshold;
-		mon_pdev->rssi_offsets.xbar_config = conv_params.xbar_config;
-		mon_pdev->rssi_offsets.min_nf_dbm = min_nf;
-		mon_pdev->rssi_offsets.rssi_offset =
-					mon_pdev->rssi_offsets.min_nf_dbm +
-				     mon_pdev->rssi_offsets.rssi_temp_offset;
-	}
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
-void dp_mon_intr_ops_deregister(struct dp_soc *soc)
-{
-	struct dp_mon_soc *mon_soc = soc->monitor_soc;
-
-	mon_soc->mon_rx_process = NULL;
-	dp_mon_ppdu_stats_handler_deregister(mon_soc);
-}
-
-void dp_mon_feature_ops_deregister(struct dp_soc *soc)
-{
-	struct dp_mon_ops *mon_ops = dp_mon_ops_get(soc);
-
-	if (!mon_ops) {
-		dp_err("mon_ops is NULL");
-		return;
-	}
-
-	mon_ops->mon_config_debug_sniffer = NULL;
-	mon_ops->mon_peer_tx_init = NULL;
-	mon_ops->mon_peer_tx_cleanup = NULL;
-	mon_ops->mon_htt_ppdu_stats_attach = NULL;
-	mon_ops->mon_htt_ppdu_stats_detach = NULL;
-	mon_ops->mon_print_pdev_rx_mon_stats = NULL;
-	mon_ops->mon_set_bsscolor = NULL;
-	mon_ops->mon_pdev_get_filter_ucast_data = NULL;
-	mon_ops->mon_pdev_get_filter_mcast_data = NULL;
-	mon_ops->mon_pdev_get_filter_non_data = NULL;
-	mon_ops->mon_neighbour_peer_add_ast = NULL;
-#ifdef WLAN_TX_PKT_CAPTURE_ENH
-	mon_ops->mon_peer_tid_peer_id_update = NULL;
-	mon_ops->mon_tx_ppdu_stats_attach = NULL;
-	mon_ops->mon_tx_ppdu_stats_detach = NULL;
-	mon_ops->mon_tx_capture_debugfs_init = NULL;
-	mon_ops->mon_tx_add_to_comp_queue = NULL;
-	mon_ops->mon_peer_tx_capture_filter_check = NULL;
-	mon_ops->mon_print_pdev_tx_capture_stats = NULL;
-	mon_ops->mon_config_enh_tx_capture = NULL;
-#endif
-#ifdef WLAN_RX_PKT_CAPTURE_ENH
-	mon_ops->mon_config_enh_rx_capture = NULL;
-#endif
-#ifdef QCA_SUPPORT_BPR
-	mon_ops->mon_set_bpr_enable = NULL;
-#endif
-#ifdef ATH_SUPPORT_NAC
-	mon_ops->mon_set_filter_neigh_peers = NULL;
-#endif
-#ifdef WLAN_ATF_ENABLE
-	mon_ops->mon_set_atf_stats_enable = NULL;
-#endif
-#ifdef FEATURE_NAC_RSSI
-	mon_ops->mon_filter_neighbour_peer = NULL;
-#endif
-#ifdef QCA_MCOPY_SUPPORT
-	mon_ops->mon_filter_setup_mcopy_mode = NULL;
-	mon_ops->mon_filter_reset_mcopy_mode = NULL;
-	mon_ops->mon_mcopy_check_deliver = NULL;
-#endif
-#ifdef QCA_ENHANCED_STATS_SUPPORT
-	mon_ops->mon_filter_setup_enhanced_stats = NULL;
-	mon_ops->mon_tx_enable_enhanced_stats = NULL;
-	mon_ops->mon_tx_disable_enhanced_stats = NULL;
-	mon_ops->mon_ppdu_desc_deliver = NULL;
-	mon_ops->mon_ppdu_desc_notify = NULL;
-	mon_ops->mon_ppdu_stats_feat_enable_check = NULL;
-#ifdef WLAN_FEATURE_11BE
-	mon_ops->mon_tx_stats_update = NULL;
-#endif
-#endif
-#if defined(ATH_SUPPORT_NAC_RSSI) || defined(ATH_SUPPORT_NAC)
-	mon_ops->mon_filter_setup_smart_monitor = NULL;
-#endif
-	mon_ops->mon_filter_set_reset_mon_mac_filter = NULL;
-#ifdef WLAN_RX_PKT_CAPTURE_ENH
-	mon_ops->mon_filter_setup_rx_enh_capture = NULL;
-#endif
-#ifdef WDI_EVENT_ENABLE
-	mon_ops->mon_set_pktlog_wifi3 = NULL;
-	mon_ops->mon_filter_setup_rx_pkt_log_full = NULL;
-	mon_ops->mon_filter_reset_rx_pkt_log_full = NULL;
-	mon_ops->mon_filter_setup_rx_pkt_log_lite = NULL;
-	mon_ops->mon_filter_reset_rx_pkt_log_lite = NULL;
-	mon_ops->mon_filter_setup_rx_pkt_log_cbf = NULL;
-	mon_ops->mon_filter_reset_rx_pkt_log_cbf = NULL;
-#ifdef BE_PKTLOG_SUPPORT
-	mon_ops->mon_filter_setup_pktlog_hybrid = NULL;
-	mon_ops->mon_filter_reset_pktlog_hybrid = NULL;
-#endif
-#endif
-#if defined(DP_CON_MON) && !defined(REMOVE_PKT_LOG)
-	mon_ops->mon_pktlogmod_exit = NULL;
-#endif
-	mon_ops->rx_hdr_length_set = NULL;
-	mon_ops->rx_packet_length_set = NULL;
-	mon_ops->rx_wmask_subscribe = NULL;
-	mon_ops->rx_enable_mpdu_logging = NULL;
-	mon_ops->rx_enable_fpmo = NULL;
-	mon_ops->mon_neighbour_peers_detach = NULL;
-	mon_ops->mon_vdev_set_monitor_mode_buf_rings = NULL;
-	mon_ops->mon_vdev_set_monitor_mode_rings = NULL;
-#ifdef QCA_ENHANCED_STATS_SUPPORT
-	mon_ops->mon_rx_stats_update = NULL;
-	mon_ops->mon_rx_populate_ppdu_usr_info = NULL;
-	mon_ops->mon_rx_populate_ppdu_info = NULL;
-#endif
 }
 
 QDF_STATUS dp_mon_soc_attach(struct dp_soc *soc)

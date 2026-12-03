@@ -1079,7 +1079,7 @@ static int debug_wmi_log_size_show(struct seq_file *m, void *v)
 			((struct seq_file *)file->private_data)->private;\
 		struct wmi_log_buf_t *wmi_log = &wmi_handle->log_info.	\
 				wmi_##func_base##_buf_info;		\
-		char locbuf[50];					\
+		char locbuf[50] = {0x00};				\
 									\
 		if ((!buf) || (count > 50))				\
 			return -EFAULT;					\
@@ -1135,7 +1135,7 @@ static ssize_t debug_wmi_enable_write(struct file *file, const char __user *buf,
 	wmi_unified_t wmi_handle =
 		((struct seq_file *)file->private_data)->private;
 	int k, ret;
-	char locbuf[50];
+	char locbuf[50] = {0x00};
 
 	if ((!buf) || (count > 50))
 		return -EFAULT;
@@ -2167,18 +2167,12 @@ wmi_register_event_handler_with_ctx(wmi_unified_t wmi_handle,
 
 	soc = wmi_handle->soc;
 
-	if (event_id >= wmi_events_max) {
+	if (event_id >= wmi_events_max ||
+		wmi_handle->wmi_events[event_id] == WMI_EVENT_ID_INVALID) {
 		QDF_TRACE(QDF_MODULE_ID_WMI, QDF_TRACE_LEVEL_INFO,
 			  "%s: Event id %d is unavailable",
 					__func__, event_id);
 		return QDF_STATUS_E_FAILURE;
-	}
-
-	if (wmi_handle->wmi_events[event_id] == WMI_EVENT_ID_INVALID) {
-		QDF_TRACE(QDF_MODULE_ID_WMI, QDF_TRACE_LEVEL_DEBUG,
-			  "%s: Event id %d is not supported",
-			  __func__, event_id);
-		return QDF_STATUS_E_NOSUPPORT;
 	}
 	evt_id = wmi_handle->wmi_events[event_id];
 
@@ -2305,16 +2299,11 @@ QDF_STATUS wmi_unified_unregister_event_handler(wmi_unified_t wmi_handle,
 
 	soc = wmi_handle->soc;
 
-	if (event_id >= wmi_events_max) {
+	if (event_id >= wmi_events_max ||
+		wmi_handle->wmi_events[event_id] == WMI_EVENT_ID_INVALID) {
 		wmi_err("Event id %d is unavailable", event_id);
 		return QDF_STATUS_E_FAILURE;
 	}
-
-	if (wmi_handle->wmi_events[event_id] == WMI_EVENT_ID_INVALID) {
-		wmi_debug("Event id %d is not supported", event_id);
-		return QDF_STATUS_E_NOSUPPORT;
-	}
-
 	evt_id = wmi_handle->wmi_events[event_id];
 
 	idx = wmi_unified_get_event_handler_ix(wmi_handle, evt_id);
@@ -2627,8 +2616,7 @@ static void wmi_control_rx(void *ctx, HTC_PACKET *htc_packet)
 	wmi_process_control_rx(wmi_handle, evt_buf);
 }
 
-#if defined(WLAN_FEATURE_WMI_DIAG_OVER_CE7) || \
-	defined(WLAN_DIAG_AND_DBR_OVER_SEPARATE_CE)
+#if defined(WLAN_FEATURE_WMI_DIAG_OVER_CE7)
 /**
  * wmi_control_diag_rx() - process diag fw events callbacks
  * @ctx: handle to wmi
@@ -2654,34 +2642,27 @@ static void wmi_control_diag_rx(void *ctx, HTC_PACKET *htc_packet)
 
 	wmi_process_control_rx(wmi_handle, evt_buf);
 }
-#endif
 
-#if defined(WLAN_DIAG_AND_DBR_OVER_SEPARATE_CE)
-/**
- * wmi_control_dbr_rx() - process dbr fw events callbacks
- * @ctx: handle to wmi
- * @htc_packet: pointer to htc packet
- *
- * Return: none
- */
-static void wmi_control_dbr_rx(void *ctx, HTC_PACKET *htc_packet)
+#elif defined(WLAN_DIAG_AND_DBR_OVER_SEPARATE_CE)
+static void wmi_control_diag_rx(void *ctx, HTC_PACKET *htc_packet)
 {
 	struct wmi_soc *soc = (struct wmi_soc *)ctx;
 	struct wmi_unified *wmi_handle;
 	wmi_buf_t evt_buf;
 
 	evt_buf = (wmi_buf_t)htc_packet->pPktContext;
-	wmi_handle = soc->wmi_pdev[0];
+
+	wmi_handle = wmi_get_pdev_ep(soc, htc_packet->Endpoint);
 
 	if (!wmi_handle) {
-		wmi_err("unable to get wmi_handle for dbr event endpoint id:%d",
-			htc_packet->Endpoint);
+		wmi_err("unable to get wmi_handle for diag event end point id:%d", htc_packet->Endpoint);
 		qdf_nbuf_free(evt_buf);
 		return;
 	}
 
 	wmi_process_control_rx(wmi_handle, evt_buf);
 }
+
 #endif
 
 #ifdef WLAN_FEATURE_WMI_SEND_RECV_QMI
@@ -2879,7 +2860,7 @@ end:
 static inline void wmi_workqueue_watchdog_warn(uint32_t msg_type_id)
 {
 	QDF_TRACE(QDF_MODULE_ID_QDF, QDF_TRACE_LEVEL_ERROR,
-		  "%s: WLAN_BUG_RCA: Message type %x has exceeded its allotted time of %ds",
+		  "%s: WLAN_BUG_RCA: Message type %x has exceeded its alloted time of %ds",
 		  __func__, msg_type_id, WMI_WQ_WD_TIMEOUT / 1000);
 }
 
@@ -3273,7 +3254,7 @@ void *wmi_unified_attach(void *scn_handle,
 	wmi_interface_logging_init(wmi_handle, WMI_HOST_PDEV_ID_0);
 
 	wmi_interface_sequence_init(wmi_handle);
-	/* Assign target cookie capability */
+	/* Assign target cookie capablity */
 	wmi_handle->use_cookie = param->use_cookie;
 	wmi_handle->osdev = param->osdev;
 	wmi_handle->wmi_stopinprogress = 0;
@@ -3624,44 +3605,6 @@ QDF_STATUS wmi_diag_connect_pdev_htc_service(struct wmi_unified *wmi_handle,
 		htc_set_async_ep(htc_handle, response.Endpoint, true);
 
 	wmi_handle->soc->wmi_diag_endpoint_id = response.Endpoint;
-
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
-#if defined(WLAN_DIAG_AND_DBR_OVER_SEPARATE_CE)
-QDF_STATUS wmi_dbr_connect_pdev_htc_service(struct wmi_unified *wmi_handle,
-					    HTC_HANDLE htc_handle)
-{
-	QDF_STATUS status;
-	struct htc_service_connect_resp response = {0};
-	struct htc_service_connect_req connect = {0};
-
-	/* meta data is unused for now */
-	connect.pMetaData = NULL;
-	connect.MetaDataLength = 0;
-	connect.EpCallbacks.pContext = wmi_handle->soc;
-	connect.EpCallbacks.EpTxCompleteMultiple = NULL;
-	connect.EpCallbacks.EpRecv = wmi_control_dbr_rx /* wmi dbr rx */;
-	connect.EpCallbacks.EpRecvRefill = NULL;
-	connect.EpCallbacks.EpSendFull = NULL;
-	connect.EpCallbacks.EpTxComplete = NULL;
-	connect.EpCallbacks.ep_log_pkt = wmi_htc_log_pkt;
-
-	/* connect to wmi dbr service */
-	connect.service_id = WMI_CONTROL_DBR_SVC;
-	status = htc_connect_service(htc_handle, &connect, &response);
-
-	if (QDF_IS_STATUS_ERROR(status)) {
-		wmi_err("Failed to connect to WMI DBR service status:%d",
-			status);
-		return status;
-	}
-
-	if (wmi_handle->soc->is_async_ep)
-		htc_set_async_ep(htc_handle, response.Endpoint, true);
-
-	wmi_handle->soc->wmi_dbr_endpoint_id = response.Endpoint;
 
 	return QDF_STATUS_SUCCESS;
 }

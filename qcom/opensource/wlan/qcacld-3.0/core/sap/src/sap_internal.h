@@ -1,7 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
- *
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all
@@ -140,7 +139,10 @@ struct sap_context {
 
 	/* Include the associations MAC addresses */
 	uint8_t self_mac_addr[CDS_MAC_ADDRESS_LEN];
-	struct start_bss_config sap_bss_cfg;
+
+	/* Include the SME(CSR) context here */
+	struct csr_roam_profile csr_roamProfile;
+	uint32_t csr_roamId;
 
 	/* SAP event Callback to hdd */
 	sap_event_cb sap_event_cb;
@@ -213,25 +215,24 @@ struct sap_context {
 	/*
 	 * sap_state, sap_status are created
 	 * to inform upper layers about ACS scan status.
-	 * Don't use these members for any other purposes.
+	 * Don't use these members for anyother purposes.
 	 */
 	eSapHddEvent sap_state;
 	eSapStatus sap_status;
 	uint32_t roc_ind_scan_id;
+	bool is_pre_cac_on;
+	bool pre_cac_complete;
 	bool vendor_acs_dfs_lte_enabled;
 	uint8_t dfs_vendor_channel;
 	uint8_t dfs_vendor_chan_bw;
+	qdf_freq_t freq_before_pre_cac;
 	uint16_t beacon_tx_rate;
 	enum sap_acs_dfs_mode dfs_mode;
 	wlan_scan_requester req_id;
 	uint8_t sap_sta_id;
 	bool dfs_cac_offload;
 	bool is_chan_change_inprogress;
-	/* Disabled mcs13 by sap or not */
-	bool disabled_mcs13;
 	qdf_list_t owe_pending_assoc_ind_list;
-	qdf_list_t ft_pending_assoc_ind_list;
-	qdf_event_t ft_pending_event;
 	uint32_t freq_before_ch_switch;
 #ifdef WLAN_FEATURE_P2P_P2P_STA
 /*
@@ -244,9 +245,6 @@ struct sap_context {
 #ifdef FEATURE_WLAN_CH_AVOID_EXT
 	uint32_t restriction_mask;
 #endif
-	bool require_h2e;
-	bool partial_acs_scan;
-	bool optimize_acs_chan_selected;
 };
 
 /*----------------------------------------------------------------------------
@@ -324,6 +322,13 @@ sap_signal_hdd_event(struct sap_context *sap_ctx,
 		  eSapHddEvent sapHddevent, void *);
 
 QDF_STATUS sap_fsm(struct sap_context *sap_ctx, struct sap_sm_event *sap_event);
+
+eSapStatus
+sapconvert_to_csr_profile(struct sap_config *config,
+			  eCsrRoamBssType bssType,
+			  struct csr_roam_profile *profile);
+
+void sap_free_roam_profile(struct csr_roam_profile *profile);
 
 QDF_STATUS
 sap_is_peer_mac_allowed(struct sap_context *sap_ctx, uint8_t *peerMac);
@@ -496,8 +501,4 @@ bool
 sap_chan_bond_dfs_sub_chan(struct sap_context *sap_context,
 			   qdf_freq_t channel_freq,
 			   ePhyChanBondState bond_state);
-
-void
-sap_build_start_bss_config(struct start_bss_config *sap_bss_cfg,
-			   struct sap_config *config);
 #endif

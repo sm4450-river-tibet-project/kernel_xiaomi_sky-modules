@@ -43,7 +43,8 @@
 static void lim_fils_data_dump(char *type, uint8_t *data, uint32_t len)
 {
 
-	pe_debug("%s : length %d", type, len);
+	QDF_TRACE(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+		 ("%s : length %d"), type, len);
 	qdf_trace_hex_dump(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG, data, len);
 }
 #else
@@ -74,7 +75,7 @@ static int lim_get_crypto_digest_len(uint8_t *type)
  *
  * Return: tag length
  */
-static int lim_get_auth_tag_len(enum fils_erp_cryptosuite crypto_suite)
+static uint8_t lim_get_auth_tag_len(enum fils_erp_cryptosuite crypto_suite)
 {
 	switch (crypto_suite) {
 	case HMAC_SHA256_64:
@@ -282,7 +283,7 @@ static QDF_STATUS lim_get_key_from_prf(uint8_t *type, uint8_t *secret,
 	uint16_t key_bit_length = keylen * 8;
 	uint8_t key_length[2];
 	uint32_t i = 0, remain_len;
-	uint16_t iteration;
+	uint16_t interation;
 	uint8_t crypto_digest_len = lim_get_crypto_digest_len(type);
 	uint8_t tmp_hash[SHA384_DIGEST_SIZE] = {0};
 
@@ -304,9 +305,9 @@ static QDF_STATUS lim_get_key_from_prf(uint8_t *type, uint8_t *secret,
 	addr[3] = key_length;
 	len[3] = sizeof(key_length);
 
-	for (iteration = 1; i < keylen; iteration++) {
+	for (interation = 1; i < keylen; interation++) {
 		remain_len = keylen - i;
-		qdf_mem_copy(count, &iteration, sizeof(iteration));
+		qdf_mem_copy(count, &interation, sizeof(interation));
 
 		if (remain_len >= crypto_digest_len)
 			remain_len = crypto_digest_len;
@@ -529,9 +530,9 @@ static void lim_generate_key_auth(struct pe_session *pe_session)
  * FILS-FT = L(FILS-Key-Data, KCK_bits + KEK_bits + TK_bits, FILS-FT_bits)
  * @pe_session: pe session pointer
  *
- * Return: QDF_STATUS
+ * Return: None
  */
-static QDF_STATUS lim_get_keys(struct mac_context *mac_ctx,
+static void lim_get_keys(struct mac_context *mac_ctx,
 			 struct pe_session *pe_session)
 {
 	uint8_t key_label[] = PTK_KEY_LABEL;
@@ -547,15 +548,8 @@ static QDF_STATUS lim_get_keys(struct mac_context *mac_ctx,
 	uint8_t *buf;
 	QDF_STATUS status;
 
-	if (!fils_info) {
-		pe_err("Failed to get fils_info");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	if (!fils_info->fils_pmk || !fils_info->fils_pmk_len) {
-		pe_err("FILS PMK is not available");
-		return QDF_STATUS_E_FAILURE;
-	}
+	if (!fils_info)
+		return;
 
 	ick_len = lim_get_ick_len(fils_info->akm);
 	kek_len = lim_get_kek_len(fils_info->akm);
@@ -580,7 +574,7 @@ static QDF_STATUS lim_get_keys(struct mac_context *mac_ctx,
 	data_len = 2 * SIR_FILS_NONCE_LENGTH + 2 * QDF_MAC_ADDR_SIZE;
 	data = qdf_mem_malloc(data_len);
 	if (!data)
-		return QDF_STATUS_E_NOMEM;
+		return;
 
 	/* data is  SPA || AA ||SNonce || ANonce */
 	buf = data;
@@ -597,10 +591,8 @@ static QDF_STATUS lim_get_keys(struct mac_context *mac_ctx,
 			SIR_FILS_NONCE_LENGTH);
 
 	/* Derive FILS-Key-Data */
-	status = lim_generate_key_data(fils_info, key_label, data, data_len,
-				       key_data, key_data_len);
-	if (QDF_IS_STATUS_ERROR(status))
-		goto free_data;
+	lim_generate_key_data(fils_info, key_label, data, data_len,
+				key_data, key_data_len);
 	buf = key_data;
 
 	qdf_mem_copy(fils_info->ick, buf, ick_len);
@@ -630,12 +622,8 @@ static QDF_STATUS lim_get_keys(struct mac_context *mac_ctx,
 		if  (QDF_IS_STATUS_ERROR(status))
 			pe_err("Failed to update FILS FT to mlme");
 	}
-
-free_data:
 	qdf_mem_zero(data, data_len);
 	qdf_mem_free(data);
-
-	return status;
 }
 
 /**
@@ -671,8 +659,8 @@ static void lim_generate_pmkid(struct pe_session *pe_session)
  */
 static void lim_generate_pmk(struct pe_session *pe_session)
 {
-	uint8_t nonce[2 * SIR_FILS_NONCE_LENGTH] = {0};
-	uint8_t nonce_len = 2 * SIR_FILS_NONCE_LENGTH;
+	uint8_t nounce[2 * SIR_FILS_NONCE_LENGTH] = {0};
+	uint8_t nounce_len = 2 * SIR_FILS_NONCE_LENGTH;
 	uint8_t *addr[1];
 	uint32_t len[1];
 	struct pe_fils_session *fils_info = pe_session->fils_info;
@@ -680,11 +668,11 @@ static void lim_generate_pmk(struct pe_session *pe_session)
 	if (!fils_info)
 		return;
 
-	/* Snonce */
-	qdf_mem_copy(nonce, pe_session->fils_info->fils_nonce,
+	/* Snounce */
+	qdf_mem_copy(nounce, pe_session->fils_info->fils_nonce,
 			SIR_FILS_NONCE_LENGTH);
-	/* anonce */
-	qdf_mem_copy(nonce + SIR_FILS_NONCE_LENGTH,
+	/* anounce */
+	qdf_mem_copy(nounce + SIR_FILS_NONCE_LENGTH,
 			pe_session->fils_info->auth_info.fils_nonce,
 			SIR_FILS_NONCE_LENGTH);
 	fils_info->fils_pmk_len = lim_get_pmk_length(fils_info->akm);
@@ -698,9 +686,9 @@ static void lim_generate_pmk(struct pe_session *pe_session)
 
 	addr[0] = fils_info->fils_rmsk;
 	len[0] = fils_info->fils_rmsk_len;
-	lim_fils_data_dump("Nonce", nonce, nonce_len);
-	if (qdf_get_hmac_hash(lim_get_hmac_crypto_type(fils_info->akm), nonce,
-			      nonce_len, 1, &addr[0], &len[0],
+	lim_fils_data_dump("Nonce", nounce, nounce_len);
+	if (qdf_get_hmac_hash(lim_get_hmac_crypto_type(fils_info->akm), nounce,
+			      nounce_len, 1, &addr[0], &len[0],
 			      fils_info->fils_pmk) < 0)
 		pe_err("failed to generate PMK");
 }
@@ -762,7 +750,7 @@ static QDF_STATUS lim_process_auth_wrapped_data(struct pe_session *pe_session,
 	uint32_t remaining_len = data_len, new_len;
 	uint8_t *input_data[1];
 	uint32_t input_len[1];
-	int auth_tag_len;
+	uint8_t auth_tag_len;
 
 	fils_info = pe_session->fils_info;
 	input_data[0] = wrapped_data;
@@ -819,11 +807,6 @@ static QDF_STATUS lim_process_auth_wrapped_data(struct pe_session *pe_session,
 	remaining_len--;
 
 	auth_tag_len = lim_get_auth_tag_len(crypto);
-	if (auth_tag_len < 0 || (uint32_t)auth_tag_len > remaining_len) {
-		pe_err("invalid auth tag len %d remaining %u", auth_tag_len,
-		       remaining_len);
-		return QDF_STATUS_E_INVAL;
-	}
 	input_len[0] -= auth_tag_len;
 	/* if we have auth tag remaining */
 	if (remaining_len == auth_tag_len) {
@@ -1065,11 +1048,11 @@ void lim_add_fils_data_to_auth_frame(struct pe_session *session,
 		}
 	}
 
-	/* ***Nonce*** */
+	/* ***Nounce*** */
 	/* Add element id */
 	*body = SIR_MAX_ELEMENT_ID;
 	body++;
-	/* Add nonce length + 1 for ext element id */
+	/* Add nounce length + 1 for ext element id */
 	*body = SIR_FILS_NONCE_LENGTH + 1;
 	body++;
 	/* Add ext element */
@@ -1087,7 +1070,7 @@ void lim_add_fils_data_to_auth_frame(struct pe_session *session,
 	/* Add element id */
 	*body = SIR_MAX_ELEMENT_ID;
 	body++;
-	/* Add nonce length + 1 for ext element id */
+	/* Add nounce length + 1 for ext element id */
 	*body = SIR_FILS_SESSION_LENGTH + 1;
 	body++;
 	/* Add ext element */
@@ -1429,17 +1412,14 @@ bool lim_process_fils_auth_frame2(struct mac_context *mac_ctx,
 		}
 	}
 
-	if (pe_session->fils_info->fils_pmk &&
-	    pe_session->fils_info->fils_pmk_len) {
-		for (i = 0; i < dot11f_ie_rsn.pmkid_count; i++) {
-			if (qdf_mem_cmp(dot11f_ie_rsn.pmkid[i],
-					pe_session->fils_info->fils_pmkid,
-					PMKID_LEN) == 0) {
-				pmkid_found = true;
-				pe_debug("pmkid match in rsn ie total_count %d",
-					 dot11f_ie_rsn.pmkid_count);
-				break;
-			}
+	for (i = 0; i < dot11f_ie_rsn.pmkid_count; i++) {
+		if (qdf_mem_cmp(dot11f_ie_rsn.pmkid[i],
+		    pe_session->fils_info->fils_pmkid,
+		    PMKID_LEN) == 0) {
+			pmkid_found = true;
+			pe_debug("pmkid match in rsn ie total_count %d",
+				dot11f_ie_rsn.pmkid_count);
+			break;
 		}
 	}
 	if (!pmkid_found) {
@@ -1449,10 +1429,7 @@ bool lim_process_fils_auth_frame2(struct mac_context *mac_ctx,
 			rx_auth_frm_body->wrapped_data_len))
 			return false;
 	}
-
-	status = lim_get_keys(mac_ctx, pe_session);
-	if (QDF_IS_STATUS_ERROR(status))
-		return false;
+	lim_get_keys(mac_ctx, pe_session);
 	if (pe_session->is11Rconnection) {
 		status = lim_generate_fils_pmkr0(pe_session);
 		if (QDF_IS_STATUS_ERROR(status))
@@ -1642,7 +1619,7 @@ QDF_STATUS lim_create_fils_auth_data(struct mac_context *mac_ctx,
 
 	if (auth_frame->authAlgoNumber == SIR_FILS_SK_WITHOUT_PFS) {
 		frm_len += session->fils_info->rsn_ie_len;
-		/* FILS nonce */
+		/* FILS nounce */
 		frm_len += SIR_FILS_NONCE_LENGTH + EXTENDED_IE_HEADER_LEN;
 		/* FILS Session */
 		frm_len += SIR_FILS_SESSION_LENGTH + EXTENDED_IE_HEADER_LEN;
@@ -1973,8 +1950,8 @@ static QDF_STATUS find_ie_data_after_fils_session_ie(struct mac_context *mac_ctx
 		if (elem_len > left)
 			return QDF_STATUS_E_FAILURE;
 
-		if ((elem_id == WLAN_REQUEST_IE_MAX_LEN) &&
-		    (left >= 3 && ptr[2] == SIR_FILS_SESSION_EXT_EID)) {
+		if (elem_id == WLAN_REQUEST_IE_MAX_LEN &&
+			ptr[2] == SIR_FILS_SESSION_EXT_EID) {
 			(*ie) = ((&ptr[1]) + ptr[1] + 1);
 			(*ie_len) = (left - elem_len);
 			return QDF_STATUS_SUCCESS;
@@ -2175,7 +2152,7 @@ static int fils_aead_decrypt(const uint8_t *kek, unsigned int kek_len,
 	}
 
 	if (!own_mac || !bssid || !snonce ||
-	    !anonce || data_len == 0 || ciphered_text_len < AES_BLOCK_SIZE ||
+	    !anonce || data_len == 0 || ciphered_text_len == 0 ||
 	    !plain_text) {
 		QDF_TRACE(QDF_MODULE_ID_QDF, QDF_TRACE_LEVEL_ERROR,
 			  FL("Error missing params mac:%pK bssid:%pK snonce:%pK anonce:%pK data_len:%zu ciphered_text_len:%zu plain_text:%pK"),

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023, 2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -56,6 +56,7 @@
 #include "wlan_crypto_global_def.h"
 #include "wlan_crypto_global_api.h"
 #include "wlan_cm_bss_score_param.h"
+#include "wlan_mlme_api.h"
 
 #ifdef FEATURE_6G_SCAN_CHAN_SORT_ALGO
 
@@ -798,9 +799,9 @@ scm_copy_info_from_dup_entry(struct wlan_objmgr_pdev *pdev,
 			scan_entry->rssi_timestamp;
 	} else {
 		/* If elapsed time since last rssi and snr update for this
-		 * entry is smaller than a threshold, calculate a
+		 * entry is smaller than a thresold, calculate a
 		 * running average of the RSSI and SNR values.
-		 * Otherwise new frames RSSI and SNR are more representative
+		 * Otherwise new frames RSSI and SNR are more representive
 		 * of the signal strength.
 		 */
 		time_gap =
@@ -929,12 +930,11 @@ static QDF_STATUS scm_add_update_entry(struct wlan_objmgr_psoc *psoc,
 					  &dup_node);
 
 	security_type = scan_params->security_type;
-	scm_nofl_debug("Received %s: " QDF_MAC_ADDR_FMT " \"" QDF_SSID_FMT "\" freq %d rssi %d tsf_delta %u seq %d snr %d phy %d hidden %d mismatch %d %s%s%s%s pdev %d boot_time %llu ns",
+	scm_nofl_debug("Received %s: "QDF_MAC_ADDR_FMT" \"%.*s\" freq %d rssi %d tsf_delta %u seq %d snr %d phy %d hidden %d mismatch %d %s%s%s%s pdev %d boot_time %llu ns",
 		       (scan_params->frm_subtype == MGMT_SUBTYPE_PROBE_RESP) ?
 		       "prb rsp" : "bcn",
 		       QDF_MAC_ADDR_REF(scan_params->bssid.bytes),
-		       QDF_SSID_REF(scan_params->ssid.length,
-				    scan_params->ssid.ssid),
+		       scan_params->ssid.length, scan_params->ssid.ssid,
 		       scan_params->channel.chan_freq, scan_params->rssi_raw,
 		       scan_params->tsf_delta, scan_params->seq_num,
 		       scan_params->snr, scan_params->phy_mode,
@@ -982,63 +982,6 @@ static QDF_STATUS scm_add_update_entry(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef CONFIG_REG_CLIENT
-/**
- * scm_is_bss_allowed_for_country() - Check if bss is allowed to start for a
- * specific country and power mode (VLP?LPI/SP) for 6GHz.
- * @psoc: psoc ptr
- * @scan_entry: ptr to scan entry
- *
- * Return: True if allowed, False if not.
- */
-static bool scm_is_bss_allowed_for_country(struct wlan_objmgr_psoc *psoc,
-					   struct scan_cache_entry *scan_entry)
-{
-	struct wlan_country_ie *cc_ie;
-	uint8_t programmed_country[REG_ALPHA2_LEN + 1];
-
-	if (wlan_reg_is_6ghz_chan_freq(scan_entry->channel.chan_freq)) {
-		cc_ie = util_scan_entry_country(scan_entry);
-		if (!cc_ie)
-			return false;
-		wlan_reg_read_current_country(psoc, programmed_country);
-		if (cc_ie && qdf_mem_cmp(cc_ie->cc, programmed_country,
-					 REG_ALPHA2_LEN)) {
-			if (wlan_reg_is_us(programmed_country))
-				return false;
-		}
-	}
-	return true;
-}
-#else
-static bool scm_is_bss_allowed_for_country(struct wlan_objmgr_psoc *psoc,
-					   struct scan_cache_entry *scan_entry)
-{
-	return true;
-}
-#endif
-
-/**
- * scm_is_p2p_wildcard_ssid() - check p2p wildcard ssid or not
- * @scan_entry: scan entry
- *
- * Return: true if SSID is wildcard "DIRECT-" ssid
- */
-static bool scm_is_p2p_wildcard_ssid(struct scan_cache_entry *scan_entry)
-{
-	static const char wildcard_ssid[] = "DIRECT-";
-	uint8_t len = sizeof(wildcard_ssid) - 1;
-
-	if (!scan_entry->is_p2p)
-		return false;
-	if (!qdf_mem_cmp(scan_entry->ssid.ssid,
-			 wildcard_ssid, len) &&
-	    (scan_entry->ssid.length == len))
-		return true;
-
-	return false;
-}
-
 QDF_STATUS __scm_handle_bcn_probe(struct scan_bcn_probe_event *bcn)
 {
 	struct wlan_objmgr_psoc *psoc;
@@ -1052,6 +995,7 @@ QDF_STATUS __scm_handle_bcn_probe(struct scan_bcn_probe_event *bcn)
 	struct scan_cache_node *scan_node;
 	struct wlan_frame_hdr *hdr = NULL;
 	struct wlan_crypto_params sec_params;
+	enum reg_6g_ap_type power_type_6g;
 
 	if (!bcn) {
 		scm_err("bcn is NULL");
@@ -1136,10 +1080,8 @@ QDF_STATUS __scm_handle_bcn_probe(struct scan_bcn_probe_event *bcn)
 		}
 		/* Do not add invalid channel entry as kernel will reject it */
 		if (scan_obj->drop_bcn_on_invalid_freq &&
-		    wlan_reg_is_disable_for_pwrmode(
-					pdev,
-					scan_entry->channel.chan_freq,
-					REG_BEST_PWR_MODE)) {
+		    wlan_reg_is_disable_for_freq(pdev,
+					scan_entry->channel.chan_freq)) {
 			scm_nofl_debug("Drop frame for invalid freq %d: "QDF_MAC_ADDR_FMT" Seq Num: %d RSSI %d",
 				       scan_entry->channel.chan_freq,
 				       QDF_MAC_ADDR_REF(scan_entry->bssid.bytes),
@@ -1148,23 +1090,6 @@ QDF_STATUS __scm_handle_bcn_probe(struct scan_bcn_probe_event *bcn)
 			util_scan_free_cache_entry(scan_entry);
 			qdf_mem_free(scan_node);
 			continue;
-		}
-		if (util_scan_entry_rsn(scan_entry)) {
-			status = wlan_crypto_rsnie_check(
-					&sec_params,
-					util_scan_entry_rsn(scan_entry));
-			if (QDF_IS_STATUS_ERROR(status) &&
-			    !scm_is_p2p_wildcard_ssid(scan_entry)) {
-				scm_nofl_debug("Drop frame from invalid RSN IE AP"
-					       QDF_MAC_ADDR_FMT
-					       ": RSN IE parse failed, status %d",
-					       QDF_MAC_ADDR_REF(
-					       scan_entry->bssid.bytes),
-					       status);
-				util_scan_free_cache_entry(scan_entry);
-				qdf_mem_free(scan_node);
-				continue;
-			}
 		}
 		if (wlan_cm_get_check_6ghz_security(psoc) &&
 		    wlan_reg_is_6ghz_chan_freq(scan_entry->channel.chan_freq)) {
@@ -1229,20 +1154,21 @@ QDF_STATUS __scm_handle_bcn_probe(struct scan_bcn_probe_event *bcn)
 		if (scan_obj->cb.update_beacon)
 			scan_obj->cb.update_beacon(pdev, scan_entry);
 
-		/**
-		 * Do not drop the frame if Wi-Fi safe mode or RF test mode is
-		 * enabled. wlan_cm_get_check_6ghz_security API returns true if
-		 * neither Safe mode nor RF test mode are enabled.
-		 */
-		if (!scm_is_bss_allowed_for_country(psoc, scan_entry) &&
-		    wlan_cm_get_check_6ghz_security(psoc)) {
-			scm_info_rl(
-				"Drop frame from "QDF_MAC_ADDR_FMT
-				": AP in VLP mode not supported for US",
-				QDF_MAC_ADDR_REF(scan_entry->bssid.bytes));
-			util_scan_free_cache_entry(scan_entry);
-			qdf_mem_free(scan_node);
-			continue;
+		if (wlan_reg_is_6ghz_chan_freq(scan_entry->channel.chan_freq)) {
+			status = wlan_reg_get_best_6g_power_type(
+					psoc, pdev, &power_type_6g,
+					scan_entry->ap_pwr_type_6g,
+					scan_entry->channel.chan_freq);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				scm_info_rl(QDF_MAC_ADDR_FMT ": Drop frame(%d) freq %d, as power type %d is not supported",
+					QDF_MAC_ADDR_REF(scan_entry->bssid.bytes),
+					bcn->frm_type,
+					scan_entry->channel.chan_freq,
+					scan_entry->ap_pwr_type_6g);
+				util_scan_free_cache_entry(scan_entry);
+				qdf_mem_free(scan_node);
+				continue;
+			}
 		}
 
 		status = scm_add_update_entry(psoc, pdev, scan_entry);
@@ -1974,10 +1900,6 @@ QDF_STATUS scm_scan_update_mlme_by_bssinfo(struct wlan_objmgr_pdev *pdev,
 			qdf_spin_lock_bh(&scan_db->scan_db_lock);
 			qdf_mem_copy(&entry->mlme_info, mlme,
 					sizeof(struct mlme_info));
-			scm_debug("BSSID: "QDF_MAC_ADDR_FMT" set assoc_state to %d with age %lu ms",
-				  QDF_MAC_ADDR_REF(entry->bssid.bytes),
-				  mlme->assoc_state,
-				  util_scan_entry_age(entry));
 			scm_scan_entry_put_ref(scan_db,
 					cur_node, false);
 			qdf_spin_unlock_bh(&scan_db->scan_db_lock);
@@ -1989,27 +1911,4 @@ QDF_STATUS scm_scan_update_mlme_by_bssinfo(struct wlan_objmgr_pdev *pdev,
 	}
 
 	return QDF_STATUS_E_INVAL;
-}
-
-uint32_t scm_get_last_scan_time_per_channel(struct wlan_objmgr_vdev *vdev,
-					    uint32_t freq)
-{
-	struct wlan_scan_obj *scan;
-	struct chan_list_scan_info *chan_info;
-	uint8_t pdev_id;
-	int i;
-
-	scan = wlan_vdev_get_scan_obj(vdev);
-	if (!scan)
-		return 0;
-
-	pdev_id = wlan_scan_vdev_get_pdev_id(vdev);
-	chan_info = &scan->pdev_info[pdev_id].chan_scan_info;
-
-	for (i = 0; i < chan_info->num_chan ; i++) {
-		if (chan_info->ch_scan_info[i].freq == freq)
-			return chan_info->ch_scan_info[i].last_scan_time;
-	}
-
-	return 0;
 }

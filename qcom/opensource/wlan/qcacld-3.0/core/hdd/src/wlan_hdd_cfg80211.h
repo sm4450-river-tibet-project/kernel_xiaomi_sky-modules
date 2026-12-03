@@ -34,6 +34,47 @@
 
 struct hdd_context;
 
+#define CONFIG_MAX QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_CONFIG_MAX
+#define RATE_TYPE QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_RATE_TYPE
+#define RATE_VALUE QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_RATE_VALUE
+#define RATE_POWER_VALUE QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_RATE_POWER_VALUE
+
+#define CHAIN_MAX QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_CONFIG_MAX
+#define CHAIN_INDEX QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_CHAIN_INDEX
+#define CHAIN_RATE_CONFIG QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_CHAIN_RATE_CONFIG
+
+#define BAND_MAX QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_BAND_MAX
+#define BAND_INDEX QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_BAND_INDEX
+#define BAND_CHAIN_CONFIG QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_BAND_CHAIN_CONFIG
+
+#define ADJUST_TX_POWER_MAX QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_MAX
+#define BAND_CONFIG QCA_WLAN_VENDOR_ATTR_ADJUST_TX_POWER_BAND_CONFIG
+
+#define NUM_LEGACY_RATES_2G 4
+#define NUM_LEGACY_RATES_5G_6G 8
+
+#define RATE_TYPE_LEGACY 0
+#define RATE_TYPE_MCS 1
+#define RATE_MCS13 13
+
+/* 2GHz band legacy rates */
+#define RATE_1 1
+#define RATE_2 2
+#define RATE_5_5 5
+#define RATE_11 11
+
+/* 2GHz/5GHz/6GHz band legacy rates */
+#define RATE_6 6
+#define RATE_9 9
+#define RATE_12 12
+#define RATE_18 18
+#define RATE_24 24
+#define RATE_36 36
+#define RATE_48 48
+#define RATE_54 54
+
+#define INVALID_RATE 255
+
 /* QCA_NL80211_VENDOR_SUBCMD_ROAM policy */
 extern const struct nla_policy wlan_hdd_set_roam_param_policy[
 			QCA_WLAN_VENDOR_ATTR_ROAMING_PARAM_MAX + 1];
@@ -121,8 +162,8 @@ extern const struct nla_policy wlan_hdd_wisa_cmd_policy[
 #define WNM_NOTIFICATION_FRAME_SIZE 2
 
 #define WPA_OUI_TYPE   "\x00\x50\xf2\x01"
-#define DENYLIST_OUI_TYPE   "\x00\x50\x00\x00"
-#define ALLOWLIST_OUI_TYPE   "\x00\x50\x00\x01"
+#define BLACKLIST_OUI_TYPE   "\x00\x50\x00\x00"
+#define WHITELIST_OUI_TYPE   "\x00\x50\x00\x01"
 #define WPA_OUI_TYPE_SIZE  4
 #define WMM_OUI_TYPE   "\x00\x50\xf2\x02\x01"
 #define WMM_OUI_TYPE_SIZE  5
@@ -256,9 +297,7 @@ typedef enum {
 #define WIFI_FEATURE_CONFIG_NDO         0x200000  /* ND offload configure */
 #define WIFI_FEATURE_TX_TRANSMIT_POWER  0x400000  /* Tx transmit power levels */
 #define WIFI_FEATURE_CONTROL_ROAMING    0x800000  /* Enable/Disable roaming */
-#define WIFI_FEATURE_IE_ALLOWLIST       0x1000000 /* Support Probe IE allow
-						   * listing
-						   */
+#define WIFI_FEATURE_IE_WHITELIST       0x1000000 /* Support Probe IE white listing */
 #define WIFI_FEATURE_SCAN_RAND          0x2000000 /* Support MAC & Probe Sequence Number randomization */
 #define WIFI_FEATURE_SET_LATENCY_MODE   0x40000000 /* Set latency mode */
 /* Support changing MAC address without iface reset(down and up) */
@@ -319,8 +358,6 @@ wlan_hdd_wifi_test_config_policy[
 #define SA_QUERY_TIMEOUT_IGNORE 1
 #define FILS_DISCV_FRAMES_DISABLE 0
 #define FILS_DISCV_FRAMES_ENABLE 1
-#define H2E_RSNXE_DEFAULT 0
-#define H2E_RSNXE_IGNORE 1
 
 #define FEATURE_VENDOR_SUBCMD_WIFI_TEST_CONFIGURATION                    \
 {                                                                        \
@@ -552,6 +589,17 @@ void hdd_send_roam_scan_ch_list_event(struct hdd_context *hdd_ctx,
 
 int wlan_hdd_cfg80211_update_apies(struct hdd_adapter *adapter);
 
+/**
+ * wlan_hdd_request_pre_cac() - Start pre CAC in the driver
+ * @hdd_ctx: the HDD context to operate against
+ * @chan_freq: channel freq option provided by userspace
+ *
+ * Sets the driver to the required hardware mode and start an adapter for
+ * pre CAC which will mimic an AP.
+ *
+ * Return: Zero on success, non-zero value on error
+ */
+int wlan_hdd_request_pre_cac(struct hdd_context *hdd_ctx, uint32_t chan_freq);
 int wlan_hdd_sap_cfg_dfs_override(struct hdd_adapter *adapter);
 
 int wlan_hdd_enable_dfs_chan_scan(struct hdd_context *hdd_ctx,
@@ -597,7 +645,6 @@ int wlan_hdd_change_hw_mode_for_given_chnl(struct hdd_adapter *adapter,
  * @HDD_RATE_BW_40: 40MHz
  * @HDD_RATE_BW_80: 80MHz
  * @HDD_RATE_BW_160: 160 MHz
- * @HDD_RATE_BW_320: 320 MHz
  */
 enum hdd_rate_info_bw {
 	HDD_RATE_BW_5,
@@ -606,7 +653,6 @@ enum hdd_rate_info_bw {
 	HDD_RATE_BW_40,
 	HDD_RATE_BW_80,
 	HDD_RATE_BW_160,
-	HDD_RATE_BW_320,
 };
 
 /**
@@ -617,26 +663,6 @@ enum hdd_rate_info_bw {
 enum hdd_chain_mode {
 	HDD_CHAIN_MODE_1X1 = 1,
 	HDD_CHAIN_MODE_2X2 = 3,
-};
-
-/**
- * hdd_ba_mode: Representation of Number to configure BA mode
- * @HDD_BA_MODE_AUTO: Auto mode
- * @HDD_BA_MODE_MANUAL: Manual mode
- * @HDD_BA_MODE_64: For buffer size 64
- * @HDD_BA_MODE_256: For buffer size 256
- * @HDD_BA_MODE_128: placeholder, not valid
- * @HDD_BA_MODE_512: For buffer size 512
- * @HDD_BA_MODE_1024: For buffer size 1024
- */
-enum hdd_ba_mode {
-	HDD_BA_MODE_AUTO,
-	HDD_BA_MODE_MANUAL,
-	HDD_BA_MODE_64,
-	HDD_BA_MODE_256,
-	HDD_BA_MODE_128,
-	HDD_BA_MODE_512,
-	HDD_BA_MODE_1024,
 };
 
 /**
@@ -743,7 +769,7 @@ int wlan_hdd_restore_channels(struct hdd_context *hdd_ctx);
  * event to user space in case of SAP
  * @adapter: Pointer to the adapter
  * @hdd_ctx: HDD Context
- * @mac_addr: MAC address of the STA for which the Authorized event needs to
+ * @mac_addr: MAC address of the STA for whic the Authorized event needs to
  * be sent
  * This api is used to send station authorized event to user space
  */
@@ -779,7 +805,7 @@ bool hdd_get_multi_client_ll_support(struct hdd_adapter *adapter);
  * wlan_hdd_set_wlm_client_latency_level() - Set latency level to FW
  * @adapter: pointer to network adapter
  * @port_id: port id for which host sends latency level to FW
- * @latency_level: level to be set in fw
+ * @latency_level: lavel to be set in fw
  *
  * Return: QDF_STATUS
  */
@@ -790,9 +816,9 @@ QDF_STATUS wlan_hdd_set_wlm_client_latency_level(struct hdd_adapter *adapter,
 /**
  * wlan_hdd_set_wlm_latency_level() - Set latency level to FW
  * @adapter: pointer to network adapter
- * @latency_level: level to be set in fw
+ * @latency_level: lavel to be set in fw
  * @client_id_bitmap: client id bitmap
- * @force_reset: flag to reset latency level in fw
+ * @force_reset: flag to reset latency lavel in fw
  *
  * Return: QDF_STATUS
  */
@@ -971,40 +997,25 @@ bool wlan_hdd_cfg80211_rx_control_port(struct net_device *dev,
 				       struct sk_buff *skb,
 				       bool unencrypted);
 
-#ifdef WLAN_FEATURE_DBAM_CONFIG
 /**
- * hdd_send_dbam_config() - send DBAM config
- * @adapter: hdd adapter
- * @dbam_mode: dbam mode configuration
+ * hdd_vdev_send_sta_keep_alive_interval - Send sta keep alive interval to fw
+ * @adapter: HDD adapter pointer
+ * @hdd_ctx: HDD context pointer
+ * @keep_alive_interval: STA keep alive interval
  *
- * Return: 0 on success, negative errno on failure
+ * Return: 0 on success, negative on failure
  */
-int hdd_send_dbam_config(struct hdd_adapter *adapter,
-			 enum coex_dbam_config_mode dbam_mode);
-#endif
+int hdd_vdev_send_sta_keep_alive_interval(struct hdd_adapter *adapter,
+					  struct hdd_context *hdd_ctx,
+					  uint16_t keep_alive_interval);
 
-#ifdef WLAN_FEATURE_11BE_MLO
 /**
- * wlan_hdd_send_key_vdev() - api to send vdev keys
- * @vdev: vdev pointer
- * @key_index: key index value
- * @pairwise: pairwise keys
- * @cipher_type: cipher type value
+ * wlan_hdd_save_sta_keep_alive_interval() - Save STA keep alive interval
+ * @adapter: HDD adapter pointer
+ * @sta_alive_interval: STA keep alive interval
  *
- * Api to send vdev keys for mlo link
- *
- * Return: none
+ * Return: None.
  */
-QDF_STATUS wlan_hdd_send_key_vdev(struct wlan_objmgr_vdev *vdev,
-				  u8 key_index, bool pairwise,
-				  enum wlan_crypto_cipher_type cipher_type);
-#else
-static inline
-QDF_STATUS wlan_hdd_send_key_vdev(struct wlan_objmgr_vdev *vdev,
-				  u8 key_index, bool pairwise,
-				  enum wlan_crypto_cipher_type cipher_type)
-{
-	return QDF_STATUS_E_NOSUPPORT;
-}
-#endif /* WLAN_FEATURE_11BE_MLO */
+void wlan_hdd_save_sta_keep_alive_interval(struct hdd_adapter *adapter,
+					   uint16_t sta_alive_interval);
 #endif

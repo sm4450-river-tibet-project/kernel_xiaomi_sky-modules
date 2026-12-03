@@ -55,7 +55,7 @@ const struct nla_policy cfg80211_scan_policy[
 /**
  * wlan_cfg80211_is_colocated_6ghz_scan_supported() - Check whether colocated
  * 6ghz scan flag present in scan request or not
- * @scan_flag: Flags bitmap coming from kernel
+ * @scan_flag: Flags bitmap comming from kernel
  *
  * Return: True if colocated 6ghz scan flag present in scan req
  */
@@ -421,7 +421,6 @@ int wlan_cfg80211_sched_scan_start(struct wlan_objmgr_vdev *vdev,
 	int i, j, ret = 0;
 	QDF_STATUS status;
 	uint8_t num_chan = 0;
-	uint8_t updated_num_chan = 0;
 	uint16_t chan_freq;
 	struct wlan_objmgr_pdev *pdev = wlan_vdev_get_pdev(vdev);
 	struct wlan_objmgr_psoc *psoc;
@@ -559,9 +558,9 @@ int wlan_cfg80211_sched_scan_start(struct wlan_objmgr_vdev *vdev,
 			uint32_t short_ssid =
 				wlan_construct_shortssid(tgt_req->ssid.ssid,
 							 tgt_req->ssid.length);
-			updated_num_chan = num_chan;
+
 			ucfg_scan_add_flags_to_pno_chan_list(vdev, req,
-							     &updated_num_chan,
+							     &num_chan,
 							     short_ssid, i);
 		}
 
@@ -621,8 +620,8 @@ int wlan_cfg80211_sched_scan_start(struct wlan_objmgr_vdev *vdev,
 	if (req->scan_random.randomize)
 		wlan_pno_scan_rand_attr(vdev, request, req);
 
-	if (ucfg_ie_allowlist_enabled(psoc, vdev))
-		ucfg_copy_ie_allowlist_attrs(psoc, &req->ie_allowlist);
+	if (ucfg_ie_whitelist_enabled(psoc, vdev))
+		ucfg_copy_ie_whitelist_attrs(psoc, &req->ie_whitelist);
 
 	osif_debug("Network count %d n_ssids %d fast_scan_period: %d msec slow_scan_period: %d msec, fast_scan_max_cycles: %d, relative_rssi %d band_pref %d, rssi_pref %d",
 		   req->networks_cnt, request->n_ssids, req->fast_scan_period,
@@ -631,10 +630,9 @@ int wlan_cfg80211_sched_scan_start(struct wlan_objmgr_vdev *vdev,
 		   req->band_rssi_pref.rssi);
 
 	for (i = 0; i < req->networks_cnt; i++)
-		osif_debug("[%d] ssid: " QDF_SSID_FMT ", RSSI th %d bc NW type %u",
-			   i,
-			   QDF_SSID_REF(req->networks_list[i].ssid.length,
-					req->networks_list[i].ssid.ssid),
+		osif_debug("[%d] ssid: %.*s, RSSI th %d bc NW type %u",
+			   i, req->networks_list[i].ssid.length,
+			   req->networks_list[i].ssid.ssid,
 			   req->networks_list[i].rssi_thresh,
 			   req->networks_list[i].bc_new_type);
 
@@ -843,7 +841,6 @@ static QDF_STATUS wlan_scan_request_dequeue(
  * @netdev: Net device
  * @req : Scan request
  * @aborted : true scan aborted false scan success
- * @osif_priv: OS private structure
  *
  * This function notifies scan done to cfg80211
  *
@@ -851,23 +848,14 @@ static QDF_STATUS wlan_scan_request_dequeue(
  */
 void wlan_cfg80211_scan_done(struct net_device *netdev,
 			     struct cfg80211_scan_request *req,
-			     bool aborted, struct pdev_osif_priv *osif_priv)
+			     bool aborted)
 {
 	struct cfg80211_scan_info info = {
 		.aborted = aborted
 	};
-	bool driver_internal_netdev_state;
 
-	driver_internal_netdev_state = netdev->flags & IFF_UP;
-	if (osif_priv->osif_check_netdev_state)
-		driver_internal_netdev_state =
-			osif_priv->osif_check_netdev_state(netdev);
-
-	if (driver_internal_netdev_state)
+	if (netdev->flags & IFF_UP)
 		cfg80211_scan_done(req, &info);
-	else
-		osif_debug("scan done callback has been dropped :%s",
-			   (netdev)->name);
 }
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
 /**
@@ -875,7 +863,6 @@ void wlan_cfg80211_scan_done(struct net_device *netdev,
  * @netdev: Net device
  * @req : Scan request
  * @aborted : true scan aborted false scan success
- * @osif_priv - OS private structure
  *
  * This function notifies scan done to cfg80211
  *
@@ -883,19 +870,10 @@ void wlan_cfg80211_scan_done(struct net_device *netdev,
  */
 void wlan_cfg80211_scan_done(struct net_device *netdev,
 			     struct cfg80211_scan_request *req,
-			     bool aborted, struct pdev_osif_priv *osif_priv)
+			     bool aborted)
 {
-	bool driver_internal_net_state;
-
-	driver_internal_netdev_state = netdev->flags & IFF_UP;
-	if (osif_priv->osif_check_netdev_state)
-		driver_internal_net_state =
-			osif_priv->osif_check_netdev_state(netdev);
-
-	if (driver_internal_netdev_state)
+	if (netdev->flags & IFF_UP)
 		cfg80211_scan_done(req, aborted);
-	else
-		osif_debug("scan request has been dropped :%s", (netdev)->name);
 }
 #endif
 
@@ -1104,7 +1082,6 @@ static void wlan_cfg80211_scan_done_callback(
 		return;
 
 	pdev = wlan_vdev_get_pdev(vdev);
-	osif_priv = wlan_pdev_get_ospriv(pdev);
 	status = wlan_scan_request_dequeue(
 			pdev, scan_id, &req, &source, &netdev,
 			&scan_start_timestamp);
@@ -1145,7 +1122,7 @@ static void wlan_cfg80211_scan_done_callback(
 	 * scan done event will be posted
 	 */
 	if (NL_SCAN == source)
-		wlan_cfg80211_scan_done(netdev, req, !success, osif_priv);
+		wlan_cfg80211_scan_done(netdev, req, !success);
 	else
 		wlan_vendor_scan_callback(req, !success);
 
@@ -1159,6 +1136,7 @@ static void wlan_cfg80211_scan_done_callback(
 		       util_scan_get_ev_reason_name(event->reason),
 		       event->reason, unique_bss_count);
 allow_suspend:
+	osif_priv = wlan_pdev_get_ospriv(pdev);
 	qdf_mutex_acquire(&osif_priv->osif_scan->scan_req_q_lock);
 	if (qdf_list_empty(&osif_priv->osif_scan->scan_req_q)) {
 		struct wlan_objmgr_psoc *psoc;
@@ -1363,7 +1341,7 @@ void wlan_cfg80211_cleanup_scan_queue(struct wlan_objmgr_pdev *pdev,
 		source = scan_req->source;
 		if (NL_SCAN == source)
 			wlan_cfg80211_scan_done(scan_req->dev, req,
-						aborted, osif_priv);
+						aborted);
 		else
 			wlan_vendor_scan_callback(req, aborted);
 
@@ -1718,10 +1696,10 @@ int wlan_cfg80211_scan(struct wlan_objmgr_vdev *vdev,
 	if (!is_p2p_scan) {
 		if (req->scan_req.scan_random.randomize)
 			wlan_scan_rand_attrs(vdev, request, req);
-		if (ucfg_ie_allowlist_enabled(psoc, vdev) &&
-		    ucfg_copy_ie_allowlist_attrs(psoc,
-						 &req->scan_req.ie_allowlist))
-			req->scan_req.scan_f_en_ie_allowlist_in_probe = true;
+		if (ucfg_ie_whitelist_enabled(psoc, vdev) &&
+		    ucfg_copy_ie_whitelist_attrs(psoc,
+					&req->scan_req.ie_whitelist))
+			req->scan_req.scan_f_en_ie_whitelist_in_probe = true;
 	}
 
 	if (request->flags & NL80211_SCAN_FLAG_FLUSH)
@@ -2199,9 +2177,8 @@ QDF_STATUS  __wlan_cfg80211_unlink_bss_list(struct wiphy *wiphy,
 		osif_info("BSS "QDF_MAC_ADDR_FMT" not found",
 			  QDF_MAC_ADDR_REF(bssid));
 	} else {
-		osif_debug("unlink entry for ssid:" QDF_SSID_FMT " and BSSID " QDF_MAC_ADDR_FMT,
-			   QDF_SSID_REF(ssid_len, ssid),
-			   QDF_MAC_ADDR_REF(bssid));
+		osif_debug("unlink entry for ssid:%.*s and BSSID "QDF_MAC_ADDR_FMT,
+			   ssid_len, ssid, QDF_MAC_ADDR_REF(bssid));
 		cfg80211_unlink_bss(wiphy, bss);
 		wlan_cfg80211_put_bss(wiphy, bss);
 	}
@@ -2217,13 +2194,11 @@ QDF_STATUS  __wlan_cfg80211_unlink_bss_list(struct wiphy *wiphy,
 	 */
 	bss = wlan_cfg80211_get_bss(wiphy, NULL, bssid, NULL, 0);
 	if (!bss) {
-		osif_debug("Hidden bss not found for ssid:" QDF_SSID_FMT " BSSID: " QDF_MAC_ADDR_FMT " sid_len %d",
-			   QDF_SSID_REF(ssid_len, ssid),
-			   QDF_MAC_ADDR_REF(bssid), ssid_len);
+		osif_debug("Hidden bss not found for Ssid:%.*s BSSID: "QDF_MAC_ADDR_FMT" sid_len %d",
+			   ssid_len, ssid, QDF_MAC_ADDR_REF(bssid), ssid_len);
 	} else {
-		osif_debug("unlink entry for Hidden ssid:" QDF_SSID_FMT " and BSSID " QDF_MAC_ADDR_FMT,
-			   QDF_SSID_REF(ssid_len, ssid),
-			   QDF_MAC_ADDR_REF(bssid));
+		osif_debug("unlink entry for Hidden ssid:%.*s and BSSID "QDF_MAC_ADDR_FMT,
+			   ssid_len, ssid, QDF_MAC_ADDR_REF(bssid));
 
 		cfg80211_unlink_bss(wiphy, bss);
 		/* cfg80211_get_bss get bss with ref count so release it */

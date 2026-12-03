@@ -25,7 +25,6 @@
 #include "wlan_mlo_mgr_main.h"
 #include <wlan_mlo_mgr_ap.h>
 #include <wlan_mlo_mgr_peer.h>
-#include <wlan_mlo_mgr_setup.h>
 #include <wlan_cm_public_struct.h>
 #include "wlan_mlo_mgr_msgq.h"
 #include <target_if_mlo_mgr.h>
@@ -40,7 +39,6 @@ static void mlo_global_ctx_deinit(void)
 	if (qdf_list_empty(&mlo_mgr_ctx->ml_dev_list))
 		mlo_err("ML dev list is not empty");
 
-	mlo_setup_deinit();
 	mlo_msgq_free();
 	ml_peerid_lock_destroy(mlo_mgr_ctx);
 	ml_link_lock_destroy(mlo_mgr_ctx);
@@ -76,7 +74,6 @@ static void mlo_global_ctx_init(void)
 	ml_aid_lock_create(mlo_mgr_ctx);
 	mlo_mgr_ctx->mlo_is_force_primary_umac = 0;
 	mlo_msgq_init();
-	mlo_setup_init();
 }
 
 QDF_STATUS wlan_mlo_mgr_psoc_enable(struct wlan_objmgr_psoc *psoc)
@@ -215,7 +212,7 @@ struct wlan_mlo_dev_context *mlo_get_next_mld_ctx(qdf_list_t *ml_list,
 	return mld_next;
 }
 
-struct wlan_mlo_dev_context
+static inline struct wlan_mlo_dev_context
 *wlan_mlo_get_mld_ctx_by_mldaddr(struct qdf_mac_addr *mldaddr)
 {
 	struct wlan_mlo_dev_context *mld_cur;
@@ -249,17 +246,6 @@ struct wlan_mlo_dev_context
 	return NULL;
 }
 
-bool wlan_mlo_is_mld_ctx_exist(struct qdf_mac_addr *mldaddr)
-{
-	struct wlan_mlo_dev_context *mld_ctx = NULL;
-
-	mld_ctx = wlan_mlo_get_mld_ctx_by_mldaddr(mldaddr);
-	if (mld_ctx)
-		return true;
-
-	return false;
-}
-
 static QDF_STATUS mlo_ap_ctx_deinit(struct wlan_mlo_dev_context *ml_dev)
 {
 	wlan_mlo_vdev_aid_mgr_deinit(ml_dev);
@@ -288,96 +274,6 @@ static QDF_STATUS mlo_ap_ctx_init(struct wlan_mlo_dev_context *ml_dev)
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef CONFIG_AP_PLATFORM
-static inline
-QDF_STATUS wlan_mlo_pdev_check(struct wlan_objmgr_pdev *ref_pdev,
-			       struct wlan_objmgr_vdev *vdev)
-{
-	struct wlan_objmgr_pdev *pdev = NULL;
-	struct wlan_objmgr_psoc *psoc = NULL;
-
-	pdev = wlan_vdev_get_pdev(vdev);
-
-	psoc = wlan_pdev_get_psoc(ref_pdev);
-	if (mlo_check_all_pdev_state(psoc, MLO_LINK_SETUP_DONE)) {
-		mlo_err("Pdev link is not in ready state, initial link setup failed");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	if (ref_pdev == pdev) {
-		mlo_err("MLD vdev for this pdev already found, investigate config");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline
-QDF_STATUS mlo_dev_config_check(struct wlan_mlo_dev_context *ml_dev,
-				struct wlan_objmgr_vdev *vdev)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-#else
-static inline
-QDF_STATUS mlo_dev_config_check(struct wlan_mlo_dev_context *ml_dev,
-				struct wlan_objmgr_vdev *vdev)
-{
-	enum QDF_OPMODE opmode = wlan_vdev_mlme_get_opmode(vdev);
-
-	if (wlan_mlo_check_valid_config(ml_dev, wlan_vdev_get_pdev(vdev),
-					opmode) != QDF_STATUS_SUCCESS)
-		return QDF_STATUS_E_FAILURE;
-
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline
-QDF_STATUS wlan_mlo_pdev_check(struct wlan_objmgr_pdev *ref_pdev,
-			       struct wlan_objmgr_vdev *vdev)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
-QDF_STATUS wlan_mlo_check_valid_config(struct wlan_mlo_dev_context *ml_dev,
-				       struct wlan_objmgr_pdev *pdev,
-				       enum QDF_OPMODE opmode)
-{
-	uint32_t id = 0;
-	struct wlan_objmgr_vdev *vdev = NULL;
-
-	if (!ml_dev)
-		return QDF_STATUS_E_FAILURE;
-
-	if (!pdev)
-		return QDF_STATUS_E_FAILURE;
-
-	mlo_dev_lock_acquire(ml_dev);
-	while (id < WLAN_UMAC_MLO_MAX_VDEVS) {
-		vdev = ml_dev->wlan_vdev_list[id];
-		if (vdev) {
-			if (wlan_mlo_pdev_check(pdev, vdev)) {
-				mlo_dev_lock_release(ml_dev);
-				return QDF_STATUS_E_FAILURE;
-			}
-
-			if (wlan_vdev_mlme_get_opmode(vdev) != opmode) {
-				mlo_err("Invalid opmode %d type found expected %d, investigate config",
-					wlan_vdev_mlme_get_opmode(vdev),
-					opmode);
-				mlo_dev_lock_release(ml_dev);
-				return QDF_STATUS_E_FAILURE;
-			}
-		}
-		id++;
-	}
-
-	mlo_dev_lock_release(ml_dev);
-	return QDF_STATUS_SUCCESS;
-}
-
 static QDF_STATUS mlo_dev_ctx_init(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_mlo_dev_context *ml_dev;
@@ -388,18 +284,13 @@ static QDF_STATUS mlo_dev_ctx_init(struct wlan_objmgr_vdev *vdev)
 
 	mld_addr = (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
 	ml_dev = wlan_mlo_get_mld_ctx_by_mldaddr(mld_addr);
-
 	if (ml_dev) {
-		if (mlo_dev_config_check(ml_dev, vdev) != QDF_STATUS_SUCCESS)
-			return QDF_STATUS_E_FAILURE;
-
 		mlo_dev_lock_acquire(ml_dev);
 		while (id < WLAN_UMAC_MLO_MAX_VDEVS) {
 			if (ml_dev->wlan_vdev_list[id]) {
 				id++;
 				continue;
 			}
-
 			ml_dev->wlan_vdev_list[id] = vdev;
 			ml_dev->wlan_vdev_count++;
 			vdev->mlo_dev_ctx = ml_dev;
@@ -426,11 +317,9 @@ static QDF_STATUS mlo_dev_ctx_init(struct wlan_objmgr_vdev *vdev)
 	vdev->mlo_dev_ctx = ml_dev;
 
 	mlo_dev_lock_create(ml_dev);
-	tsf_recalculation_lock_create(ml_dev);
 	if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE) {
 		ml_dev->sta_ctx = qdf_mem_malloc(sizeof(struct wlan_mlo_sta));
 		if (!ml_dev->sta_ctx) {
-			tsf_recalculation_lock_destroy(ml_dev);
 			mlo_dev_lock_destroy(ml_dev);
 			qdf_mem_free(ml_dev);
 			return QDF_STATUS_E_NOMEM;
@@ -438,7 +327,6 @@ static QDF_STATUS mlo_dev_ctx_init(struct wlan_objmgr_vdev *vdev)
 		copied_conn_req_lock_create(ml_dev->sta_ctx);
 	} else if (wlan_vdev_mlme_get_opmode(vdev) == QDF_SAP_MODE) {
 		if (mlo_ap_ctx_init(ml_dev) != QDF_STATUS_SUCCESS) {
-			tsf_recalculation_lock_destroy(ml_dev);
 			mlo_dev_lock_destroy(ml_dev);
 			qdf_mem_free(ml_dev);
 			mlo_err("Failed to allocate memory for ap ctx");
@@ -468,32 +356,26 @@ static QDF_STATUS mlo_dev_ctx_deinit(struct wlan_objmgr_vdev *vdev)
 	mld_addr = (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
 	ml_dev = wlan_mlo_get_mld_ctx_by_mldaddr(mld_addr);
 	if (!ml_dev) {
-		mlo_err("Failed to get MLD dev context by mld addr "QDF_MAC_ADDR_FMT,
-			QDF_MAC_ADDR_REF(mld_addr->bytes));
-		if (!vdev->mlo_dev_ctx) {
-			mlo_err("Failed to get MLD dev context from vdev");
-			return QDF_STATUS_SUCCESS;
+		mlo_err("Failed to get MLD dev context");
+		return QDF_STATUS_SUCCESS;
+	} else {
+		mlo_debug("deleting vdev from MLD device ctx");
+		mlo_dev_lock_acquire(ml_dev);
+		while (id < WLAN_UMAC_MLO_MAX_VDEVS) {
+			if (ml_dev->wlan_vdev_list[id] == vdev) {
+				if (wlan_vdev_mlme_get_opmode(vdev) ==
+								QDF_SAP_MODE)
+					wlan_mlo_vdev_free_aid_mgr(ml_dev,
+								   vdev);
+				ml_dev->wlan_vdev_list[id] = NULL;
+				ml_dev->wlan_vdev_count--;
+				vdev->mlo_dev_ctx = NULL;
+				break;
+			}
+			id++;
 		}
-		ml_dev = vdev->mlo_dev_ctx;
+		mlo_dev_lock_release(ml_dev);
 	}
-
-	mlo_debug("deleting vdev from MLD device ctx "QDF_MAC_ADDR_FMT,
-		  QDF_MAC_ADDR_REF(mld_addr->bytes));
-	mlo_dev_lock_acquire(ml_dev);
-	while (id < WLAN_UMAC_MLO_MAX_VDEVS) {
-		if (ml_dev->wlan_vdev_list[id] == vdev) {
-			if (wlan_vdev_mlme_get_opmode(vdev) ==
-							QDF_SAP_MODE)
-				wlan_mlo_vdev_free_aid_mgr(ml_dev,
-							   vdev);
-			ml_dev->wlan_vdev_list[id] = NULL;
-			ml_dev->wlan_vdev_count--;
-			vdev->mlo_dev_ctx = NULL;
-			break;
-		}
-		id++;
-	}
-	mlo_dev_lock_release(ml_dev);
 
 	ml_link_lock_acquire(g_mlo_ctx);
 	if (!ml_dev->wlan_vdev_count) {
@@ -517,10 +399,6 @@ static QDF_STATUS mlo_dev_ctx_deinit(struct wlan_objmgr_vdev *vdev)
 				}
 				qdf_mem_free(ml_dev->sta_ctx->connect_req);
 			}
-
-			if (ml_dev->sta_ctx->disconn_req)
-				qdf_mem_free(ml_dev->sta_ctx->disconn_req);
-
 			if (ml_dev->sta_ctx->assoc_rsp.ptr)
 				qdf_mem_free(ml_dev->sta_ctx->assoc_rsp.ptr);
 
@@ -531,7 +409,6 @@ static QDF_STATUS mlo_dev_ctx_deinit(struct wlan_objmgr_vdev *vdev)
 		else if (wlan_vdev_mlme_get_opmode(vdev) == QDF_SAP_MODE)
 			qdf_mem_free(ml_dev->ap_ctx);
 
-		tsf_recalculation_lock_destroy(ml_dev);
 		mlo_dev_lock_destroy(ml_dev);
 		qdf_mem_free(ml_dev);
 	}
@@ -587,9 +464,7 @@ QDF_STATUS wlan_mlo_mgr_update_mld_addr(struct qdf_mac_addr *old_mac,
 			QDF_MAC_ADDR_REF(old_mac->bytes));
 		return QDF_STATUS_E_INVAL;
 	}
-	mlo_dev_lock_acquire(ml_dev);
 	qdf_copy_macaddr(&ml_dev->mld_addr, new_mac);
-	mlo_dev_lock_release(ml_dev);
 
 	return QDF_STATUS_SUCCESS;
 }

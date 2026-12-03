@@ -39,11 +39,7 @@
 #define DP_NON_QOS_TID 16
 #define DP_NULL_DATA_TID 17
 
-#ifdef CONFIG_BERYLLIUM
-#define WLAN_CFG_RX_FST_MAX_SEARCH 16
-#else
 #define WLAN_CFG_RX_FST_MAX_SEARCH 2
-#endif
 #define WLAN_CFG_RX_FST_TOEPLITZ_KEYLEN 40
 
 #define INVALID_PDEV_ID 0xFF
@@ -68,8 +64,8 @@
 					  WLAN_CFG_RX_RING_MASK_6)
 
 #define WLAN_CFG_TX_RING_NEAR_FULL_IRQ_MASK (WLAN_CFG_TX_RING_MASK_0 | \
-					     WLAN_CFG_TX_RING_MASK_4 | \
-					     WLAN_CFG_TX_RING_MASK_2)
+					  WLAN_CFG_TX_RING_MASK_6 | \
+					  WLAN_CFG_TX_RING_MASK_7)
 
 #else
 #define WLAN_CFG_RX_NEAR_FULL_IRQ_MASK_1 (WLAN_CFG_RX_RING_MASK_0 |	\
@@ -82,26 +78,18 @@
 					  WLAN_CFG_RX_RING_MASK_6 |	\
 					  WLAN_CFG_RX_RING_MASK_7)
 
-#ifdef QCA_WIFI_KIWI_V2
 #define WLAN_CFG_TX_RING_NEAR_FULL_IRQ_MASK (WLAN_CFG_TX_RING_MASK_0 | \
-					     WLAN_CFG_TX_RING_MASK_4 | \
-					     WLAN_CFG_TX_RING_MASK_2 | \
-					     WLAN_CFG_TX_RING_MASK_5 | \
-					     WLAN_CFG_TX_RING_MASK_6)
-#else /* !QCA_WIFI_KIWI_V2 */
-#define WLAN_CFG_TX_RING_NEAR_FULL_IRQ_MASK (WLAN_CFG_TX_RING_MASK_0 | \
-					     WLAN_CFG_TX_RING_MASK_4 | \
-					     WLAN_CFG_TX_RING_MASK_2 | \
-					     WLAN_CFG_TX_RING_MASK_6 | \
-					     WLAN_CFG_TX_RING_MASK_7)
-#endif /* QCA_WIFI_KIWI_V2 */
+					  WLAN_CFG_TX_RING_MASK_4 | \
+					  WLAN_CFG_TX_RING_MASK_2 | \
+					  WLAN_CFG_TX_RING_MASK_6 | \
+					  WLAN_CFG_TX_RING_MASK_7)
+
 #endif
 #endif
 
 /* Max number of chips that can participate in MLO */
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
 #define WLAN_MAX_MLO_CHIPS 3
-#define WLAN_MAX_MLO_LINKS_PER_SOC 2
 #else
 #define WLAN_MAX_MLO_CHIPS 1
 #endif
@@ -143,7 +131,6 @@ struct wlan_srng_cfg {
  *			allocation request for this device
  * @per_pdev_tx_ring: 0: TCL ring is not mapped per radio
  *		       1: Each TCL ring is mapped to one radio/pdev
- * @num_tx_comp_rings: Number of Tx comp rings supported by device
  * @num_tcl_data_rings: Number of TCL Data rings supported by device
  * @per_pdev_rx_ring: 0: REO ring is not mapped per radio
  *		       1: Each REO ring is mapped to one radio/pdev
@@ -174,10 +161,6 @@ struct wlan_srng_cfg {
  *				mapped to each NAPI/INTR context
  * @int_tx_ring_near_full_irq_mask: Bitmap of Tx completion ring near full
  *				interrupt mapped to each NAPI/INTR context
- * @int_host2txmon_ring_mask: Bitmap of Tx monitor source ring interrupt
- *				mapped to each NAPI/INTR context
- * @int_umac_reset_intr_mask: Bitmap of UMAC reset interrupt mapped to each
- * NAPI/INTR context
  * @int_ce_ring_mask: Bitmap of CE interrupts mapped to each NAPI/Intr context
  * @lro_enabled: enable/disable lro feature
  * @rx_hash: Enable hash based steering of rx packets
@@ -207,8 +190,7 @@ struct wlan_srng_cfg {
  * @reo_cmd_ring: reo cmd ring size
  * @reo_status_ring: reo status ting size
  * @rxdma_refill_ring: rxdma refill ring size
- * @rxdma_refill_lt_disable: rxdma refill low threshold disable
- * @rxdma_err_dst_ring: rxdma error destination ring size
+ * @rxdma_err_dst_ring: rxdma error detination ring size
  * @raw_mode_war: enable/disable raw mode war
  * @enable_data_stall_detection: enable/disable specific data stall detection
  * @disable_intra_bss_fwd: flag to disable intra bss forwarding
@@ -261,23 +243,19 @@ struct wlan_srng_cfg {
  * @tx_rings_grp_bitmap: bitmap of group intr contexts which have
  *  non-zero tx ring mask
  * @mlo_chip_rx_ring_map: map of chip_id to rx ring map
+ * @mlo_chip_default_rx_ring_id: default rx_ring of chip when hash is not found
+ * @lmac_peer_id_msb: value used for hash based routing
  * @vdev_stats_hw_offload_config: HW vdev stats config
  * @vdev_stats_hw_offload_timer: HW vdev stats timer duration
- * @txmon_hw_support: TxMON HW support
  * @num_rxdma_status_rings_per_pdev: Num RXDMA status rings
  * @mpdu_retry_threshold_1: MPDU retry threshold 1 to increment tx bad count
- * @mpdu_retry_threshold_2: MPDU retry threshold 2 to increment tx bad count
- * napi_scale_factor: scaling factor to be used for napi polls
- * @notify_frame_support: flag indicating capability to mark notify frames
- * @is_handle_invalid_decap_type_disabled: flag to indicate if invalid decap type
- *                                         handling is disabled
+ * @mpdu_retry_threshold_1: MPDU retry threshold 2 to increment tx bad count
  */
 struct wlan_cfg_dp_soc_ctxt {
 	int num_int_ctxts;
 	int max_clients;
 	int max_alloc_size;
 	int per_pdev_tx_ring;
-	int num_tx_comp_rings;
 	int num_tcl_data_rings;
 	int num_nss_tcl_data_rings;
 	int per_pdev_rx_ring;
@@ -299,7 +277,6 @@ struct wlan_cfg_dp_soc_ctxt {
 	int int_timer_threshold_other;
 	int int_timer_threshold_mon;
 	int tx_ring_size;
-	int time_control_bp;
 	int tx_comp_ring_size;
 	int tx_comp_ring_size_nss;
 	uint8_t int_tx_ring_mask[WLAN_CFG_INT_NUM_CONTEXTS];
@@ -317,8 +294,6 @@ struct wlan_cfg_dp_soc_ctxt {
 	uint8_t int_rx_ring_near_full_irq_1_mask[WLAN_CFG_INT_NUM_CONTEXTS];
 	uint8_t int_rx_ring_near_full_irq_2_mask[WLAN_CFG_INT_NUM_CONTEXTS];
 	uint8_t int_tx_ring_near_full_irq_mask[WLAN_CFG_INT_NUM_CONTEXTS];
-	uint8_t int_host2txmon_ring_mask[WLAN_CFG_INT_NUM_CONTEXTS];
-	uint8_t int_umac_reset_intr_mask[WLAN_CFG_INT_NUM_CONTEXTS];
 	int hw_macid[MAX_PDEV_CNT];
 	int hw_macid_pdev_id_map[MAX_NUM_LMAC_HW];
 	int base_hw_macid;
@@ -354,7 +329,6 @@ struct wlan_cfg_dp_soc_ctxt {
 	int reo_cmd_ring;
 	int reo_status_ring;
 	int rxdma_refill_ring;
-	bool rxdma_refill_lt_disable;
 	int rxdma_err_dst_ring;
 	uint32_t per_pkt_trace;
 	bool raw_mode_war;
@@ -386,7 +360,6 @@ struct wlan_cfg_dp_soc_ctxt {
 	uint8_t *rx_toeplitz_hash_key;
 	uint8_t pktlog_buffer_size;
 	uint8_t is_rx_fisa_enabled;
-	bool is_rx_fisa_lru_del_enabled;
 	bool is_tso_desc_attach_defer;
 	uint32_t delayed_replenish_entries;
 	uint32_t reo_rings_mapping;
@@ -403,7 +376,6 @@ struct wlan_cfg_dp_soc_ctxt {
 	uint8_t radio1_rx_default_reo;
 	uint8_t radio2_rx_default_reo;
 	bool wow_check_rx_pending_enable;
-	bool jitter_stats_enabled;
 #ifdef IPA_OFFLOAD
 	uint32_t ipa_tx_ring_size;
 	uint32_t ipa_tx_comp_ring_size;
@@ -419,7 +391,6 @@ struct wlan_cfg_dp_soc_ctxt {
 	int reo2ppe_ring;
 	int ppe2tcl_ring;
 	int ppe_release_ring;
-	int ppe_num_tx_desc;
 #endif
 #ifdef WLAN_FEATURE_PKT_CAPTURE_V2
 	uint32_t pkt_capture_mode;
@@ -429,29 +400,18 @@ struct wlan_cfg_dp_soc_ctxt {
 	uint8_t rx_rel_wbm2sw_ring_id;
 	uint32_t tx_rings_grp_bitmap;
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
-	uint8_t mlo_chip_rx_ring_map;
+	uint8_t mlo_chip_rx_ring_map[WLAN_MAX_MLO_CHIPS];
+	uint8_t mlo_chip_default_rx_ring_id[WLAN_MAX_MLO_CHIPS];
+	uint8_t lmac_peer_id_msb[WLAN_MAX_MLO_CHIPS];
 #endif
 #ifdef QCA_VDEV_STATS_HW_OFFLOAD_SUPPORT
 	bool vdev_stats_hw_offload_config;
 	int vdev_stats_hw_offload_timer;
 #endif
 	uint8_t num_rxdma_dst_rings_per_pdev;
-	bool txmon_hw_support;
 	uint8_t num_rxdma_status_rings_per_pdev;
-#ifdef WLAN_TX_PKT_CAPTURE_ENH
-	uint32_t tx_capt_max_mem_allowed;
-#endif
-#ifdef CONFIG_SAWF
-	bool sawf_enabled;
-#endif
-#ifdef CONFIG_SAWF_STATS
-	uint8_t sawf_stats;
-#endif
 	uint8_t mpdu_retry_threshold_1;
 	uint8_t mpdu_retry_threshold_2;
-	uint8_t napi_scale_factor;
-	uint8_t notify_frame_support;
-	bool is_handle_invalid_decap_type_disabled;
 };
 
 /**
@@ -485,11 +445,6 @@ struct wlan_cfg_dp_pdev_ctxt {
  * @num_reo_exception_ring_entries: num of rx exception ring entries
  * @num_tx_desc: num of tx descriptors
  * @num_tx_ext_desc: num of tx ext descriptors
- * @num_reo_dst_ring_entries: Number of entries in REO destination ring
- * @num_rxdma_buf_ring_entries: Number of entries in rxdma buf ring
- * @num_rxdma_refill_ring_entries: Number of entries in rxdma refill ring
- * @num_reo_status_ring_entries: Number of entries in REO status ring
- * @num_mon_status_ring_entries: Number of entries in monitor status ring
  */
 struct wlan_dp_prealloc_cfg {
 	int num_tx_ring_entries;
@@ -499,11 +454,6 @@ struct wlan_dp_prealloc_cfg {
 	int num_reo_exception_ring_entries;
 	int num_tx_desc;
 	int num_tx_ext_desc;
-	int num_reo_dst_ring_entries;
-	int num_rxdma_buf_ring_entries;
-	int num_rxdma_refill_ring_entries;
-	int num_reo_status_ring_entries;
-	int num_mon_status_ring_entries;
 };
 
 /**
@@ -938,16 +888,6 @@ int wlan_cfg_get_ce_ring_mask(struct wlan_cfg_dp_soc_ctxt *wlan_cfg_ctx,
 		int context);
 
 /**
- * wlan_cfg_get_umac_reset_intr_mask() - Get UMAC reset interrupt mask
- * mapped to an interrupt context
- * @wlan_cfg_ctx - Configuration Handle
- * @context - Numerical ID identifying the Interrupt/NAPI context
- *
- * Return: int_umac_reset_intr_mask[context]
- */
-int wlan_cfg_get_umac_reset_intr_mask(struct wlan_cfg_dp_soc_ctxt *cfg,
-				      int context);
-/**
  * wlan_cfg_get_max_clients() - Return maximum number of peers/stations
  *				supported by device
  * @wlan_cfg_ctx - Configuration Handle
@@ -973,14 +913,6 @@ uint32_t wlan_cfg_max_alloc_size(struct wlan_cfg_dp_soc_ctxt *wlan_cfg_ctx);
  * Return: per_pdev_tx_ring
  */
 int wlan_cfg_per_pdev_tx_ring(struct wlan_cfg_dp_soc_ctxt *wlan_cfg_ctx);
-
-/*
- * wlan_cfg_num_tx_comp_rings() - Number of Tx comp rings (HOST mode)
- * @wlan_cfg_ctx
- *
- * Return: num_tx_comp_rings
- */
-int wlan_cfg_num_tx_comp_rings(struct wlan_cfg_dp_soc_ctxt *wlan_cfg_ctx);
 
 /*
  * wlan_cfg_num_tcl_data_rings() - Number of TCL Data rings (HOST mode)
@@ -1380,14 +1312,6 @@ int wlan_cfg_get_p2p_checksum_offload(struct wlan_cfg_dp_soc_ctxt *cfg);
 int wlan_cfg_tx_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg);
 
 /*
- * wlan_cfg_time_control_bp - Get time for interval in bp prints
- * @wlan_cfg_soc_ctx
- *
- * Return: interval time
- */
-int wlan_cfg_time_control_bp(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-/*
  * wlan_cfg_tx_comp_ring_size - Get Tx completion ring size (WBM Ring)
  * @wlan_cfg_soc_ctx
  *
@@ -1522,15 +1446,6 @@ int
 wlan_cfg_get_dp_soc_rxdma_refill_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg);
 
 /*
- * wlan_cfg_get_dp_soc_rxdma_refill_lt_disable - Get RxDMA refill LT status
- * @wlan_cfg_soc_ctx
- *
- * Return: true if Low threshold disable else false
- */
-bool
-wlan_cfg_get_dp_soc_rxdma_refill_lt_disable(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-/*
  * wlan_cfg_get_dp_soc_rxdma_err_dst_ring_size - Get rxdma dst ring size
  * @wlan_cfg_soc_ctx
  *
@@ -1558,9 +1473,9 @@ int
 wlan_cfg_get_dp_soc_rx_sw_desc_num(struct wlan_cfg_dp_soc_ctxt *cfg);
 
 /*
- * wlan_cfg_get_dp_caps - Get dp capabilities
+ * wlan_cfg_get_dp_caps - Get dp capablities
  * @wlan_cfg_soc_ctx
- * @dp_caps: enum for dp capabilities
+ * @dp_caps: enum for dp capablities
  *
  * Return: bool if a dp capabilities is enabled
  */
@@ -1738,16 +1653,6 @@ void wlan_cfg_fill_interrupt_mask(struct wlan_cfg_dp_soc_ctxt *wlan_cfg_ctx,
 bool wlan_cfg_is_rx_fisa_enabled(struct wlan_cfg_dp_soc_ctxt *cfg);
 
 /**
- * wlan_cfg_is_rx_fisa_lru_del_enabled() - Get Rx FISA LRU del enabled flag
- *
- *
- * @cfg: soc configuration context
- *
- * Return: true if enabled, false otherwise.
- */
-bool wlan_cfg_is_rx_fisa_lru_del_enabled(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-/**
  * wlan_cfg_is_rx_buffer_pool_enabled() - Get RX buffer pool enabled flag
  *
  *
@@ -1796,18 +1701,6 @@ wlan_cfg_set_peer_ext_stats(struct wlan_cfg_dp_soc_ctxt *cfg,
 			    bool val);
 
 /**
- * wlan_cfg_set_peer_jitter_stats() - set peer jitter stats
- *
- * @wlan_cfg_dp_soc_ctxt: soc configuration context
- * @val: Flag value read from INI
- *
- * Return: bool
- */
-void
-wlan_cfg_set_peer_jitter_stats(struct wlan_cfg_dp_soc_ctxt *cfg,
-			       bool val);
-
-/**
  * wlan_cfg_is_peer_ext_stats_enabled() - Check if peer extended
  *                                        stats are enabled
  *
@@ -1817,16 +1710,6 @@ wlan_cfg_set_peer_jitter_stats(struct wlan_cfg_dp_soc_ctxt *cfg,
  */
 bool
 wlan_cfg_is_peer_ext_stats_enabled(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-/**
- * wlan_cfg_is_peer_jitter_stats_enabled() - check if jitter stats are enabled
- *
- * @wlan_cfg_dp_soc_ctxt: soc configuration context
- *
- * Return: bool
- */
-bool
-wlan_cfg_is_peer_jitter_stats_enabled(struct wlan_cfg_dp_soc_ctxt *cfg);
 
 /**
  * wlan_cfg_is_poll_mode_enabled() - Check if poll mode is enabled
@@ -1999,45 +1882,6 @@ wlan_cfg_get_dp_soc_ppe2tcl_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg);
  */
 int
 wlan_cfg_get_dp_soc_ppe_release_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-/*
- * wlan_cfg_get_dp_soc_ppe_num_tx_desc() - Number of ppeds tx Descriptors
- * @wlan_cfg_ctx - Configuration Handle
- *
- * Return: num_tx_desc
- */
-int
-wlan_cfg_get_dp_soc_ppe_num_tx_desc(struct wlan_cfg_dp_soc_ctxt *cfg);
-#else
-static inline bool
-wlan_cfg_get_dp_soc_is_ppe_enabled(struct wlan_cfg_dp_soc_ctxt *cfg)
-{
-	return false;
-}
-
-static inline int
-wlan_cfg_get_dp_soc_reo2ppe_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg)
-{
-	return 0;
-}
-
-static inline int
-wlan_cfg_get_dp_soc_ppe2tcl_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg)
-{
-	return 0;
-}
-
-static inline int
-wlan_cfg_get_dp_soc_ppe_release_ring_size(struct wlan_cfg_dp_soc_ctxt *cfg)
-{
-	return 0;
-}
-
-static inline int
-wlan_cfg_get_dp_soc_ppe_num_tx_desc(struct wlan_cfg_dp_soc_ctxt *cfg)
-{
-	return 0;
-}
 #endif
 
 /**
@@ -2149,124 +1993,38 @@ wlan_cfg_get_vdev_stats_hw_offload_config(struct wlan_cfg_dp_soc_ctxt *cfg);
  */
 int wlan_cfg_get_vdev_stats_hw_offload_timer(struct wlan_cfg_dp_soc_ctxt *cfg);
 
-/**
- * wlan_cfg_set_sawf_config() - Set SAWF config enable/disable
- * @cfg: config context
- * @value: value to be set
- *
- * Return: none
- */
-void
-wlan_cfg_set_sawf_config(struct wlan_cfg_dp_soc_ctxt *cfg, bool value);
-
-/**
- * wlan_cfg_get_sawf_config() - Get SAWF config enable/disable
- * @cfg: config context
- *
- * Return: true or false
- */
-bool
-wlan_cfg_get_sawf_config(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-/**
- * wlan_cfg_set_sawf_stats_config() - Set SAWF stats config
- * @cfg: config context
- * @value: value to be set
- *
- * Return: void
- */
-void
-wlan_cfg_set_sawf_stats_config(struct wlan_cfg_dp_soc_ctxt *cfg, uint8_t value);
-
-/**
- * wlan_cfg_get_sawf_stats_config() - Get SAWF stats config
- * @cfg: config context
- *
- * Return: value for sawf_stats_config
- */
-uint8_t
-wlan_cfg_get_sawf_stats_config(struct wlan_cfg_dp_soc_ctxt *cfg);
-
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
 /**
- * wlan_cfg_mlo_rx_ring_map_get() - get rx ring map
+ * wlan_cfg_mlo_rx_ring_map_get_by_chip_id() - get rx ring map
  * @cfg: soc configuration context
+ * @chip_id: mlo_chip_id
  *
  * Return: rx_ring_map
  */
 uint8_t
-wlan_cfg_mlo_rx_ring_map_get(struct wlan_cfg_dp_soc_ctxt *cfg);
-#endif
-
-/*
- * wlan_cfg_set_host2txmon_ring_mask() - Set host2txmon ring
- *                               interrupt mask mapped to an interrupt context
- * @wlan_cfg_ctx - Configuration Handle
- *
- * Return: None
- */
-void wlan_cfg_set_host2txmon_ring_mask(struct wlan_cfg_dp_soc_ctxt *cfg,
-				       int context, int mask);
-/**
- * wlan_cfg_get_host2txmon_ring_mask() - Return host2txmon ring
- *                               interrupt mask mapped to an interrupt context
- * @wlan_cfg_ctx - Configuration Handle
- * @context - Numerical ID identifying the Interrupt/NAPI context
- *
- * Return: int_host2txmon_ring_mask[context]
- */
-int wlan_cfg_get_host2txmon_ring_mask(struct wlan_cfg_dp_soc_ctxt *cfg,
-				      int context);
-/**
- * wlan_cfg_set_txmon_hw_support () - Set txmon hw support
- * @cfg:  Configuration Handle
- * @txmon_hw_support: value to set
- *
- * Return: None
- */
-void wlan_cfg_set_txmon_hw_support(struct wlan_cfg_dp_soc_ctxt *cfg,
-				   bool txmon_hw_support);
+wlan_cfg_mlo_rx_ring_map_get_by_chip_id(struct wlan_cfg_dp_soc_ctxt *cfg,
+					uint8_t chip_id);
 
 /**
- * wlan_cfg_get_txmon_hw_support () - Get txmon hw support
- * @cfg:  Configuration Handle
- *
- * Return: txmon_hw_support
- */
-bool wlan_cfg_get_txmon_hw_support(struct wlan_cfg_dp_soc_ctxt *cfg);
-
-#ifdef WLAN_TX_PKT_CAPTURE_ENH
-/*
- * wlan_cfg_get_tx_capt_max_mem - Get max memory allowed for TX capture feature
- * @wlan_cfg_soc_ctx
- *
- * Return: user given size in bytes
- */
-static inline int
-wlan_cfg_get_tx_capt_max_mem(struct wlan_cfg_dp_soc_ctxt *cfg)
-{
-	return cfg->tx_capt_max_mem_allowed;
-}
-#endif /* WLAN_TX_PKT_CAPTURE_ENH */
-
-/**
- * wlan_cfg_get_napi_scale_factor() - Get napi scale factor
- *
- *
+ * wlan_cfg_mlo_default_rx_ring_get_by_chip_id() - get default RX ring
  * @cfg: soc configuration context
+ * @chip_id: mlo_chip_id
  *
- * Return: napi scale factor
+ * Return: default rx ring
  */
-uint8_t wlan_cfg_get_napi_scale_factor(struct wlan_cfg_dp_soc_ctxt *cfg);
+uint8_t
+wlan_cfg_mlo_default_rx_ring_get_by_chip_id(struct wlan_cfg_dp_soc_ctxt *cfg,
+					    uint8_t chip_id);
 
 /**
- * wlan_cfg_soc_update_tgt_params() - Update band specific params
- * @wlan_cfg_ctx - SOC cfg context
- * @ctrl_obj - PSOC object
+ * wlan_cfg_mlo_lmac_peer_id_msb_get_by_chip_id() - get chip's lmac_peer_id_msb
+ * @cfg: soc configuration context
+ * @chip_id: mlo_chip_id
  *
- * Return: void
+ * Return: lmac_peer_id_msb
  */
-void
-wlan_cfg_soc_update_tgt_params(struct wlan_cfg_dp_soc_ctxt *wlan_cfg_ctx,
-			       struct cdp_ctrl_objmgr_psoc *ctrl_obj);
+uint8_t
+wlan_cfg_mlo_lmac_peer_id_msb_get_by_chip_id(struct wlan_cfg_dp_soc_ctxt *cfg,
+					     uint8_t chip_id);
+#endif
 #endif /*__WLAN_CFG_H*/

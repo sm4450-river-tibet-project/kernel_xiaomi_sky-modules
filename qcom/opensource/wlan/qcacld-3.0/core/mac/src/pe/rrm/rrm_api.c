@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -277,7 +277,9 @@ rrm_process_link_measurement_request(struct mac_context *mac,
 		ap_pwr_constraint = mlme_obj->reg_tpc_obj.ap_constraint_power;
 		mlme_obj->reg_tpc_obj.ap_constraint_power =
 				pLinkReq->MaxTxPower.maxTxPower;
-		lim_calculate_tpc(mac, pe_session, true, 0, false);
+		/* Set is_power_constraint_abs to true to calculate tpc power */
+		mlme_obj->reg_tpc_obj.is_power_constraint_abs = true;
+		lim_calculate_tpc(mac, pe_session);
 
 		LinkReport.txPower =
 			mlme_obj->reg_tpc_obj.chan_power_info[0].tx_power;
@@ -626,13 +628,11 @@ rrm_process_beacon_report_req(struct mac_context *mac,
 
 	measDuration = pBeaconReq->measurement_request.Beacon.meas_duration;
 
-	pe_nofl_info("RX: [802.11 BCN_RPT] seq:%d SSID:" QDF_SSID_FMT " BSSID:" QDF_MAC_ADDR_FMT " Token:%d op_class:%d ch:%d meas_mode:%d meas_duration:%d max_dur: %d sign: %d max_meas_dur: %d",
+	pe_nofl_info("RX: [802.11 BCN_RPT] seq:%d SSID:%.*s BSSID:"QDF_MAC_ADDR_FMT" Token:%d op_class:%d ch:%d meas_mode:%d meas_duration:%d max_dur: %d sign: %d max_meas_dur: %d",
 		     mac->rrm.rrmPEContext.prev_rrm_report_seq_num,
-		     QDF_SSID_REF(
-			pBeaconReq->measurement_request.Beacon.SSID.num_ssid,
-			pBeaconReq->measurement_request.Beacon.SSID.ssid),
-		     QDF_MAC_ADDR_REF(
-			pBeaconReq->measurement_request.Beacon.BSSID),
+		     pBeaconReq->measurement_request.Beacon.SSID.num_ssid,
+		     pBeaconReq->measurement_request.Beacon.SSID.ssid,
+		     QDF_MAC_ADDR_REF(pBeaconReq->measurement_request.Beacon.BSSID),
 		     pBeaconReq->measurement_token,
 		     pBeaconReq->measurement_request.Beacon.regClass,
 		     pBeaconReq->measurement_request.Beacon.channel,
@@ -935,6 +935,7 @@ rrm_fill_beacon_ies(struct mac_context *mac, uint8_t *pIes,
 	return rem_len;
 }
 
+#define RRM_MAX_NUM_MEASUREMENT_REPORT 8
 /**
  * rrm_process_beacon_report_xmit() - create a rrm action frame
  * @mac_ctx: Global pointer to MAC context
@@ -962,9 +963,9 @@ rrm_process_beacon_report_xmit(struct mac_context *mac_ctx,
 	uint16_t offset = 0;
 	uint8_t frag_id = 0;
 	uint8_t num_frames, num_reports_in_frame, final_measurement_index;
-	uint32_t populated_beacon_report_size = 0;
+	uint32_t populated_beacon_report_size = 0, dot11_meas_rpt_size = 0;
 	uint32_t max_reports_in_frame = 0;
-	uint32_t radio_meas_rpt_size = 0, dot11_meas_rpt_size = 0;
+	uint32_t radio_meas_rpt_size = 0;
 	bool is_last_measurement_frame;
 
 
@@ -1150,12 +1151,16 @@ rrm_process_beacon_report_xmit(struct mac_context *mac_ctx,
 			num_frames++;
 
 		/* Calculate num of maximum mgmt reports per frame */
-		dot11_meas_rpt_size = sizeof(tDot11fRadioMeasurementReport);
+		dot11_meas_rpt_size =
+			sizeof(tDot11fIEMeasurementReport) +
+			qdf_offsetof(tDot11fRadioMeasurementReport,
+				     MeasurementReport);
 		max_reports_in_frame = MAX_MGMT_MPDU_LEN / dot11_meas_rpt_size;
 
 		for (j = 0; j < num_frames; j++) {
-			num_reports_in_frame = QDF_MIN((i - report_index),
-						max_reports_in_frame);
+			num_reports_in_frame = QDF_MIN(i - report_index,
+						       QDF_MIN(max_reports_in_frame,
+							       RRM_MAX_NUM_MEASUREMENT_REPORT));
 
 			final_measurement_index =
 				mac_ctx->rrm.rrmPEContext.num_active_request;

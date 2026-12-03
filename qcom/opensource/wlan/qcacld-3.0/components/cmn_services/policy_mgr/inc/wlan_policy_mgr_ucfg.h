@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -21,7 +21,7 @@
 #include "wlan_objmgr_psoc_obj.h"
 #include "wlan_objmgr_global_obj.h"
 #include "qdf_status.h"
-#include "wlan_policy_mgr_public_struct.h"
+
 
 /**
  * ucfg_policy_mgr_psoc_open() - This API sets CFGs to policy manager context
@@ -62,25 +62,6 @@ QDF_STATUS ucfg_policy_mgr_get_mcc_scc_switch(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 #endif //FEATURE_WLAN_MCC_TO_SCC_SWITCH
-
-/**
- * ucfg_policy_mgr_get_radio_combinations() - Query the supported radio
- * combinations
- * @psoc: soc object
- * @comb: combination buffer
- * @comb_max: max combination number can be saved to comb buffer
- * @comb_num: returned combination number
- *
- * This function returns the radio combination information supported by target.
- *
- * Return: QDF_STATUS_SUCCESS if query successfully
- */
-QDF_STATUS
-ucfg_policy_mgr_get_radio_combinations(struct wlan_objmgr_psoc *psoc,
-				       struct radio_combination *comb,
-				       uint32_t comb_max,
-				       uint32_t *comb_num);
-
 /**
  * ucfg_policy_mgr_get_sys_pref() - to get system preference
  * @psoc: pointer to psoc
@@ -222,19 +203,6 @@ ucfg_policy_mgr_get_allow_mcc_go_diff_bi(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS ucfg_policy_mgr_get_dual_mac_feature(struct wlan_objmgr_psoc *psoc,
 						uint8_t *dual_mac_feature);
-
-/**
- * ucfg_policy_mgr_get_dual_sta_feature() - to find out if DUAL STA feature is
- *					    enabled
- * @psoc: pointer to psoc
- *
- * This API is used to find out whether dual sta specific feature is enabled
- * or not.
- *
- * Return: true if feature is enabled, otherwise false.
- */
-bool ucfg_policy_mgr_get_dual_sta_feature(struct wlan_objmgr_psoc *psoc);
-
 /**
  * ucfg_policy_mgr_get_force_1x1() - to find out if 1x1 connection is enforced
  *
@@ -247,35 +215,6 @@ bool ucfg_policy_mgr_get_dual_sta_feature(struct wlan_objmgr_psoc *psoc);
  */
 QDF_STATUS ucfg_policy_mgr_get_force_1x1(struct wlan_objmgr_psoc *psoc,
 					 uint8_t *force_1x1);
-
-/**
- * ucfg_policy_mgr_get_max_conc_cxns() - to get configured max concurrent active
- * connection count
- *
- * @psoc: pointer to psoc
- *
- * This API is used to query the configured max concurrent active connection
- * count.
- *
- * Return: max active connection count
- */
-uint32_t ucfg_policy_mgr_get_max_conc_cxns(struct wlan_objmgr_psoc *psoc);
-
-/**
- * ucfg_policy_mgr_set_max_conc_cxns() - to set supported max concurrent active
- * connection count to policy mgr
- *
- * @psoc: pointer to psoc
- * @max_conc_cxns: max active connection count
- *
- * This API is used to update the max concurrent active connection
- * count to policy mgr
- *
- * Return: QDF_STATUS_SUCCESS if set successfully
- */
-QDF_STATUS ucfg_policy_mgr_set_max_conc_cxns(struct wlan_objmgr_psoc *psoc,
-					     uint32_t max_conc_cxns);
-
 /**
  * ucfg_policy_mgr_get_sta_sap_scc_on_dfs_chnl() - to find out if STA and SAP
  *						   SCC is allowed on DFS channel
@@ -385,4 +324,27 @@ ucfg_policy_mgr_get_indoor_chnl_marking(struct wlan_objmgr_psoc *psoc,
 
 bool
 ucfg_policy_mgr_get_sta_sap_scc_on_indoor_chnl(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_policy_mgr_is_fw_supports_dbs() - to check whether FW supports DBS or
+ * not
+ * @psoc: pointer to psoc
+ *
+ * Return: true if DBS is supported else false
+ */
+bool ucfg_policy_mgr_is_fw_supports_dbs(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_policy_mgr_get_dbs_hw_modes() - to get the DBS HW modes
+ *
+ * @psoc: pointer to psoc
+ * @one_by_one_dbs: 1x1 DBS capability of HW
+ * @two_by_two_dbs: 2x2 DBS capability of HW
+ *
+ * Return: Failure in case of error otherwise success
+ */
+QDF_STATUS ucfg_policy_mgr_get_dbs_hw_modes(struct wlan_objmgr_psoc *psoc,
+					    bool *one_by_one_dbs,
+					    bool *two_by_two_dbs);
+
 #endif //__WLAN_POLICY_MGR_UCFG

@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  *
  * Permission to use, copy, modify, and/or distribute this software for
@@ -357,22 +356,6 @@ static QDF_STATUS tgt_if_regulatory_unregister_master_list_handler(
 }
 
 #ifdef CONFIG_BAND_6GHZ
-#ifdef CONFIG_REG_CLIENT
-/**
- * tgt_mem_free_fcc_rules() - Free regulatory fcc rules
- * @reg_info: Pointer to regulatory info
- *
- */
-static void tgt_reg_mem_free_fcc_rules(struct cur_regulatory_info *reg_info)
-{
-	qdf_mem_free(reg_info->fcc_rules_ptr);
-}
-#else
-static void tgt_reg_mem_free_fcc_rules(struct cur_regulatory_info *reg_info)
-{
-}
-#endif
-
 /**
  * tgt_reg_chan_list_ext_update_handler() - Extended channel list update handler
  * @handle: scn handle
@@ -449,7 +432,6 @@ static int tgt_reg_chan_list_ext_update_handler(ol_scn_t handle,
 clean:
 	qdf_mem_free(reg_info->reg_rules_2g_ptr);
 	qdf_mem_free(reg_info->reg_rules_5g_ptr);
-	tgt_reg_mem_free_fcc_rules(reg_info);
 
 	for (i = 0; i < REG_CURRENT_MAX_AP_TYPE; i++) {
 		qdf_mem_free(reg_info->reg_rules_6g_ap_ptr[i]);
@@ -911,7 +893,6 @@ static void
 tgt_if_register_afc_callback(struct wlan_lmac_if_reg_tx_ops *reg_ops)
 {
 	reg_ops->send_afc_ind = tgt_if_regulatory_send_afc_cmd;
-	reg_ops->reg_get_min_psd = NULL;
 }
 #else
 static void
@@ -1048,144 +1029,6 @@ tgt_if_regulatory_is_upper_6g_edge_ch_disabled(struct wlan_objmgr_psoc *psoc)
 }
 #endif
 
-#if defined(CONFIG_AFC_SUPPORT)
-QDF_STATUS
-target_if_reg_set_afc_dev_type(struct wlan_objmgr_psoc *psoc,
-			       struct target_psoc_info *tgt_hdl)
-{
-	struct wlan_lmac_if_reg_rx_ops *reg_rx_ops;
-	struct tgt_info *info;
-
-	if (!tgt_hdl) {
-		target_if_err("target_psoc_info is null");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	reg_rx_ops = target_if_regulatory_get_rx_ops(psoc);
-	if (!reg_rx_ops) {
-		target_if_err("reg_rx_ops is NULL");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	info = (&tgt_hdl->info);
-
-	if (reg_rx_ops->reg_set_afc_dev_type)
-		reg_rx_ops->reg_set_afc_dev_type(
-			psoc,
-			info->service_ext2_param.afc_dev_type);
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-target_if_reg_get_afc_dev_type(struct wlan_objmgr_psoc *psoc,
-			       enum reg_afc_dev_deploy_type *reg_afc_dev_type)
-{
-	struct wlan_lmac_if_reg_rx_ops *reg_rx_ops;
-
-	reg_rx_ops = target_if_regulatory_get_rx_ops(psoc);
-	if (!reg_rx_ops) {
-		target_if_err("reg_rx_ops is NULL");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	if (reg_rx_ops->reg_get_afc_dev_type)
-		reg_rx_ops->reg_get_afc_dev_type(
-			psoc,
-			reg_afc_dev_type);
-
-	return QDF_STATUS_SUCCESS;
-}
-
-/**
- * tgt_if_regulatory_is_eirp_preferred_support() - Check if FW prefers EIRP
- * support for TPC power command.
- *
- * @psoc: Pointer to psoc
- *
- * Return: true if FW prefers EIRP format for TPC, else false
- */
-static bool
-target_if_regulatory_is_eirp_preferred_support(struct wlan_objmgr_psoc *psoc)
-{
-	wmi_unified_t wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
-
-	if (!wmi_handle)
-		return false;
-
-	return wmi_service_enabled(wmi_handle,
-				   wmi_service_eirp_preferred_support);
-}
-
-QDF_STATUS
-target_if_set_regulatory_eirp_preferred_support(struct wlan_objmgr_psoc *psoc)
-{
-	struct wlan_lmac_if_reg_rx_ops *reg_rx_ops;
-
-	reg_rx_ops = target_if_regulatory_get_rx_ops(psoc);
-	if (!reg_rx_ops) {
-		target_if_err("reg_rx_ops is NULL");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	if (reg_rx_ops->reg_set_eirp_preferred_support)
-		reg_rx_ops->reg_set_eirp_preferred_support(
-			psoc,
-			target_if_regulatory_is_eirp_preferred_support(psoc));
-
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
-/**
- * tgt_if_reg_is_chip_11be_cap() - Finds out if the hardware is capable
- * of 11BE. The capability bit is read from mac_phy_cap populated by the
- * FW per pdev.
- * @psoc: Pointer to psoc
- * @phy_id: phy_id
- *
- * Return: True if chip is 11BE capable, false otherwise.
- */
-#ifdef WLAN_FEATURE_11BE
-static bool tgt_if_reg_is_chip_11be_cap(struct wlan_objmgr_psoc *psoc,
-					uint16_t phy_id)
-{
-	struct wlan_psoc_host_mac_phy_caps *mac_phy_cap_arr, *mac_phy_cap;
-	struct target_psoc_info *tgt_hdl;
-	uint8_t pdev_id;
-	struct wlan_lmac_if_reg_tx_ops *reg_tx_ops;
-
-	reg_tx_ops = target_if_regulatory_get_tx_ops(psoc);
-
-	if (!reg_tx_ops) {
-		target_if_err("reg_tx_ops is NULL");
-		return false;
-	}
-
-	if (reg_tx_ops->get_pdev_id_from_phy_id)
-		reg_tx_ops->get_pdev_id_from_phy_id(psoc, phy_id, &pdev_id);
-	else
-		pdev_id = phy_id;
-
-	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
-	if (tgt_hdl) {
-		mac_phy_cap_arr = target_psoc_get_mac_phy_cap(tgt_hdl);
-		if (!mac_phy_cap_arr)
-			return false;
-		mac_phy_cap = &mac_phy_cap_arr[pdev_id];
-		if (mac_phy_cap && mac_phy_cap->supports_11be)
-			return true;
-	}
-	return false;
-}
-#else
-static bool tgt_if_reg_is_chip_11be_cap(struct wlan_objmgr_psoc *psoc,
-					uint16_t phy_id)
-{
-	return false;
-}
-#endif
-
 QDF_STATUS target_if_register_regulatory_tx_ops(
 		struct wlan_lmac_if_tx_ops *tx_ops)
 {
@@ -1241,11 +1084,7 @@ QDF_STATUS target_if_register_regulatory_tx_ops(
 
 	reg_ops->set_tpc_power = tgt_if_regulatory_set_tpc_power;
 
-	reg_ops->get_opclass_tbl_idx = NULL;
-
 	tgt_if_register_afc_callback(reg_ops);
-
-	reg_ops->is_chip_11be = tgt_if_reg_is_chip_11be_cap;
 
 	return QDF_STATUS_SUCCESS;
 }

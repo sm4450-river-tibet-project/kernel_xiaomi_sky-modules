@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -22,6 +22,9 @@
 #include <qdf_atomic.h>
 #include <qdf_module.h>
 #include <qdf_platform.h>
+#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
+#include "hif_main.h"
+#endif
 
 struct sched_qdf_mc_timer_cb_wrapper {
 	qdf_mc_timer_callback_t timer_callback;
@@ -89,7 +92,8 @@ static void scheduler_watchdog_timeout(void *arg)
 	if (qdf_atomic_test_bit(MC_SHUTDOWN_EVENT_MASK, &sched->sch_event_flag))
 		return;
 
-	SCHED_DEBUG_PANIC("Going down for Scheduler Watchdog Bite!");
+	sched_err("Triggering self recovery on sheduler timeout");
+	qdf_trigger_self_recovery(NULL, QDF_SCHED_TIMEOUT);
 }
 
 QDF_STATUS scheduler_enable(void)
@@ -270,7 +274,7 @@ QDF_STATUS scheduler_post_msg_by_priority(uint32_t qid,
 		sched_err("Src_id/Dest_id invalid, cannot post message");
 		return QDF_STATUS_E_FAILURE;
 	}
-	/* Target_If is a special message queue in phase 3 convergence because
+	/* Target_If is a special message queue in phase 3 convergence beacause
 	 * its used by both legacy WMA and as well as new UMAC components which
 	 * directly populate callback handlers in message body.
 	 * 1) WMA legacy messages should not have callback
@@ -295,7 +299,7 @@ QDF_STATUS scheduler_post_msg_by_priority(uint32_t qid,
 	}
 
 	if (!sched_ctx->queue_ctx.scheduler_msg_process_fn[qidx]) {
-		sched_err("callback not registered for qid[%d]", que_id);
+		QDF_DEBUG_PANIC("callback not registered for qid[%d]", que_id);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -422,7 +426,7 @@ QDF_STATUS scheduler_target_if_mq_handler(struct scheduler_msg *msg)
 
 	target_if_msg_handler = msg->callback;
 
-	/* Target_If is a special message queue in phase 3 convergence because
+	/* Target_If is a special message queue in phase 3 convergence beacause
 	 * its used by both legacy WMA and as well as new UMAC components. New
 	 * UMAC components directly pass their message handlers as callback in
 	 * message body.
@@ -664,13 +668,6 @@ void scheduler_mc_timer_callback(qdf_mc_timer_t *timer)
 	if (!timer)
 		return;
 
-	/*
-	 * Save the jiffies value in a per-timer context in qdf_mc_timer_t.
-	 * It will help the debugger to know the exact time at which the host
-	 * stops/expiry of the QDF timer.
-	 */
-	timer->timer_end_jiffies = jiffies;
-
 	qdf_spin_lock_irqsave(&timer->platform_info.spinlock);
 
 	switch (timer->state) {
@@ -795,3 +792,48 @@ QDF_STATUS scheduler_post_message_debug(QDF_MODULE_ID src_id,
 }
 
 qdf_export_symbol(scheduler_post_message_debug);
+
+#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
+void scheduler_perfd_clear_cpumask(void)
+{
+	qdf_cpu_mask new_mask;
+	struct scheduler_ctx *sched_ctx = scheduler_get_context();
+
+	if (!sched_ctx || !sched_ctx->sch_thread) {
+		sched_err("Failed to get scheduler thread context");
+		return;
+	}
+
+	qdf_cpumask_clear(&new_mask);
+	qdf_cpumask_setall(&new_mask);
+	qdf_thread_set_cpus_allowed_mask(sched_ctx->sch_thread, &new_mask);
+}
+
+void scheduler_perfd_set_cpumask(void)
+{
+	unsigned int cpus;
+	int package_id;
+	char new_mask_str[10];
+	qdf_cpu_mask new_mask;
+	int perf_cpu_cluster = hif_get_perf_cluster_bitmap();
+	struct scheduler_ctx *sched_ctx = scheduler_get_context();
+
+	if (!sched_ctx || !sched_ctx->sch_thread) {
+		sched_err("Failed to get scheduler thread context");
+		return;
+	}
+
+	qdf_cpumask_clear(&new_mask);
+	qdf_for_each_online_cpu(cpus) {
+		package_id = qdf_topology_physical_package_id(cpus);
+		if (package_id >= 0 &&
+		    QDF_HAS_PARAM(perf_cpu_cluster, package_id))
+			qdf_cpumask_set_cpu(cpus, &new_mask);
+	}
+
+	qdf_thread_set_cpus_allowed_mask(sched_ctx->sch_thread, &new_mask);
+
+	qdf_thread_cpumap_print_to_pagebuf(false, new_mask_str, &new_mask);
+	sched_debug("Set scheduler thread CPU mask : %s", new_mask_str);
+}
+#endif

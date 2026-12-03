@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -92,13 +92,11 @@
 #define QCN9000_DEVICE_ID (0x1104)
 #define QCN9224_DEVICE_ID (0x1109)
 #define QCN6122_DEVICE_ID (0xFFFB)
-#define QCN9160_DEVICE_ID (0xFFF8)
 #define QCA6390_EMULATION_DEVICE_ID (0x0108)
 #define QCA6390_DEVICE_ID (0x1101)
 /* TODO: change IDs for HastingsPrime */
 #define QCA6490_EMULATION_DEVICE_ID (0x010a)
 #define QCA6490_DEVICE_ID (0x1103)
-#define MANGO_DEVICE_ID (0x110a)
 
 /* TODO: change IDs for Moselle */
 #define QCA6750_EMULATION_DEVICE_ID (0x010c)
@@ -107,11 +105,17 @@
 /* TODO: change IDs for Hamilton */
 #define KIWI_DEVICE_ID (0x1107)
 
+/*TODO: change IDs for Evros */
+#define WCN6450_DEVICE_ID (0x1108)
+
 #define ADRASTEA_DEVICE_ID_P2_E12 (0x7021)
 #define AR9887_DEVICE_ID    (0x0050)
 #define AR900B_DEVICE_ID    (0x0040)
 #define QCA9984_DEVICE_ID   (0x0046)
 #define QCA9888_DEVICE_ID   (0x0056)
+#ifndef IPQ4019_DEVICE_ID
+#define IPQ4019_DEVICE_ID   (0x12ef)
+#endif
 #define QCA8074_DEVICE_ID   (0xffff) /* Todo: replace this with
 					actual number once available.
 					currently defining this to 0xffff for
@@ -120,7 +124,6 @@
 #define QCA6018_DEVICE_ID (0xfffd) /* Todo: replace this with actual number */
 #define QCA5018_DEVICE_ID (0xfffc) /* Todo: replace this with actual number */
 #define QCA9574_DEVICE_ID (0xfffa)
-#define QCA5332_DEVICE_ID (0xfff9)
 /* Genoa */
 #define QCN7605_DEVICE_ID  (0x1102) /* Genoa PCIe device ID*/
 #define QCN7605_COMPOSITE  (0x9901)
@@ -186,6 +189,7 @@ struct hif_latency_detect {
 #if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)
 
 #define HIF_CE_MAX_LATEST_HIST 2
+#define HIF_CE_MAX_LATEST_EVTS 2
 
 struct latest_evt_history {
 	uint64_t irq_entry_ts;
@@ -207,7 +211,7 @@ struct ce_desc_hist {
 	uint32_t hist_index;
 	uint32_t hist_id;
 	void *hist_ev[CE_COUNT_MAX];
-	struct latest_evt_history latest_evt[HIF_CE_MAX_LATEST_HIST];
+	struct latest_evt_history latest_evts[HIF_CE_MAX_LATEST_HIST][HIF_CE_MAX_LATEST_EVTS];
 };
 
 void hif_record_latest_evt(struct ce_desc_hist *ce_hist,
@@ -226,31 +230,12 @@ struct hif_cfg {
 	uint8_t ce_status_ring_batch_count_threshold;
 };
 
-#ifdef DP_UMAC_HW_RESET_SUPPORT
-/**
- * struct hif_umac_reset_ctx - UMAC HW reset context at HIF layer
- * @intr_tq: Tasklet structure
- * @cb_handler: Callback handler
- * @cb_ctx: Argument to be passed to @cb_handler
- * @os_irq: Interrupt number for this IRQ
- * @irq_configured: Whether the IRQ has been configured
- */
-struct hif_umac_reset_ctx {
-	struct tasklet_struct intr_tq;
-	int (*cb_handler)(void *cb_ctx);
-	void *cb_ctx;
-	uint32_t os_irq;
-	bool irq_configured;
-};
-#endif
-
 struct hif_softc {
 	struct hif_opaque_softc osc;
 	struct hif_config_info hif_config;
 	struct hif_target_info target_info;
 	void __iomem *mem;
 	void __iomem *mem_ce;
-	void __iomem *mem_cmem;
 	enum qdf_bus_type bus_type;
 	struct hif_bus_ops bus_ops;
 	void *ce_id_to_state[CE_COUNT_MAX];
@@ -334,7 +319,8 @@ struct hif_softc {
 #ifdef HIF_CE_LOG_INFO
 	qdf_notif_block hif_recovery_notifier;
 #endif
-#ifdef HIF_CPU_PERF_AFFINE_MASK
+#if defined(HIF_CPU_PERF_AFFINE_MASK) || \
+    defined(FEATURE_ENABLE_CE_DP_IRQ_AFFINE)
 	/* The CPU hotplug event registration handle */
 	struct qdf_cpuhp_handler *cpuhp_event_handle;
 #endif
@@ -350,9 +336,6 @@ struct hif_softc {
 #ifdef HIF_DETECTION_LATENCY_ENABLE
 	struct hif_latency_detect latency_detect;
 #endif
-#ifdef FEATURE_RUNTIME_PM
-	qdf_runtime_lock_t prevent_linkdown_lock;
-#endif
 #ifdef SYSTEM_PM_CHECK
 	qdf_atomic_t sys_pm_state;
 #endif
@@ -364,10 +347,19 @@ struct hif_softc {
 	uint64_t cmem_start;
 	/* CMEM size target reserved */
 	uint64_t cmem_size;
-#ifdef DP_UMAC_HW_RESET_SUPPORT
-	struct hif_umac_reset_ctx umac_reset_ctx;
-#endif
 };
+
+#if defined(NUM_SOC_PERF_CLUSTER) && (NUM_SOC_PERF_CLUSTER > 1)
+static inline uint16_t hif_get_perf_cluster_bitmap(void)
+{
+	return (BIT(CPU_CLUSTER_TYPE_PERF) | BIT(CPU_CLUSTER_TYPE_PERF2));
+}
+#else /* NUM_SOC_PERF_CLUSTER > 1 */
+static inline uint16_t hif_get_perf_cluster_bitmap(void)
+{
+	return BIT(CPU_CLUSTER_TYPE_PERF);
+}
+#endif /* NUM_SOC_PERF_CLUSTER > 1 */
 
 static inline
 void *hif_get_hal_handle(struct hif_opaque_softc *hif_hdl)
@@ -495,6 +487,10 @@ QDF_STATUS hif_bus_open(struct hif_softc *ol_sc,
 QDF_STATUS hif_enable_bus(struct hif_softc *ol_sc, struct device *dev,
 	void *bdev, const struct hif_bus_id *bid, enum hif_enable_type type);
 void hif_disable_bus(struct hif_softc *scn);
+#ifdef FEATURE_RUNTIME_PM
+struct hif_runtime_pm_ctx *hif_bus_get_rpm_ctx(struct hif_softc *hif_sc);
+struct device *hif_bus_get_dev(struct hif_softc *hif_sc);
+#endif
 void hif_bus_prevent_linkdown(struct hif_softc *scn, bool flag);
 int hif_bus_get_context_size(enum qdf_bus_type bus_type);
 void hif_read_phy_mem_base(struct hif_softc *scn, qdf_dma_addr_t *bar_value);
@@ -585,8 +581,14 @@ static inline void hif_usb_ramdump_handler(struct hif_opaque_softc *scn) {}
  */
 irqreturn_t hif_wake_interrupt_handler(int irq, void *context);
 
-#ifdef HIF_SNOC
+#if defined(HIF_SNOC)
 bool hif_is_target_register_access_allowed(struct hif_softc *hif_sc);
+#elif defined(HIF_IPCI)
+static inline bool
+hif_is_target_register_access_allowed(struct hif_softc *hif_sc)
+{
+	return !(hif_sc->recovery);
+}
 #else
 static inline
 bool hif_is_target_register_access_allowed(struct hif_softc *hif_sc)
@@ -603,20 +605,10 @@ void hif_uninit_rri_on_ddr(struct hif_softc *scn) {}
 #endif
 void hif_cleanup_static_buf_to_target(struct hif_softc *scn);
 
-#ifdef FEATURE_RUNTIME_PM
-/**
- * hif_runtime_prevent_linkdown() - prevent or allow a runtime pm from occurring
- * @scn: hif context
- * @is_get: prevent linkdown if true otherwise allow
- *
- * this api should only be called as part of bus prevent linkdown
- */
-void hif_runtime_prevent_linkdown(struct hif_softc *scn, bool is_get);
-#else
-static inline
-void hif_runtime_prevent_linkdown(struct hif_softc *scn, bool is_get)
-{
-}
+#ifdef HIF_HAL_REG_ACCESS_SUPPORT
+void hif_reg_window_write(struct hif_softc *scn,
+			  uint32_t offset, uint32_t value);
+uint32_t hif_reg_window_read(struct hif_softc *scn, uint32_t offset);
 #endif
 
 #endif /* __HIF_MAIN_H__ */

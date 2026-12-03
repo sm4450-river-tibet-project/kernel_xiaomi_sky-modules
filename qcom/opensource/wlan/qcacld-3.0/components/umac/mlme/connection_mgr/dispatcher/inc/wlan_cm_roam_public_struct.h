@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -25,7 +26,7 @@
 #include "wlan_objmgr_cmn.h"
 #include "reg_services_public_struct.h"
 #include "wlan_cm_bss_score_param.h"
-#include "wlan_dlm_public_struct.h"
+#include "wlan_blm_public_struct.h"
 #include "wmi_unified_param.h"
 #include "wmi_unified_sta_param.h"
 #include "wlan_cm_public_struct.h"
@@ -66,7 +67,7 @@
 #define REASON_ROAM_SET_SSID_ALLOWED                26
 #define REASON_ROAM_SET_FAVORED_BSSID               27
 #define REASON_ROAM_GOOD_RSSI_CHANGED               28
-#define REASON_ROAM_SET_DENYLIST_BSSID              29
+#define REASON_ROAM_SET_BLACKLIST_BSSID             29
 #define REASON_ROAM_SCAN_HI_RSSI_MAXCOUNT_CHANGED   30
 #define REASON_ROAM_SCAN_HI_RSSI_DELTA_CHANGED      31
 #define REASON_ROAM_SCAN_HI_RSSI_DELAY_CHANGED      32
@@ -211,21 +212,6 @@ enum roam_trigger_sub_reason {
 };
 
 /**
- * enum roam_stats_scan_type  - Roam scan type defines
- * @ROAM_STATS_SCAN_TYPE_PARTIAL: Partial scan
- * @ROAM_STATS_SCAN_TYPE_FULL: Full scan
- * @ROAM_STATS_SCAN_TYPE_NO_SCAN: No roam scan was triggered. This is generally
- * used in BTM events to indicate BTM frame exchange logs.
- * @ROAM_STATS_SCAN_TYPE_HIGHER_BAND: Higher band roam scan
- */
-enum roam_stats_scan_type {
-	ROAM_STATS_SCAN_TYPE_PARTIAL = 0,
-	ROAM_STATS_SCAN_TYPE_FULL = 1,
-	ROAM_STATS_SCAN_TYPE_NO_SCAN = 2,
-	ROAM_STATS_SCAN_TYPE_HIGHER_BAND = 3,
-};
-
-/**
  * enum wlan_roam_frame_subtype - Roam frame subtypes
  * @ROAM_FRAME_SUBTYPE_M1: EAPOL M1 Frame
  * @ROAM_FRAME_SUBTYPE_M2: EAPOL M2 Frame
@@ -290,10 +276,10 @@ struct rso_cfg_params {
 	uint32_t neighbor_scan_min_period;
 	struct rso_chan_info specific_chan_info;
 	uint8_t neighbor_lookup_threshold;
+	uint8_t next_rssi_threshold;
 	int8_t rssi_thresh_offset_5g;
 	uint32_t min_chan_scan_time;
 	uint32_t max_chan_scan_time;
-	uint32_t passive_max_chan_time;
 	uint16_t neighbor_results_refresh_period;
 	uint16_t empty_scan_refresh_period;
 	uint8_t opportunistic_threshold_diff;
@@ -308,12 +294,14 @@ struct rso_cfg_params {
 	uint32_t full_roam_scan_period;
 	bool enable_scoring_for_roam;
 	uint8_t roam_rssi_diff;
+	uint8_t roam_rssi_diff_6ghz;
 	uint8_t bg_rssi_threshold;
 	uint16_t roam_scan_home_away_time;
 	uint8_t roam_scan_n_probes;
 	uint32_t roam_scan_inactivity_time;
 	uint32_t roam_inactive_data_packet_count;
 	uint32_t roam_scan_period_after_inactivity;
+	uint8_t roam_rssi_delta_6ghz_to_non_6ghz;
 };
 
 /**
@@ -486,7 +474,7 @@ struct owe_transition_mode_info {
  * ROAM_TRIGGER_REASON_PER, ROAM_TRIGGER_REASON_BMISS
  * @cfg_param: per vdev config params
  * @assoc_ie: assoc IE
- * @prev_ap_bcn_ie: last connected AP ie
+ * @prev_ap_bcn_ie: last connetced AP ie
  * @occupied_chan_lst: occupied channel list
  * @roam_candidate_count: candidate count
  * @is_ese_assoc: is ese assoc
@@ -509,6 +497,11 @@ struct owe_transition_mode_info {
  * @lost_link_rssi: lost link RSSI
  * @roam_sync_frame_ind: roam sync frame ind
  * @roam_band_bitmask: This allows the driver to roam within this band
+ * @roam_invoke_source: roam invoke source
+ * @roam_invoke_bssid: mac address used for roam invoke
+ * @is_forced_roaming: bool value indicating if its forced roaming
+ * @rso_rsn_caps: rsn caps with global user MFP which can be used for
+ *                cross-AKM roaming
  */
 struct rso_config {
 #ifdef WLAN_FEATURE_HOST_ROAM
@@ -555,6 +548,10 @@ struct rso_config {
 	int32_t lost_link_rssi;
 	struct roam_synch_frame_ind roam_sync_frame_ind;
 	uint32_t roam_band_bitmask;
+	enum wlan_cm_source roam_invoke_source;
+	struct qdf_mac_addr roam_invoke_bssid;
+	bool is_forced_roaming;
+	uint16_t rso_rsn_caps;
 };
 
 /**
@@ -575,7 +572,7 @@ enum sta_roam_policy_dfs_mode {
  * struct rso_roam_policy_params - sta roam policy params for station
  * @dfs_mode: tell is DFS channels needs to be skipped while scanning
  * @skip_unsafe_channels: tells if unsafe channels needs to be skip in scanning
- * @sap_operating_band: Operating band for SAP
+ * @sap_operating_band: Opearting band for SAP
  */
 struct rso_roam_policy_params {
 	enum sta_roam_policy_dfs_mode dfs_mode;
@@ -589,10 +586,10 @@ struct rso_roam_policy_params {
 /**
  * struct rso_params - global RSO params
  * @num_ssid_allowed_list: The number of SSID profiles that are
- *                         in the Allowlist. When roaming, we
+ *                         in the Whitelist. When roaming, we
  *                         consider the BSSID's with this SSID
  *                         also for roaming apart from the connected one's
- * @ssid_allowed_list: Allowlist SSID's
+ * @ssid_allowed_list: Whitelist SSID's
  * @num_bssid_favored: Number of BSSID's which have a preference over others
  * @bssid_favored: Favorable BSSID's
  * @bssid_favored_factor: RSSI to be added to this BSSID to prefer it
@@ -607,6 +604,7 @@ struct rso_roam_policy_params {
  * @drop_factor_5g: Penalty factor
  * @max_raise_rssi_5g: Maximum amount of Boost that can added
  * @is_fils_roaming_supported: fils roaming supported
+ * @roam_scan_control: roam scan control
  * @policy_params: roam policy params
  * @neighbor_report_offload: neighbor report offload params
  */
@@ -626,6 +624,7 @@ struct rso_config_params {
 	int max_raise_rssi_5g;
 	uint8_t cat_rssi_offset;
 	bool is_fils_roaming_supported;
+	bool roam_scan_control;
 	struct rso_roam_policy_params policy_params;
 	struct cm_roam_neighbor_report_offload_params neighbor_report_offload;
 };
@@ -644,9 +643,10 @@ struct rso_config_params {
  * @NEIGHBOR_SCAN_PERIOD: neighbour scan period
  * @ROAM_CONFIG_ENABLE: Roam config enable
  * @ROAM_PREFERRED_CHAN: preferred channel list
- * @ROAM_SPECIFIC_CHAN: specific channel list
+ * @ROAM_SPECIFIC_CHAN: spedific channel list
  * @ROAM_RSSI_DIFF: rssi diff
  * @NEIGHBOUR_LOOKUP_THRESHOLD: lookup threshold
+ * @NEXT_RSSI_THRESHOLD: Next roam can trigger rssi threshold
  * @SCAN_N_PROBE: scan n probe
  * @SCAN_HOME_AWAY: scan and away
  * @NEIGHBOUR_SCAN_REFRESH_PERIOD: scan refresh
@@ -659,6 +659,8 @@ struct rso_config_params {
  * @MBO_OCE_ENABLED_AP: MBO/OCE enabled network
  * @LOST_LINK_RSSI: lost link RSSI
  * @ROAM_BAND: Allowed band for roaming in FW
+ * @ROAM_RSSI_DIFF_6GHZ: roam rssi diff for 6 GHz AP
+ * @ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ: roam rssi diff for Non 6 GHz AP
  */
 enum roam_cfg_param {
 	RSSI_CHANGE_THRESHOLD,
@@ -675,6 +677,7 @@ enum roam_cfg_param {
 	ROAM_SPECIFIC_CHAN,
 	ROAM_RSSI_DIFF,
 	NEIGHBOUR_LOOKUP_THRESHOLD,
+	NEXT_RSSI_THRESHOLD,
 	SCAN_N_PROBE,
 	SCAN_HOME_AWAY,
 	NEIGHBOUR_SCAN_REFRESH_PERIOD,
@@ -689,11 +692,13 @@ enum roam_cfg_param {
 	LOST_LINK_RSSI,
 	ROAM_BAND,
 	HI_RSSI_SCAN_RSSI_DELTA,
+	ROAM_RSSI_DIFF_6GHZ,
+	ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ,
 };
 
 /**
  * enum roam_offload_init_flags  - Flags sent in Roam offload initialization.
- * @WLAN_ROAM_FW_OFFLOAD_ENABLE: Init roaming module at firmware
+ * @WLAN_ROAM_FW_OFFLOAD_ENABLE: Init roaming module at firwmare
  * @WLAN_ROAM_BMISS_FINAL_SCAN_ENABLE: Enable partial scan after final beacon
  * miss event at firmware
  * @WLAN_ROAM_SKIP_EAPOL_4WAY_HANDSHAKE: Disable 4 Way-HS offload to firmware
@@ -753,8 +758,8 @@ struct wlan_cm_roam_vendor_btm_params {
  * struct ap_profile - Structure ap profile to match candidate
  * @flags: flags
  * @rssi_threshold: the value of the the candidate AP should higher by this
- *                  threshold than the rssi of the currently associated AP
- * @ssid: ssid value to be matched
+ *                  threshold than the rssi of the currrently associated AP
+ * @ssid: ssid vlaue to be matched
  * @rsn_authmode: security params to be matched
  * @rsn_ucastcipherset: unicast cipher set
  * @rsn_mcastcipherset: mcast/group cipher set
@@ -1019,16 +1024,16 @@ struct wlan_roam_mawc_params {
  *                                  parameters
  * @op_bitmap: bitmap to determine reason of roaming
  * @vdev_id: vdev id
- * @num_bssid_deny_list: The number of BSSID's that we should avoid
- *                        connecting to. It is like a denylist of BSSID's.
- * @num_ssid_allow_list: The number of SSID profiles that are in the
- *                       Allowlist. When roaming, we consider the BSSID's with
+ * @num_bssid_black_list: The number of BSSID's that we should avoid
+ *                        connecting to. It is like a blacklist of BSSID's.
+ * @num_ssid_white_list: The number of SSID profiles that are in the
+ *                       Whitelist. When roaming, we consider the BSSID's with
  *                       this SSID also for roaming apart from the connected
  *                       one's
  * @num_bssid_preferred_list: Number of BSSID's which have a preference over
  *                            others
- * @bssid_avoid_list: Denylist SSID's
- * @ssid_allowed_list: Allowlist SSID's
+ * @bssid_avoid_list: Blacklist SSID's
+ * @ssid_allowed_list: Whitelist SSID's
  * @bssid_favored: Favorable BSSID's
  * @bssid_favored_factor: RSSI to be added to this BSSID to prefer it
  * @lca_disallow_config_present: LCA [Last Connected AP] disallow config
@@ -1040,8 +1045,8 @@ struct wlan_roam_mawc_params {
  *                             AP's, in units of db
  * @num_disallowed_aps: How many APs the target should maintain in its LCA
  *                      list
- * @delta_rssi: (dB units) when AB in RSSI denylist improved by at least
- *              delta_rssi,it will be removed from denylist
+ * @delta_rssi: (dB units) when AB in RSSI blacklist improved by at least
+ *              delta_rssi,it will be removed from blacklist
  *
  * This structure holds all the key parameters related to
  * initial connection and roaming connections.
@@ -1050,8 +1055,8 @@ struct wlan_roam_mawc_params {
 struct roam_scan_filter_params {
 	uint32_t op_bitmap;
 	uint8_t vdev_id;
-	uint32_t num_bssid_deny_list;
-	uint32_t num_ssid_allow_list;
+	uint32_t num_bssid_black_list;
+	uint32_t num_ssid_white_list;
 	uint32_t num_bssid_preferred_list;
 	struct qdf_mac_addr bssid_avoid_list[MAX_BSSID_AVOID_LIST];
 	struct wlan_ssid ssid_allowed_list[MAX_SSID_ALLOWED_LIST];
@@ -1148,9 +1153,6 @@ struct wlan_roam_11k_offload_params {
  * @bss_load_threshold: BSS load threshold after which roam scan should trigger
  * @bss_load_sample_time: Time duration in milliseconds for which the bss load
  * trigger needs to be enabled
- * @rssi_threshold_6ghz: RSSI threshold of the current connected AP below which
- * roam should be triggered if bss load threshold exceeds the configured value.
- * This value is applicable only when we are connected in 6GHz band.
  * @rssi_threshold_5ghz: RSSI threshold of the current connected AP below which
  * roam should be triggered if bss load threshold exceeds the configured value.
  * This value is applicable only when we are connected in 5GHz band.
@@ -1162,7 +1164,6 @@ struct wlan_roam_bss_load_config {
 	uint32_t vdev_id;
 	uint32_t bss_load_threshold;
 	uint32_t bss_load_sample_time;
-	int32_t rssi_threshold_6ghz;
 	int32_t rssi_threshold_5ghz;
 	int32_t rssi_threshold_24ghz;
 };
@@ -1176,18 +1177,6 @@ struct roam_disable_cfg {
 	uint8_t vdev_id;
 	uint8_t cfg;
 };
-
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-/**
- * struct vendor_handoff_cfg - vendor handoff command params
- * @vdev_id: vdev for which host sends vendor handoff command
- * @param_id:  parameter id
- */
-struct vendor_handoff_cfg {
-	uint32_t vdev_id;
-	uint32_t param_id;
-};
-#endif
 
 /**
  * struct wlan_roam_disconnect_params - Emergency deauth/disconnect roam params
@@ -1314,11 +1303,11 @@ struct wlan_roam_fils_params {
  * one VDEV is active
  * @max_rest_time: max rest time in msec on the BSS channel,only valid if
  * at least one VDEV is active
- * @probe_spacing_time: time in msec between 2 consecutive probe requests with
+ * @probe_spacing_time: time in msec between 2 consequetive probe requests with
  * in a set
  * @probe_delay: delay in msec before sending first probe request after
  * switching to a channel
- * @repeat_probe_time: time in msec between 2 consecutive probe requests within
+ * @repeat_probe_time: time in msec between 2 consequetive probe requests within
  * a set
  * @max_scan_time: maximum time in msec allowed for scan
  * @idle_time: data inactivity time in msec on bss channel that will be used by
@@ -1555,6 +1544,19 @@ struct wlan_roam_scan_offload_params {
 };
 
 /**
+ * enum wlan_roam_offload_scan_rssi_flags - Flags for roam scan RSSI threshold
+ * params, this enums will be used in flags param of the structure
+ * wlan_roam_offload_scan_rssi_params
+ * @ROAM_SCAN_RSSI_THRESHOLD_INVALID_FLAG: invalid flag
+ * @ROAM_SCAN_RSSI_THRESHOLD_FLAG_ROAM_HI_RSSI_EN_ON_5G: enable high RSSI roam
+ * trigger support to roam from 5 GHz to 6 GHz band
+ */
+enum wlan_roam_offload_scan_rssi_flags {
+	ROAM_SCAN_RSSI_THRESHOLD_INVALID_FLAG,
+	ROAM_SCAN_RSSI_THRESHOLD_FLAG_ROAM_HI_RSSI_EN_ON_5G = BIT(0),
+};
+
+/**
  * struct wlan_roam_offload_scan_rssi_params - structure containing
  *              parameters for roam offload scan based on RSSI
  * @rssi_thresh: rssi threshold
@@ -1589,6 +1591,7 @@ struct wlan_roam_scan_offload_params {
  *                                  roam
  * @roam_data_rssi_threshold: Bad data RSSI threshold to roam
  * @rx_data_inactivity_time: Rx duration to check data RSSI
+ * @flags: Flags for roam scan RSSI threshold params
  */
 struct wlan_roam_offload_scan_rssi_params {
 	int8_t rssi_thresh;
@@ -1620,6 +1623,7 @@ struct wlan_roam_offload_scan_rssi_params {
 	uint32_t roam_data_rssi_threshold_triggers;
 	int32_t roam_data_rssi_threshold;
 	uint32_t rx_data_inactivity_time;
+	uint32_t flags;
 };
 
 /**
@@ -1632,18 +1636,6 @@ struct wlan_roam_beacon_miss_cnt {
 	uint32_t vdev_id;
 	uint8_t roam_bmiss_first_bcnt;
 	uint8_t roam_bmiss_final_bcnt;
-};
-
-/**
- * struct wlan_roam_bmiss_timeout - roam beacon miss timeout
- * @vdev_id: vdev id
- * @bmiss_timeout_onwakeup : timeout on wakeup in seconds
- * @bmiss_timeout_onsleep : timeout on sleep in seconds
- */
-struct wlan_roam_bmiss_timeout {
-	uint32_t vdev_id;
-	uint8_t bmiss_timeout_onwakeup;
-	uint8_t bmiss_timeout_onsleep;
 };
 
 /**
@@ -1735,31 +1727,11 @@ enum roam_rt_stats_params {
 	ROAM_RT_STATS_SUSPEND_MODE_ENABLE,
 };
 
-/*
- * struct wlan_roam_mlo_config - Roam MLO config parameters
- * @vdev_id: VDEV id
- * @partner_link_addr: Assigned link address which can be used as self
- *  link addr when vdev is not created
- * @support_link_num: Configure max number of link mlo connection supports.
- *  Invalid value or 0 will use max supported value by fw.
- * @support_link_band: Configure the band bitmap of mlo connection supports
- *  Bit 0: 2G band support if 1
- *  Bit 1: 5G band support if 1
- *  Bit 2: 6G band support if 1
- */
-struct wlan_roam_mlo_config {
-	uint8_t vdev_id;
-	struct qdf_mac_addr partner_link_addr;
-	uint32_t support_link_num;
-	uint32_t support_link_band;
-};
-
 /**
  * struct wlan_roam_start_config - structure containing parameters for
  * roam start config
  * @rssi_params: roam scan rssi threshold parameters
  * @beacon_miss_cnt: roam beacon miss count parameters
- * @bmiss_timeout: roam consecutive beaconloss timeout parameters
  * @reason_vsie_enable: roam reason vsie enable parameters
  * @roam_triggers: roam triggers parameters
  * @scan_period_params: roam scan period parameters
@@ -1774,12 +1746,19 @@ struct wlan_roam_mlo_config {
  * @disconnect_params: disconnect params
  * @idle_params: idle params
  * @wlan_roam_rt_stats_config: roam events stats config
- * @roam_mlo_params: roam mlo config params
+ * @wlan_roam_ho_delay_config: roam HO delay value
+ * @wlan_exclude_rm_partial_scan_freq: Include/exclude the channels in roam full
+ * scan that are already scanned as part of partial scan.
+ * @wlan_roam_full_scan_6ghz_on_disc: Include the 6 GHz channels in roam full
+ * scan only on prior discovery of any 6 GHz support in the environment.
+ * @wlan_roam_rssi_diff_6ghz: This value is used as to how better the RSSI of
+ * the new/roamable 6GHz AP should be for roaming.
+ * @wlan_roam_rssi_delta_6ghz_to_non_6ghz: This value is used as to how better
+ * the RSSI of the new/roamable non 6GHz AP should be for roaming.
  */
 struct wlan_roam_start_config {
 	struct wlan_roam_offload_scan_rssi_params rssi_params;
 	struct wlan_roam_beacon_miss_cnt beacon_miss_cnt;
-	struct wlan_roam_bmiss_timeout bmiss_timeout;
 	struct wlan_roam_reason_vsie_enable reason_vsie_enable;
 	struct wlan_roam_triggers roam_triggers;
 	struct wlan_roam_scan_period_params scan_period_params;
@@ -1795,7 +1774,11 @@ struct wlan_roam_start_config {
 	struct wlan_roam_disconnect_params disconnect_params;
 	struct wlan_roam_idle_params idle_params;
 	uint8_t wlan_roam_rt_stats_config;
-	struct wlan_roam_mlo_config roam_mlo_params;
+	uint16_t wlan_roam_ho_delay_config;
+	uint8_t wlan_exclude_rm_partial_scan_freq;
+	uint8_t wlan_roam_full_scan_6ghz_on_disc;
+	uint8_t wlan_roam_rssi_diff_6ghz;
+	uint8_t wlan_roam_rssi_delta_6ghz_to_non_6ghz;
 	/* other wmi cmd structures */
 };
 
@@ -1834,7 +1817,6 @@ struct wlan_roam_stop_config {
  * struct wlan_roam_update_config - structure containing parameters for
  * roam update config
  * @beacon_miss_cnt: roam beacon miss count parameters
- * @bmiss_timeout: roam scan bmiss timeout parameters
  * @scan_filter_params: roam scan filter parameters
  * @scan_period_params: roam scan period parameters
  * @rssi_change_params: roam scan rssi change parameters
@@ -1846,10 +1828,18 @@ struct wlan_roam_stop_config {
  * @idle_params: idle params
  * @roam_triggers: roam triggers parameters
  * @wlan_roam_rt_stats_config: roam events stats config
+ * @wlan_roam_ho_delay_config: roam HO delay value
+ * @wlan_exclude_rm_partial_scan_freq: Include/exclude the channels in roam full
+ * scan that are already scanned as part of partial scan.
+ * @wlan_roam_full_scan_6ghz_on_disc: Include the 6 GHz channels in roam full
+ * scan only on prior discovery of any 6 GHz support in the environment.
+ * @wlan_roam_rssi_diff_6ghz: This value is used as to how better the RSSI of
+ * the new/roamable 6GHz AP should be for roaming.
+ * @wlan_roam_rssi_delta_6ghz_to_non_6ghz: This value is used as to how better
+ * the RSSI of the new/roamable non 6GHz AP should be for roaming.
  */
 struct wlan_roam_update_config {
 	struct wlan_roam_beacon_miss_cnt beacon_miss_cnt;
-	struct wlan_roam_bmiss_timeout bmiss_timeout;
 	struct wlan_roam_scan_filter_params scan_filter_params;
 	struct wlan_roam_scan_period_params scan_period_params;
 	struct wlan_roam_rssi_change_params rssi_change_params;
@@ -1861,6 +1851,11 @@ struct wlan_roam_update_config {
 	struct wlan_roam_idle_params idle_params;
 	struct wlan_roam_triggers roam_triggers;
 	uint8_t wlan_roam_rt_stats_config;
+	uint16_t wlan_roam_ho_delay_config;
+	uint8_t wlan_exclude_rm_partial_scan_freq;
+	uint8_t wlan_roam_full_scan_6ghz_on_disc;
+	uint8_t wlan_roam_rssi_diff_6ghz;
+	uint8_t wlan_roam_rssi_delta_6ghz_to_non_6ghz;
 };
 
 #if defined(WLAN_FEATURE_HOST_ROAM) || defined(WLAN_FEATURE_ROAM_OFFLOAD)
@@ -1918,8 +1913,8 @@ struct roam_btm_response_data {
  *  struct roam_initial_data - Roam initial related data
  *  @present:                Flag to check if the roam btm_rsp tlv is present
  *  @roam_full_scan_count:   Roam full scan count
- *  @rssi_th:                RSSI threshold
- *  @cu_th:                  Channel utilization threshold
+ *  @rssi_th:                RSSI threhold
+ *  @cu_th:                  Channel utilization threhold
  *  @fw_cancel_timer_bitmap: FW timers, which are getting cancelled
  */
 struct roam_initial_data {
@@ -1991,8 +1986,6 @@ enum roam_rt_stats_type {
  * applicable only for tx frames
  * @rssi: Frame rssi
  * @retry_count: Frame retry count
- * @assoc_id: Association id received in the association response/
- * reassociation response frame
  */
 struct roam_frame_info {
 	bool present;
@@ -2007,7 +2000,6 @@ struct roam_frame_info {
 	uint16_t status_code;
 	int32_t rssi;
 	uint16_t retry_count;
-	uint16_t assoc_id;
 };
 
 /**
@@ -2052,7 +2044,7 @@ struct set_pcl_req {
  * @target_bssid: target mac address
  * @ch_freq: channel frequency
  * @frame_len: frame length, includs mac header, fixed params and ies
- * @frame_buf: buffer containing probe response or beacon
+ * @frame_buf: buffer contaning probe response or beacon
  * @is_same_bssid: flag to indicate if roaming is requested for same bssid
  * @forced_roaming: Roam to any bssid in any ch (here bssid & ch is not given)
  */
@@ -2144,35 +2136,35 @@ enum roam_reason {
 };
 
 /*
- * struct roam_denylist_timeout - BTM denylist entry
- * @bssid: bssid that is to be denylisted
- * @timeout: time duration for which the bssid is denylisted
+ * struct roam_blacklist_timeout - BTM blacklist entry
+ * @bssid: bssid that is to be blacklisted
+ * @timeout: time duration for which the bssid is blacklisted
  * @received_time: boot timestamp at which the firmware event was received
- * @rssi: rssi value for which the bssid is denylisted
- * @reject_reason: reason to add the BSSID to DLM
+ * @rssi: rssi value for which the bssid is blacklisted
+ * @reject_reason: reason to add the BSSID to BLM
  * @original_timeout: original timeout sent by the AP
- * @source: Source of adding the BSSID to DLM
+ * @source: Source of adding the BSSID to BLM
  */
-struct roam_denylist_timeout {
+struct roam_blacklist_timeout {
 	struct qdf_mac_addr bssid;
 	uint32_t timeout;
 	qdf_time_t received_time;
 	int32_t rssi;
-	enum dlm_reject_ap_reason reject_reason;
+	enum blm_reject_ap_reason reject_reason;
 	uint32_t original_timeout;
-	enum dlm_reject_ap_source source;
+	enum blm_reject_ap_source source;
 };
 
 /*
- * struct roam_denylist_event - Denylist event entries destination structure
+ * struct roam_blacklist_event - Blacklist event entries destination structure
  * @vdev_id: vdev id
  * @num_entries: total entries sent over the event
- * @roam_denylist: denylist details
+ * @roam_blacklist: blacklist details
  */
-struct roam_denylist_event {
+struct roam_blacklist_event {
 	uint8_t vdev_id;
 	uint32_t num_entries;
-	struct roam_denylist_timeout roam_denylist[];
+	struct roam_blacklist_timeout roam_blacklist[];
 };
 
 /*
@@ -2296,13 +2288,11 @@ struct roam_stats_event {
 /*
  * struct auth_offload_event - offload data carried by roam event
  * @vdev_id: vdev id
- * @ap_bssid: SAE authentication offload AP MAC Address
- * @ta: SAE authentication offload Tx MAC Address
+ * @ap_bssid: SAE authentication offload MAC Addess
  */
 struct auth_offload_event {
 	uint8_t vdev_id;
 	struct qdf_mac_addr ap_bssid;
-	struct qdf_mac_addr ta;
 };
 
 /*
@@ -2331,8 +2321,15 @@ struct roam_pmkid_req_event {
  * @send_roam_abort: send roam abort
  * @send_roam_disable_config: send roam disable config
  * @send_roam_rt_stats_config: Send roam events vendor command param value to FW
- * @send_roam_linkspeed_state: Send roam link speed good/poor state to FW
- * @send_roam_vendor_handoff_config: send vendor handoff config command to FW
+ * @send_roam_ho_delay_config: Send roam Hand-off delay value to FW
+ * @send_exclude_rm_partial_scan_freq: Include/exclude the channels in roam full
+ * scan that are already scanned as part of partial scan.
+ * @send_roam_full_scan_6ghz_on_disc: Include the 6 GHz channels in roam full
+ * scan only on prior discovery of any 6 GHz support in the environment.
+ * @send_roam_scan_offload_rssi_params: Set the RSSI parameters for roam
+ * offload scan
+ * @send_roam_idle_trigger: Send roam idle params to FW
+ * @send_roam_frequencies: send roam frequencies to FW
  */
 struct wlan_cm_roam_tx_ops {
 	QDF_STATUS (*send_vdev_set_pcl_cmd)(struct wlan_objmgr_vdev *vdev,
@@ -2363,20 +2360,25 @@ struct wlan_cm_roam_tx_ops {
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	QDF_STATUS (*send_roam_rt_stats_config)(struct wlan_objmgr_vdev *vdev,
 						uint8_t vdev_id, uint8_t value);
-#ifdef FEATURE_RX_LINKSPEED_ROAM_TRIGGER
-	QDF_STATUS (*send_roam_linkspeed_state)(struct wlan_objmgr_vdev *vdev,
-						uint8_t vdev_id, bool value);
+	QDF_STATUS (*send_roam_ho_delay_config)(struct wlan_objmgr_vdev *vdev,
+						uint8_t vdev_id,
+						uint16_t value);
+	QDF_STATUS (*send_exclude_rm_partial_scan_freq)(
+						struct wlan_objmgr_vdev *vdev,
+						uint8_t value);
+	QDF_STATUS (*send_roam_full_scan_6ghz_on_disc)(
+						struct wlan_objmgr_vdev *vdev,
+						uint8_t value);
+	QDF_STATUS (*send_roam_scan_offload_rssi_params)(
+		struct wlan_objmgr_vdev *vdev,
+		struct wlan_roam_offload_scan_rssi_params *roam_rssi_params);
 #endif
-#endif
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-	QDF_STATUS (*send_roam_vendor_handoff_config)(
-					struct wlan_objmgr_vdev *vdev,
-					uint8_t vdev_id, uint32_t param_id);
-#endif
-#ifdef WLAN_FEATURE_11BE_MLO
-	QDF_STATUS (*send_roam_mlo_config)(struct wlan_objmgr_vdev *vdev,
-					   struct wlan_roam_mlo_config *req);
-#endif
+	QDF_STATUS (*send_roam_idle_trigger)(wmi_unified_t wmi_handle,
+					     uint8_t command,
+					     struct wlan_roam_idle_params *req);
+	QDF_STATUS (*send_roam_frequencies)(
+			struct wlan_objmgr_vdev *vdev,
+			struct wlan_roam_scan_channel_list *rso_ch_info);
 };
 
 /**
@@ -2395,33 +2397,14 @@ enum roam_scan_freq_scheme {
 	ROAM_SCAN_FREQ_SCHEME_NONE = 3,
 };
 
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-/**
- * struct wlan_cm_vendor_handoff_param - vendor handoff configuration
- * structure
- * @vendor_handoff_context_cb: vendor handoff context
- * @req_in_progress: to check whether vendor handoff request in progress or not
- */
-struct wlan_cm_vendor_handoff_param {
-	void *vendor_handoff_context;
-	bool req_in_progress;
-};
-#endif
-
 /**
  * struct wlan_cm_roam  - Connection manager roam configs, state and roam
  * data related structure
  * @pcl_vdev_cmd_active:  Flag to check if vdev level pcl command needs to be
  * sent or PDEV level PCL command needs to be sent
- * @vendor_handoff_param: vendor handoff params
- * @sae_offload_ssid: SSID of the roam auth offload bssid
  */
 struct wlan_cm_roam {
 	bool pcl_vdev_cmd_active;
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-	struct wlan_cm_vendor_handoff_param vendor_handoff_param;
-#endif
-	struct wlan_ssid sae_offload_ssid;
 };
 
 /**
@@ -2450,7 +2433,7 @@ struct cm_roam_values_copy {
 #define MAX_PN_LEN 8
 #define MAX_KEY_LEN 32
 
-/* MAX_FREQ_RANGE_NUM shouldn't exceed as only in case of SBS there will be 3
+/* MAX_FREQ_RANGE_NUM shouldn't exceed as only in case od SBS there will be 3
  * frequency ranges, For DBS, it will be 2. For SMM, it will be 1
  */
 #define MAX_FREQ_RANGE_NUM 3
@@ -2504,9 +2487,6 @@ struct cm_hw_mode_trans_ind {
 	uint32_t num_freq_map;
 	struct policy_mgr_pdev_mac_freq_map mac_freq_map[MAX_FREQ_RANGE_NUM];
 };
-
-/* If link is disabled, during roam sync */
-#define CM_ROAM_LINK_FLAG_DISABLE    0x1
 
 /*
  * struct ml_setup_link_param - MLO setup link param
@@ -2614,14 +2594,13 @@ struct roam_scan_candidate_frame {
  * @roam_sync_event: RX ops function pointer for roam sync event
  * @roam_sync_frame_event: Rx ops function pointer for roam sync frame event
  * @roam_event_rx: Rx ops function pointer for roam info event
- * @btm_denylist_event: Rx ops function pointer for btm denylist event
+ * @btm_blacklist_event: Rx ops function pointer for btm blacklist event
  * @vdev_disconnect_event: Rx ops function pointer for vdev disconnect event
  * @roam_scan_chan_list_event: Rx ops function pointer for roam scan ch event
  * @roam_stats_event_rx: Rx ops function pointer for roam stats event
  * @roam_auth_offload_event: Rx ops function pointer for auth offload event
  * @roam_pmkid_request_event_rx: Rx ops function pointer for roam pmkid event
  * @roam_candidate_frame_event : Rx ops function pointer for roam frame event
- * @roam_vendor_handoff_event: Rx ops function pointer for vendor handoff event
  */
 struct wlan_cm_roam_rx_ops {
 	QDF_STATUS (*roam_sync_event)(struct wlan_objmgr_psoc *psoc,
@@ -2631,8 +2610,8 @@ struct wlan_cm_roam_rx_ops {
 	QDF_STATUS (*roam_sync_frame_event)(struct wlan_objmgr_psoc *psoc,
 					    struct roam_synch_frame_ind *frm);
 	QDF_STATUS (*roam_event_rx)(struct roam_offload_roam_event *roam_event);
-	QDF_STATUS (*btm_denylist_event)(struct wlan_objmgr_psoc *psoc,
-					 struct roam_denylist_event *list);
+	QDF_STATUS (*btm_blacklist_event)(struct wlan_objmgr_psoc *psoc,
+					  struct roam_blacklist_event *list);
 	QDF_STATUS
 	(*vdev_disconnect_event)(struct vdev_disconnect_event_data *data);
 	QDF_STATUS
@@ -2647,10 +2626,5 @@ struct wlan_cm_roam_rx_ops {
 	QDF_STATUS
 	(*roam_candidate_frame_event)(struct wlan_objmgr_psoc *psoc,
 				      struct roam_scan_candidate_frame *frame);
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-	void
-	(*roam_vendor_handoff_event)(struct wlan_objmgr_psoc *psoc,
-				     struct roam_vendor_handoff_params *data);
-#endif
 };
 #endif

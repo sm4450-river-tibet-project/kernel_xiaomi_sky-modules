@@ -245,7 +245,7 @@ enum band_info hdd_conn_get_connected_band(struct hdd_adapter *adapter);
  *                                        is in progress
  * @hdd_ctx: hdd context
  *
- * Return: hdd adapter for which connection is in progress
+ * Return: hdd adpater for which connection is in progress
  */
 struct hdd_adapter *hdd_get_sta_connection_in_progress(
 			struct hdd_context *hdd_ctx);
@@ -272,6 +272,7 @@ bool hdd_is_any_sta_connected(struct hdd_context *hdd_ctx);
  * hdd_sme_roam_callback() - hdd sme roam callback
  * @context: pointer to adapter context
  * @roam_info: pointer to roam info
+ * @roam_id: roam id
  * @roam_status: roam status
  * @roam_result: roam result
  *
@@ -279,6 +280,7 @@ bool hdd_is_any_sta_connected(struct hdd_context *hdd_ctx);
  */
 QDF_STATUS hdd_sme_roam_callback(void *context,
 				 struct csr_roam_info *roam_info,
+				 uint32_t roam_id,
 				 eRoamCmdStatus roam_status,
 				 eCsrRoamResult roam_result);
 
@@ -540,37 +542,6 @@ wlan_hdd_ft_set_key_delay(struct wlan_objmgr_vdev *vdev)
 }
 #endif
 
-#ifdef FEATURE_WLAN_WAPI
-/**
- * hdd_translate_wapi_to_csr_auth_type() - Translate WAPI to CSR auth type
- * @auth_suite: auth suite
- *
- * Return: enum csr_akm_type enumeration
- */
-enum csr_akm_type hdd_translate_wapi_to_csr_auth_type(uint8_t auth_suite[4]);
-
-/**
- * hdd_translate_wapi_to_csr_encryption_type() -
- *	Translate WAPI to CSR encryption type
- * @cipher_suite: cipher suite
- *
- * Return: eCsrEncryptionType enumeration
- */
-eCsrEncryptionType
-hdd_translate_wapi_to_csr_encryption_type(uint8_t cipher_suite[4]);
-#else
-enum csr_akm_type hdd_translate_wapi_to_csr_auth_type(uint8_t auth_suite[4])
-{
-	return eCSR_AUTH_TYPE_UNKNOWN;
-}
-
-eCsrEncryptionType
-hdd_translate_wapi_to_csr_encryption_type(uint8_t cipher_suite[4])
-{
-	return eCSR_AUTH_TYPE_UNKNOWN;
-}
-#endif
-
 /**
  * hdd_convert_ch_width_to_cdp_peer_bw() - Convert ch_width to DP format
  * @ch_width: ch_width
@@ -579,5 +550,4 @@ hdd_translate_wapi_to_csr_encryption_type(uint8_t cipher_suite[4])
  */
 enum cdp_peer_bw
 hdd_convert_ch_width_to_cdp_peer_bw(enum phy_ch_width ch_width);
-
 #endif

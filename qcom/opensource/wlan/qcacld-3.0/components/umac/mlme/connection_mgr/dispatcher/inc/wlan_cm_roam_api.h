@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -111,6 +111,9 @@ wlan_roam_update_cfg(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
  */
 void wlan_cm_send_beacon_miss(uint8_t vdev_id, int32_t rssi);
 
+void cm_update_ext_cap_ie_at_source(struct wlan_objmgr_psoc *psoc,
+				    struct element_info *assoc_ie);
+
 /**
  * wlan_cm_is_sta_connected() - check if STA is connected
  * @vdev_id: vdev id
@@ -156,6 +159,11 @@ wlan_cm_enable_roaming_on_connected_sta(struct wlan_objmgr_pdev *pdev,
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }
+
+static inline
+void cm_update_ext_cap_ie_at_source(struct wlan_objmgr_psoc *psoc,
+				    struct element_info *assoc_ie)
+{}
 #endif
 
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
@@ -239,6 +247,20 @@ QDF_STATUS wlan_cm_disable_rso(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id,
 QDF_STATUS wlan_cm_enable_rso(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id,
 			      enum wlan_cm_rso_control_requestor requestor,
 			      uint8_t reason);
+
+/**
+ * wlan_cm_abort_rso() - Enable roam scan offload to firmware
+ * @pdev: Pointer to pdev
+ * @vdev_id: vdev id
+ *
+ * Returns:
+ * QDF_STATUS_E_BUSY if roam_synch is in progress and upper layer has to wait
+ *                   before RSO stop cmd can be issued;
+ * QDF_STATUS_SUCCESS if roam_synch is not outstanding. RSO stop cmd will be
+ *                    issued with the global SME lock held in this case, and
+ *                    uppler layer doesn't have to do any wait.
+ */
+QDF_STATUS wlan_cm_abort_rso(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id);
 
 /**
  * wlan_cm_roaming_in_progress() - check if roaming is in progress
@@ -363,7 +385,7 @@ void wlan_cm_set_ese_assoc(struct wlan_objmgr_pdev *pdev,
  */
 bool wlan_cm_get_ese_assoc(struct wlan_objmgr_pdev *pdev,
 			   uint8_t vdev_id);
-void wlan_cm_ese_populate_additional_ies(struct wlan_objmgr_pdev *pdev,
+void wlan_cm_ese_populate_addtional_ies(struct wlan_objmgr_pdev *pdev,
 			struct wlan_mlme_psoc_ext_obj *mlme_obj,
 			uint8_t vdev_id,
 			struct wlan_roam_scan_offload_params *rso_mode_cfg);
@@ -376,7 +398,7 @@ bool wlan_cm_get_ese_assoc(struct wlan_objmgr_pdev *pdev,
 {
 	return false;
 }
-static inline void wlan_cm_ese_populate_additional_ies(
+static inline void wlan_cm_ese_populate_addtional_ies(
 		struct wlan_objmgr_pdev *pdev,
 		struct wlan_mlme_psoc_ext_obj *mlme_obj,
 		uint8_t vdev_id,
@@ -574,24 +596,6 @@ static inline bool cm_is_open_mode(struct wlan_objmgr_vdev *vdev)
 {
 	return wlan_vdev_is_open_mode(vdev);
 }
-
-#ifdef WLAN_FEATURE_SAE
-/**
- * cm_is_auth_type_sae() - is vdev SAE auth type
- * @vdev: pointer to vdev
- *
- * Return: true if vdev is SAE auth type
- */
-static inline bool cm_is_auth_type_sae(struct wlan_objmgr_vdev *vdev)
-{
-	return wlan_vdev_is_sae_auth_type(vdev);
-}
-#else
-static inline bool cm_is_auth_type_sae(struct wlan_objmgr_vdev *vdev)
-{
-	return false;
-}
-#endif
 
 #ifdef FEATURE_WLAN_ESE
 bool
@@ -859,48 +863,6 @@ QDF_STATUS wlan_cm_set_roam_band_bitmask(struct wlan_objmgr_psoc *psoc,
 					 uint8_t vdev_id,
 					 uint32_t roam_band_bitmask);
 
-#ifdef FEATURE_RX_LINKSPEED_ROAM_TRIGGER
-/**
- * struct link_speed_cfg - link speed state config
- * @psoc: pointer to psoc
- * @vdev_id: vdev id
- * @is_link_speed_good: true means link speed good, false means bad
- */
-struct roam_link_speed_cfg {
-	struct wlan_objmgr_psoc *psoc;
-	uint8_t vdev_id;
-	uint8_t is_link_speed_good;
-};
-
-/**
- * wlan_cm_send_roam_linkspeed_state() - Send link speed state to target
- * @msg: Pointer to schedule message
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS wlan_cm_send_roam_linkspeed_state(struct scheduler_msg *msg);
-
-/**
- * wlan_cm_roam_link_speed_update() - Update link speed state for roaming
- * @psoc: psoc pointer
- * @vdev_id: vdev id
- * @is_link_speed_good: true means link speed good, false means bad
- *
- * Return: None
- */
-void wlan_cm_roam_link_speed_update(struct wlan_objmgr_psoc *psoc,
-				    uint8_t vdev_id,
-				    bool is_link_speed_good);
-
-/**
- * wlan_mlme_is_linkspeed_roam_trigger_supported() - Get roam linkspeed check
- * @psoc: pointer to psoc object
- *
- * Return: bool, true: Linkspeed check for low rssi roaming supported
- */
-bool wlan_cm_is_linkspeed_roam_trigger_supported(struct wlan_objmgr_psoc *psoc);
-#endif
-
 /**
  * wlan_cm_set_roam_band_update() - send rso update on set band
  * @psoc: psoc pointer
@@ -971,10 +933,12 @@ cm_akm_roam_allowed(struct wlan_objmgr_psoc *psoc,
  * cm_invalid_roam_reason_handler() - Handler for invalid roam reason
  * @vdev_id: vdev id
  * @notif: roam notification of type enum cm_roam_notif
+ * @reason: Notif param value from the roam event that carries trigger reason
  *
  * Return: QDF_STATUS
  */
-void cm_invalid_roam_reason_handler(uint32_t vdev_id, enum cm_roam_notif notif);
+void cm_invalid_roam_reason_handler(uint32_t vdev_id, enum cm_roam_notif notif,
+				    uint32_t reason);
 
 /**
  * cm_handle_roam_reason_ho_failed() - Handler for roam due to ho failure
@@ -1091,6 +1055,7 @@ wlan_cm_get_roam_rt_stats(struct wlan_objmgr_psoc *psoc,
  * @roam_info: Roam stats from the roam stats event
  * @value:     Notif param value from the roam event
  * @idx:       TLV index in roam stats event
+ * @reason:    Notif param value from the roam event that carries trigger reason
  *
  * Gathers the roam stats from the roam event and the roam stats event and
  * sends them to hdd for filling the vendor attributes.
@@ -1101,7 +1066,7 @@ void cm_report_roam_rt_stats(struct wlan_objmgr_psoc *psoc,
 			     uint8_t vdev_id,
 			     enum roam_rt_stats_type events,
 			     struct roam_stats_event *roam_info,
-			     uint32_t value, uint8_t idx);
+			     uint32_t value, uint8_t idx, uint32_t reason);
 /**
  * cm_roam_candidate_event_handler() - CM callback to save roam
  * candidate entry in scan db
@@ -1125,30 +1090,97 @@ bool wlan_cm_is_roam_sync_in_progress(struct wlan_objmgr_psoc *psoc,
 				      uint8_t vdev_id);
 
 /**
- * wlan_cm_set_roam_offload_ssid() - Set the roam offload candidate ssid
+ * wlan_cm_roam_set_ho_delay_config() - Set roam hand-off delay
+ * @psoc: PSOC pointer
+ * @roam_ho_delay: vendor configured roam HO delay value
  *
- * @vdev: pointer to vdev
- * @ssid_ie: ssid ie of the candidate
- *
- * Return: None
+ * Return: none
  */
 void
-wlan_cm_set_roam_offload_ssid(struct wlan_objmgr_vdev *vdev, uint8_t *ssid_ie);
+wlan_cm_roam_set_ho_delay_config(struct wlan_objmgr_psoc *psoc,
+				 uint16_t roam_ho_delay);
 
 /**
- * wlan_cm_get_roam_offload_ssid() - Get the roam offload candidate ssid
+ * wlan_cm_roam_get_ho_delay_config() - Get roam hand-off delay
+ * @psoc: PSOC pointer
  *
- * @psoc: pointer to psoc
- * @vdev_id: vdev id
- * @ssid: ssid of the candidate
- * @len: length of the ssid
+ * Return: Roam HO delay value
+ */
+uint16_t
+wlan_cm_roam_get_ho_delay_config(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_cm_set_exclude_rm_partial_scan_freq() - set value to include/exclude
+ * the partial scan channels in roam full scan.
+ * @psoc: PSOC pointer
+ * @exclude_rm_partial_scan_freq: Include/exclude the channels in roam full scan
+ * that are already scanned as part of partial scan.
  *
- * Return: None
+ * Return: none
  */
 void
-wlan_cm_get_roam_offload_ssid(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
-			      uint8_t *ssid, uint8_t *len);
+wlan_cm_set_exclude_rm_partial_scan_freq(struct wlan_objmgr_psoc *psoc,
+					 uint8_t exclude_rm_partial_scan_freq);
 
+/**
+ * wlan_cm_get_exclude_rm_partial_scan_freq() - Get value to include/exclude
+ * the partial scan channels in roam full scan.
+ * @psoc: PSOC pointer
+ *
+ * Return: value to include/exclude the partial scan channels in roam full scan
+ */
+uint8_t
+wlan_cm_get_exclude_rm_partial_scan_freq(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_cm_roam_set_full_scan_6ghz_on_disc() - set value to include the 6 GHz
+ * channels in roam full scan only on prior discovery of any 6 GHz support in
+ * the environment.
+ * @psoc: PSOC pointer
+ * @roam_full_scan_6ghz_on_disc: Include the 6 GHz channels in roam full scan:
+ * 1 - Include only on prior discovery of any 6 GHz support in the environment
+ * 0 - Include all the supported 6 GHz channels by default
+ *
+ * Return: none
+ */
+void
+wlan_cm_roam_set_full_scan_6ghz_on_disc(struct wlan_objmgr_psoc *psoc,
+					uint8_t roam_full_scan_6ghz_on_disc);
+
+/**
+ * wlan_cm_roam_get_full_scan_6ghz_on_disc() - Get value to include the 6 GHz
+ * channels in roam full scan only on prior discovery of any 6 GHz support in
+ * the environment.
+ * @psoc: PSOC pointer
+ *
+ * Return:
+ * 1 - Include only on prior discovery of any 6 GHz support in the environment
+ * 0 - Include all the supported 6 GHz channels by default
+ */
+uint8_t wlan_cm_roam_get_full_scan_6ghz_on_disc(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_cm_set_roam_scan_high_rssi_offset() - Set the delta change in high RSSI
+ * at which roam scan is triggered in 2.4/5 GHz.
+ * @psoc: PSOC pointer
+ * @roam_high_rssi_delta: Set the High RSSI delta for roam scan trigger
+ * * 1-16 - Set an offset value in this range
+ * * 0    - Disable
+ *
+ * Return: none
+ */
+void
+wlan_cm_set_roam_scan_high_rssi_offset(struct wlan_objmgr_psoc *psoc,
+				       uint8_t roam_high_rssi_delta);
+
+/**
+ * wlan_cm_get_roam_scan_high_rssi_offset() - Get the delta change in high RSSI
+ * at which roam scan is triggered in 2.4/5 GHz.
+ * @psoc: PSOC pointer
+ *
+ * Return: High RSSI delta for roam scan trigger
+ */
+uint8_t wlan_cm_get_roam_scan_high_rssi_offset(struct wlan_objmgr_psoc *psoc);
 #else
 static inline
 void wlan_cm_roam_activate_pcl_per_vdev(struct wlan_objmgr_psoc *psoc,
@@ -1306,27 +1338,12 @@ static inline void
 cm_report_roam_rt_stats(struct wlan_objmgr_psoc *psoc,
 			uint8_t vdev_id, enum roam_rt_stats_type events,
 			struct roam_stats_event *roam_info,
-			uint32_t value, uint8_t idx)
+			uint32_t value, uint8_t idx, uint32_t reason)
 {}
 
 static inline QDF_STATUS
 cm_roam_candidate_event_handler(struct wlan_objmgr_psoc *psoc,
 				struct roam_scan_candidate_frame *candidate)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline QDF_STATUS
-cm_roam_sync_event_handler(struct wlan_objmgr_psoc *psoc,
-			   uint8_t *event, uint32_t len,
-			   struct roam_offload_synch_ind *sync_ind)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline QDF_STATUS
-cm_roam_sync_frame_event_handler(struct wlan_objmgr_psoc *psoc,
-				 struct roam_synch_frame_ind *frame_ind)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -1338,17 +1355,29 @@ wlan_cm_is_roam_sync_in_progress(struct wlan_objmgr_psoc *psoc,
 	return false;
 }
 
-static inline void
-wlan_cm_set_roam_offload_ssid(struct wlan_objmgr_vdev *vdev, uint8_t *ssid_ie)
+static inline uint16_t
+wlan_cm_roam_get_ho_delay_config(struct wlan_objmgr_psoc *psoc)
 {
+	return 0;
 }
 
-static inline void
-wlan_cm_get_roam_offload_ssid(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
-			      uint8_t *ssid, uint8_t *len)
+static inline uint8_t
+wlan_cm_get_exclude_rm_partial_scan_freq(struct wlan_objmgr_psoc *psoc)
 {
+	return 0;
 }
 
+static inline uint8_t
+wlan_cm_roam_get_full_scan_6ghz_on_disc(struct wlan_objmgr_psoc *psoc)
+{
+	return 0;
+}
+
+static inline uint8_t
+wlan_cm_get_roam_scan_high_rssi_offset(struct wlan_objmgr_psoc *psoc)
+{
+	return 0;
+}
 #endif /* WLAN_FEATURE_ROAM_OFFLOAD */
 
 #ifdef WLAN_FEATURE_FIPS
@@ -1491,15 +1520,15 @@ QDF_STATUS
 cm_roam_event_handler(struct roam_offload_roam_event *roam_event);
 
 /**
- * cm_btm_denylist_event_handler() - Deny list the given BSSID due to btm
+ * cm_btm_blacklist_event_handler() - Black list the given BSSID due to btm
  * @psoc: PSOC pointer
- * @list: Roam denylist info
+ * @list: Roam blacklist info
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS
-cm_btm_denylist_event_handler(struct wlan_objmgr_psoc *psoc,
-			      struct roam_denylist_event *list);
+cm_btm_blacklist_event_handler(struct wlan_objmgr_psoc *psoc,
+			       struct roam_blacklist_event *list);
 
 /**
  * cm_vdev_disconnect_event_handler() - disconnect evt handler for target_if
@@ -1566,19 +1595,6 @@ cm_roam_auth_offload_event_handler(struct auth_offload_event *auth_event);
 QDF_STATUS
 cm_roam_pmkid_request_handler(struct roam_pmkid_req_event *data);
 
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-/**
- * cm_roam_vendor_handoff_event_handler() - vendor handoff event handler
- * @psoc: psoc object
- * @data: vendor handoff params
- *
- * Return: None
- */
-void
-cm_roam_vendor_handoff_event_handler(struct wlan_objmgr_psoc *psoc,
-				     struct roam_vendor_handoff_params *data);
-#endif
-
 /**
  * cm_roam_update_vdev() - Update the STA and BSS
  * @sync_ind: Information needed for roam sync propagation
@@ -1614,15 +1630,15 @@ cm_roam_pe_sync_callback(struct roam_offload_synch_ind *sync_ind,
  * cm_update_phymode_on_roam() - Update new phymode after
  * ROAM SYNCH event is received from firmware
  * @vdev_id: roamed vdev id
- * @sync_ind: Structure with roam synch parameters
+ * @bssid: bssid
+ * @chan: wmi channel
  *
  * This api will update the phy mode after roam sync is received.
  *
  * Return: none
  */
-void
-cm_update_phymode_on_roam(uint8_t vdev_id,
-			  struct roam_offload_synch_ind *sync_ind);
+void cm_update_phymode_on_roam(uint8_t vdev_id, uint8_t *bssid,
+			       wmi_channel *chan);
 
 /**
  * wlan_cm_fw_to_host_phymode() - Convert fw phymode to host
@@ -1698,28 +1714,4 @@ bool wlan_is_roaming_enabled(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id);
  * Return: True if RSO state is any of the above mentioned states.
  */
 bool wlan_is_rso_enabled(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id);
-
-/**
- * wlan_cm_set_sae_auth_ta() - Set SAE auth tx address
- * @vdev_id : Vdev id
- * @sae_auth_ta: SAE auth tx address
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-wlan_cm_set_sae_auth_ta(struct wlan_objmgr_pdev *pdev,
-			uint8_t vdev_id,
-			struct qdf_mac_addr sae_auth_ta);
-
-/**
- * wlan_cm_get_sae_auth_ta() - Get SAE auth tx address
- * @vdev_id: Vdev id
- * @sae_auth_ta: SAE auth tx address
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-wlan_cm_get_sae_auth_ta(struct wlan_objmgr_pdev *pdev,
-			uint8_t vdev_id,
-			struct qdf_mac_addr *sae_auth_ta);
 #endif  /* WLAN_CM_ROAM_API_H__ */

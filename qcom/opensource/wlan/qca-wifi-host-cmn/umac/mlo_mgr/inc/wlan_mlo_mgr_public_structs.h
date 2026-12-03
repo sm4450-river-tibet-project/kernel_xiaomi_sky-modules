@@ -28,19 +28,12 @@
 #include <wlan_cmn_ieee80211.h>
 #include <wlan_cmn.h>
 #include <wlan_objmgr_global_obj.h>
-#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
-#include <qdf_event.h>
-#endif
 
 /* MAX MLO dev support */
-#ifndef WLAN_UMAC_MLO_MAX_VDEVS
 #define WLAN_UMAC_MLO_MAX_VDEVS 2
-#endif
 
 /* MAX instances of ML devices */
-#ifndef WLAN_UMAC_MLO_MAX_DEV
 #define WLAN_UMAC_MLO_MAX_DEV 2
-#endif
 
 /* Max PEER support */
 #define MAX_MLO_PEER 512
@@ -73,14 +66,12 @@ struct vdev_mlme_obj;
  * @MLO_LINK_SETUP_DONE - MLO link SETUP exchange started
  * @MLO_LINK_READY - MLO link SETUP done and READY sent
  * @MLO_LINK_TEARDOWN - MLO teardown done.
- * @MLO_LINK_UNINITIALIZED - MLO link in blank state
  */
 enum MLO_LINK_STATE {
 	MLO_LINK_SETUP_INIT,
 	MLO_LINK_SETUP_DONE,
 	MLO_LINK_READY,
-	MLO_LINK_TEARDOWN,
-	MLO_LINK_UNINITIALIZED,
+	MLO_LINK_TEARDOWN
 };
 
 /**
@@ -93,12 +84,10 @@ enum MLO_LINK_STATE {
  * @pdev_list[MAX_MLO_LINKS]: pdev pointers belonging to this group
  * @soc_list[MAX_MLO_CHIPS]: psoc pointers belonging to this group
  * @state[MAX_MLO_LINKS]: MLO link state
- * @valid_link_bitmap: valid MLO link bitmap
  * @state_lock: lock to protect access to link state
- * @qdf_event_t: event for teardown completion
  */
 #define MAX_MLO_LINKS 6
-#define MAX_MLO_CHIPS 5
+#define MAX_MLO_CHIPS 3
 struct mlo_setup_info {
 	uint8_t ml_grp_id;
 	uint8_t tot_socs;
@@ -108,19 +97,7 @@ struct mlo_setup_info {
 	struct wlan_objmgr_pdev *pdev_list[MAX_MLO_LINKS];
 	struct wlan_objmgr_psoc *soc_list[MAX_MLO_CHIPS];
 	enum MLO_LINK_STATE state[MAX_MLO_LINKS];
-	uint16_t valid_link_bitmap;
 	qdf_spinlock_t state_lock;
-	qdf_event_t event;
-};
-
-/**
- * struct mlo_state_params: MLO state params for pdev iteration
- * @link_state_fail: Flag to check when pdev not in expected state
- * @check_state: State on against which pdev is to be expected
- */
-struct mlo_state_params {
-	bool link_state_fail;
-	enum MLO_LINK_STATE check_state;
 };
 
 #define MAX_MLO_GROUP 1
@@ -181,13 +158,13 @@ struct wlan_ml_vdev_aid_mgr {
 /*
  * struct wlan_mlo_key_mgmt - MLO key management
  * @link_mac_address: list of vdevs selected for connection with the MLAP
- * @vdev_id: vdev id value
- * @keys_saved: keys saved bool
+ * @ptk: Pairwise transition keys
+ * @gtk: Group transition key
  */
 struct wlan_mlo_key_mgmt {
 	struct qdf_mac_addr link_mac_address;
-	uint8_t vdev_id;
-	bool keys_saved;
+	uint32_t ptk;
+	uint32_t gtk;
 };
 
 /**
@@ -233,7 +210,6 @@ struct mlo_sta_quiet_status {
  * @copied_conn_req_lock: lock for the original connect request
  * @assoc_rsp: Raw assoc response frame
  * @mlo_csa_param: CSA request parameters for mlo sta
- * @disconn_req: disconnect req params
  */
 struct wlan_mlo_sta {
 	qdf_bitmap(wlan_connect_req_links, WLAN_UMAC_MLO_MAX_VDEVS);
@@ -249,7 +225,6 @@ struct wlan_mlo_sta {
 	struct element_info assoc_rsp;
 	struct mlo_sta_quiet_status mlo_quiet_status[WLAN_UMAC_MLO_MAX_VDEVS];
 	struct mlo_sta_csa_params mlo_csa_param[WLAN_UMAC_MLO_MAX_VDEVS];
-	struct wlan_cm_disconnect_req *disconn_req;
 };
 
 /*
@@ -288,7 +263,6 @@ struct wlan_mlo_peer_list {
  * @mlo_peer: list peers in this MLO connection
  * @wlan_max_mlo_peer_count: peer count across the links of specific MLO
  * @mlo_dev_lock: lock to access struct
- * @tsf_recalculation_lock: Lock to protect TSF (re)calculation
  * @ref_cnt: reference count
  * @ref_id_dbg: Reference count debug information
  * @sta_ctx: MLO STA related information
@@ -304,10 +278,8 @@ struct wlan_mlo_dev_context {
 	uint16_t wlan_max_mlo_peer_count;
 #ifdef WLAN_MLO_USE_SPINLOCK
 	qdf_spinlock_t mlo_dev_lock;
-	qdf_spinlock_t tsf_recalculation_lock;
 #else
 	qdf_mutex_t mlo_dev_lock;
-	qdf_mutex_t tsf_recalculation_lock;
 #endif
 	qdf_atomic_t ref_cnt;
 	qdf_atomic_t ref_id_dbg[WLAN_REF_ID_MAX];
@@ -345,260 +317,6 @@ enum mlo_peer_state {
 	ML_PEER_DISCONN_INITIATED,
 };
 
-#ifdef UMAC_SUPPORT_MLNAWDS
-/*
- * struct mlnawds_config - MLO NAWDS configuration
- * @caps: Bandwidth & NSS capabilities to be configured on NAWDS peer
- * @puncture_bitmap: puncture bitmap to be configured on NAWDS peer
- * @mac: MAC address of the NAWDS peer to which the caps & puncture bitmap is
- * to be configured.
- */
-struct mlnawds_config {
-	uint64_t caps;
-	uint16_t puncture_bitmap;
-	uint8_t  mac[QDF_MAC_ADDR_SIZE];
-};
-#endif
-
-/*
- * struct mlpeer_auth_params - Deferred Auth params
- * @vdev_id:  VDEV ID
- * @psoc_id:  PSOC ID
- * @link_addr: MAC address
- * @mldmacaddr: MLD MAC address
- * @algo:  Auth algorithm
- * @seq: Auth sequence number
- * @status_code: Auth status
- * @challenge: Auth Challenge
- * @challenge_length: Auth Challenge length
- * @wbuf:  Auth wbuf
- * @rs: Rx stats
- */
-struct mlpeer_auth_params {
-	uint8_t vdev_id;
-	uint8_t psoc_id;
-	struct qdf_mac_addr link_addr;
-	struct qdf_mac_addr mldaddr;
-	uint16_t algo;
-	uint16_t seq;
-	uint16_t status_code;
-	uint8_t *challenge;
-	uint8_t challenge_length;
-	qdf_nbuf_t wbuf;
-	void *rs;
-};
-
-#ifdef WLAN_FEATURE_11BE
-
-/**
- * enum wlan_t2lm_direction - Indicates the direction for which TID-to-link
- * mapping is available.
- * @WLAN_T2LM_DL_DIRECTION: Downlink
- * @WLAN_T2LM_UL_DIRECTION: Uplink
- * @WLAN_T2LM_BIDI_DIRECTION: Both downlink and uplink
- * @WLAN_T2LM_MAX_DIRECTION: Max direction, this is used only internally
- * @WLAN_T2LM_INVALID_DIRECTION: Invalid, this is used only internally to check
- * if the mapping present in wlan_t2lm_of_tids structure is valid or not.
- */
-enum wlan_t2lm_direction {
-	WLAN_T2LM_DL_DIRECTION,
-	WLAN_T2LM_UL_DIRECTION,
-	WLAN_T2LM_BIDI_DIRECTION,
-	WLAN_T2LM_MAX_DIRECTION,
-	WLAN_T2LM_INVALID_DIRECTION,
-};
-
-/* Total 8 TIDs are supported, TID 0 to TID 7 */
-#define T2LM_MAX_NUM_TIDS 8
-
-/**
- * enum wlan_t2lm_category - T2LM category
- *
- * @WLAN_T2LM_CATEGORY_NONE: none
- * @WLAN_T2LM_CATEGORY_REQUEST: T2LM request
- * @WLAN_T2LM_CATEGORY_RESPONSE: T2LM response
- * @WLAN_T2LM_CATEGORY_TEARDOWN: T2LM teardown
- * @WLAN_T2LM_CATEGORY_INVALID: Invalid
- */
-enum wlan_t2lm_category {
-	WLAN_T2LM_CATEGORY_NONE = 0,
-	WLAN_T2LM_CATEGORY_REQUEST = 1,
-	WLAN_T2LM_CATEGORY_RESPONSE = 2,
-	WLAN_T2LM_CATEGORY_TEARDOWN = 3,
-	WLAN_T2LM_CATEGORY_INVALID,
-};
-
-/**
- * enum wlan_t2lm_tx_status - Status code applicable for the T2LM frames
- * transmitted by the current peer.
- *
- * @WLAN_T2LM_TX_STATUS_NONE: Status code is not applicable
- * @WLAN_T2LM_TX_STATUS_SUCCESS: AP/STA successfully transmitted the T2LM frame
- * @WLAN_T2LM_TX_STATUS_FAILURE: Tx failure received from the FW.
- * @WLAN_T2LM_TX_STATUS_RX_TIMEOUT: T2LM response frame not received from the
- *                              peer for the transmitted T2LM request frame.
- * @WLAN_T2LM_TX_STATUS_INVALID: Invalid status code
- */
-enum wlan_t2lm_tx_status {
-	WLAN_T2LM_TX_STATUS_NONE = 0,
-	WLAN_T2LM_TX_STATUS_SUCCESS = 1,
-	WLAN_T2LM_TX_STATUS_FAILURE = 2,
-	WLAN_T2LM_TX_STATUS_RX_TIMEOUT = 3,
-	WLAN_T2LM_TX_STATUS_INVALID,
-};
-
-/**
- * enum wlan_t2lm_resp_frm_type - T2LM status corresponds to T2LM response frame
- *
- * @WLAN_T2LM_RESP_TYPE_SUCCESS: T2LM mapping provided in the T2LM request is
- *                       accepted either by the AP or STA
- * @WLAN_T2LM_RESP_TYPE_DENIED_TID_TO_LINK_MAPPING: T2LM Request denied because
- *                       the requested TID-to-link mapping is unacceptable.
- * @WLAN_T2LM_RESP_TYPE_PREFERRED_TID_TO_LINK_MAPPING: T2LM Request rejected and
- *                       preferred TID-to-link mapping is suggested.
- * @WLAN_T2LM_RESP_TYPE_INVALID: Status code is not applicable.
- */
-enum wlan_t2lm_resp_frm_type {
-	WLAN_T2LM_RESP_TYPE_SUCCESS = 0,
-	WLAN_T2LM_RESP_TYPE_DENIED_TID_TO_LINK_MAPPING = 133,
-	WLAN_T2LM_RESP_TYPE_PREFERRED_TID_TO_LINK_MAPPING = 134,
-	WLAN_T2LM_RESP_TYPE_INVALID,
-};
-
-/**
- * enum wlan_t2lm_enable - TID-to-link negotiation supported by the mlo peer
- *
- * @WLAN_T2LM_NOT_SUPPORTED: T2LM is not supported by the MLD
- * @WLAN_MAP_EACH_TID_TO_SAME_OR_DIFFERENET_LINK_SET: MLD supports the mapping
- *             of each TID to the same or different link set (Disjoint mapping).
- * @WLAN_MAP_ALL_TIDS_TO_SAME_LINK_SET: MLD only supports the mapping of all
- *             TIDs to the same link set.
- * @WLAN_T2LM_ENABLE_INVALID: invalid
- */
-enum wlan_t2lm_enable {
-	WLAN_T2LM_NOT_SUPPORTED = 0,
-	WLAN_MAP_EACH_TID_TO_SAME_OR_DIFFERENET_LINK_SET = 1,
-	WLAN_MAP_ALL_TIDS_TO_SAME_LINK_SET = 2,
-	WLAN_T2LM_ENABLE_INVALID,
-};
-
-/**
- * struct wlan_t2lm_of_tids - TID-to-Link mapping information for the frames
- * transmitted on the uplink, downlink and bidirectional.
- *
- * @is_homogeneous_mapping: The t2lm_provisioned_links is homogeneous mapping
- * @direction:  0 - Downlink, 1 - uplink 2 - Both uplink and downlink
- * @default_link_mapping: value 1 indicates the default T2LM, where all the TIDs
- *                        are mapped to all the links.
- *                        value 0 indicates the preferred T2LM mapping
- * @t2lm_provisioned_links: Indicates TID to link mapping of all the TIDS.
- */
-struct wlan_t2lm_of_tids {
-	bool is_homogeneous_mapping;
-	enum wlan_t2lm_direction direction;
-	bool default_link_mapping;
-	uint16_t t2lm_provisioned_links[T2LM_MAX_NUM_TIDS];
-};
-
-/**
- * struct wlan_prev_t2lm_negotiated_info - Previous successful T2LM negotiation
- * is saved here.
- *
- * @dialog_token: Save the dialog token used in T2LM request and response frame.
- * @t2lm_info: Provides the TID to LINK mapping information
- */
-struct wlan_prev_t2lm_negotiated_info {
-	uint16_t dialog_token;
-	struct wlan_t2lm_of_tids t2lm_info[WLAN_T2LM_MAX_DIRECTION];
-};
-
-/**
- * struct wlan_t2lm_onging_negotiation_info - Current ongoing T2LM negotiation
- * (information about transmitted T2LM request/response frame)
- *
- * @category: T2LM category as T2LM request frame
- * @dialog_token: Save the dialog token used in T2LM request and response frame.
- * @t2lm_info: Provides the TID-to-link mapping info for UL/DL/BiDi
- * @t2lm_tx_status: Status code corresponds to the transmitted T2LM frames
- * @t2lm_resp_type: T2LM status corresponds to T2LM response frame.
- */
-struct wlan_t2lm_onging_negotiation_info {
-	enum wlan_t2lm_category category;
-	uint8_t dialog_token;
-	struct wlan_t2lm_of_tids t2lm_info[WLAN_T2LM_MAX_DIRECTION];
-	enum wlan_t2lm_tx_status t2lm_tx_status;
-	enum wlan_t2lm_resp_frm_type t2lm_resp_type;
-};
-
-/**
- * struct wlan_mlo_peer_t2lm_policy - TID-to-link mapping information
- *
- * @self_gen_dialog_token: self generated dialog token used to send T2LM request
- *                         frame;
- * @t2lm_enable_val: TID-to-link enable value supported by this peer.
- * @t2lm_negotiated_info: Previous successful T2LM negotiation is saved here.
- * @ongoing_tid_to_link_mapping: This has the ongoing TID-to-link mapping info
- *                               transmitted by this peer to the connected peer.
- */
-struct wlan_mlo_peer_t2lm_policy {
-	uint8_t self_gen_dialog_token;
-	enum wlan_t2lm_enable t2lm_enable_val;
-	struct wlan_prev_t2lm_negotiated_info t2lm_negotiated_info;
-	struct wlan_t2lm_onging_negotiation_info ongoing_tid_to_link_mapping;
-};
-#endif /* WLAN_FEATURE_11BE */
-
-/**
- * struct wlan_mlo_eml_cap - EML capabilities of MLD
- * @emlsr_supp: eMLSR Support
- * @emlsr_pad_delay: eMLSR Padding Delay
- * @emlsr_trans_delay: eMLSR transition delay
- * @emlmr_supp: eMLMR Support
- * @emlmr_delay: eMLMR Delay
- * @trans_timeout: Transition Timeout
- * @reserved: Reserved
- */
-struct wlan_mlo_eml_cap {
-	uint16_t emlsr_supp:1,
-		 emlsr_pad_delay:3,
-		 emlsr_trans_delay:3,
-		 emlmr_supp:1,
-		 emlmr_delay:3,
-		 trans_timeout:4,
-		 reserved:1;
-};
-
-/**
- * struct wlan_mlo_msd_cap - MSD capabilities of MLD
- * @medium_sync_duration: Medium Sync Duration
- * @medium_sync_ofdm_ed_thresh: MSD threshold value
- * @medium_sync_max_txop_num: Max number of TXOP
- */
-struct wlan_mlo_msd_cap {
-	uint16_t medium_sync_duration:8,
-		 medium_sync_ofdm_ed_thresh:4,
-		 medium_sync_max_txop_num:4;
-};
-
-/**
- * struct wlan_mlo_mld_cap - MLD capabilities of MLD
- * @max_simult_link: Maximum number of simultaneous links
- * @srs_support: SRS support
- * @tid2link_neg_support: TID to Link Negotiation Support
- * @str_freq_sep: Frequency separation suggested by STR non-AP MLD
- *                OR Type of AP-MLD
- * @aar_support: AAR Support
- * @reserved: Reserved
- */
-struct wlan_mlo_mld_cap {
-	uint16_t max_simult_link:4,
-		 srs_support:1,
-		 tid2link_neg_support:2,
-		 str_freq_sep:5,
-		 aar_support:1,
-		 reserved:3;
-};
-
 /*
  * struct wlan_mlo_peer_context - MLO peer context
  *
@@ -609,19 +327,12 @@ struct wlan_mlo_mld_cap {
  * @mlo_peer_id: unique ID for the peer
  * @peer_mld_addr: MAC address of MLD link
  * @mlo_ie: MLO IE struct
- * @mlo_peer_lock: lock to access peer structure
+ * @mlo_peer_lock: lock to access peer strucutre
  * @assoc_id: Assoc ID derived by MLO manager
  * @ref_cnt: Reference counter to avoid use after free
  * @ml_dev: MLO dev context
  * @mlpeer_state: MLO peer state
  * @avg_link_rssi: avg RSSI of ML peer
- * @is_nawds_ml_peer: flag to indicate if ml_peer is NAWDS configured
- * @nawds_config: eack link peer's NAWDS configuration
- * @pending_auth: Holds pending auth request
- * @t2lm_policy: TID-to-link mapping information
- * @msd_cap_present: Medium Sync Capability present bit
- * @mlpeer_emlcap: EML capability information for ML peer
- * @mlpeer_msdcap: Medium Sync Delay capability information for ML peer
  */
 struct wlan_mlo_peer_context {
 	qdf_list_node_t peer_node;
@@ -642,19 +353,6 @@ struct wlan_mlo_peer_context {
 	struct wlan_mlo_dev_context *ml_dev;
 	enum mlo_peer_state mlpeer_state;
 	int8_t avg_link_rssi;
-#ifdef UMAC_SUPPORT_MLNAWDS
-	bool is_nawds_ml_peer;
-	struct mlnawds_config nawds_config[MAX_MLO_LINK_PEERS];
-#endif
-#ifdef UMAC_MLO_AUTH_DEFER
-	struct mlpeer_auth_params *pending_auth[MAX_MLO_LINK_PEERS];
-#endif
-#ifdef WLAN_FEATURE_11BE
-	struct wlan_mlo_peer_t2lm_policy t2lm_policy;
-#endif
-	bool msd_cap_present;
-	struct wlan_mlo_eml_cap mlpeer_emlcap;
-	struct wlan_mlo_msd_cap mlpeer_msdcap;
 };
 
 /*
@@ -662,16 +360,12 @@ struct wlan_mlo_peer_context {
  * @link_addr: link mac address
  * @link_id: link index
  * @chan_freq: Operating channel frequency
- * @nawds_config: peer's NAWDS configurarion
  * @vdev_id: VDEV ID
  */
 struct mlo_link_info {
 	struct qdf_mac_addr link_addr;
 	uint8_t link_id;
 	uint16_t chan_freq;
-#ifdef UMAC_SUPPORT_MLNAWDS
-	struct mlnawds_config nawds_config;
-#endif
 	uint8_t vdev_id;
 };
 
@@ -679,25 +373,10 @@ struct mlo_link_info {
  * struct mlo_partner_info – mlo partner link info
  * @num_partner_links: no. of partner links
  * @partner_link_info: per partner link info
- * @t2lm_enable_val: enum wlan_t2lm_enable
  */
 struct mlo_partner_info {
 	uint8_t num_partner_links;
 	struct mlo_link_info partner_link_info[WLAN_UMAC_MLO_MAX_VDEVS];
-#ifdef WLAN_FEATURE_11BE
-	enum wlan_t2lm_enable t2lm_enable_val;
-#endif
-};
-
-/*
- * struct mlo_probereq_info – mlo probe req link info
- * @num_links: no. of link info in probe req
- * @link_id: target link id of APs
- */
-struct mlo_probereq_info {
-	uint8_t mlid;
-	uint8_t num_links;
-	uint8_t link_id[WLAN_UMAC_MLO_MAX_VDEVS];
 };
 
 /*
@@ -729,10 +408,9 @@ struct mlo_tgt_partner_info {
  * @mlo_mlme_ext_peer_assoc_fail: Callback to notify peer assoc failure
  * @mlo_mlme_ext_peer_delete: Callback to initiate link peer delete
  * @mlo_mlme_ext_assoc_resp: Callback to initiate assoc resp
- * @mlo_mlme_get_link_assoc_req: Callback to get link assoc req buffer
+ * @mlo_mlme_get_link_assoc_req: Calback to get link assoc req buffer
  * @mlo_mlme_ext_deauth: Callback to initiate deauth
  * @mlo_mlme_ext_clone_security_param: Callback to clone mlo security params
- * @mlo_mlme_ext_peer_process_auth: Callback to process pending auth
  * @mlo_mlme_ext_handle_sta_csa_param: Callback to handle sta csa param
  */
 struct mlo_mlme_ext_ops {
@@ -754,17 +432,9 @@ struct mlo_mlme_ext_ops {
 	QDF_STATUS (*mlo_mlme_ext_clone_security_param)(
 		    struct vdev_mlme_obj *vdev_mlme,
 		    struct wlan_cm_connect_req *req);
-#ifdef UMAC_MLO_AUTH_DEFER
-	void (*mlo_mlme_ext_peer_process_auth)(
-	      struct mlpeer_auth_params *auth_param);
-#endif
 	void (*mlo_mlme_ext_handle_sta_csa_param)(
 				struct wlan_objmgr_vdev *vdev,
 				struct csa_offload_params *csa_param);
-	QDF_STATUS (*mlo_mlme_ext_sta_op_class)(
-			struct vdev_mlme_obj *vdev_mlme,
-			uint8_t *ml_ie);
-
 };
 
 /* maximum size of vdev bitmap array for MLO link set active command */
@@ -880,19 +550,5 @@ struct mlo_link_set_active_ctx {
 struct mlo_link_set_active_req {
 	struct mlo_link_set_active_ctx ctx;
 	struct mlo_link_set_active_param param;
-};
-
-/*
- * enum mlo_chip_recovery_type - MLO chip recovery types
- * @MLO_RECOVERY_MODE_0: CRASH_PARTNER_CHIPS & recover all chips
- * @MLO_RECOVERY_MODE_1: Crash & recover asserted chip alone
- * @MLO_RECOVERY_MODE_MAX: Max limit for recovery types
- */
-enum mlo_chip_recovery_type {
-	MLO_RECOVERY_MODE_0 = 1,
-	MLO_RECOVERY_MODE_1 = 2,
-
-	/* Add new types above */
-	MLO_RECOVERY_MODE_MAX = 0xf
 };
 #endif

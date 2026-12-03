@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022,2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -322,10 +322,30 @@ static u32 hdd_to_nl_sar_version(enum sar_version hdd_sar_version)
 		return QCA_WLAN_VENDOR_SAR_VERSION_1;
 	case (SAR_VERSION_2):
 		return QCA_WLAN_VENDOR_SAR_VERSION_2;
-	case (SAR_VERSION_3):
-		return QCA_WLAN_VENDOR_SAR_VERSION_3;
 	default:
 		return QCA_WLAN_VENDOR_SAR_VERSION_INVALID;
+	}
+}
+
+/**
+ * hdd_convert_sar_flag - Convert SAR flags enum from hdd to nl
+ * @hdd_sar_flag: Current SAR flag stored in hdd_ctx
+ *
+ * This function is used to convert SAR flag enum stored in hdd_ctx to
+ * nl
+ *
+ * Return: NL SAR flag
+ */
+static enum qca_wlan_vendor_sar_ctl_group_state
+hdd_convert_sar_flag(enum sar_flag hdd_sar_flag)
+{
+	switch (hdd_sar_flag) {
+	case  SAR_SET_CTL_GROUPING_DISABLE:
+		return QCA_WLAN_VENDOR_SAR_CTL_GROUP_STATE_DISABLED;
+	case SAR_DBS_WITH_BT_DISABLE:
+		return QCA_WLAN_VENDOR_SAR_CTL_GROUP_STATE_ENABLED;
+	default:
+		return QCA_WLAN_VENDOR_SAR_CTL_GROUP_STATE_INVALID;
 	}
 }
 
@@ -347,10 +367,14 @@ static int hdd_sar_fill_capability_response(struct sk_buff *skb,
 
 	attr = QCA_WLAN_VENDOR_ATTR_SAR_CAPABILITY_VERSION;
 	value = hdd_to_nl_sar_version(hdd_ctx->sar_version);
-
-	hdd_debug("SAR Version = %u", value);
-
 	errno = nla_put_u32(skb, attr, value);
+	if (errno)
+		return errno;
+
+	attr = QCA_WLAN_VENDOR_ATTR_SAR_CAPABILITY_CTL_GROUP_STATE;
+	value = hdd_convert_sar_flag(hdd_ctx->sar_flag);
+	errno = nla_put_u32(skb, attr, value);
+	hdd_debug("Sending SAR Flag = %u to userspace", hdd_ctx->sar_flag);
 
 	return errno;
 }
@@ -372,7 +396,9 @@ static int hdd_sar_send_capability_response(struct wiphy *wiphy,
 	len = NLMSG_HDRLEN;
 
 	/* QCA_WLAN_VENDOR_ATTR_SAR_CAPABILITY_VERSION */
-	len += NLA_HDRLEN + sizeof(u32);
+	len += nla_total_size(sizeof(u32));
+	/* QCA_WLAN_VENDOR_ATTR_SAR_CAPABILITY_CTL_GROUP_STATE */
+	len += nla_total_size(sizeof(u32));
 
 	skb = cfg80211_vendor_cmd_alloc_reply_skb(wiphy, len);
 	if (!skb) {
@@ -548,8 +574,7 @@ hdd_convert_sarv1_to_sarv2(struct hdd_context *hdd_ctx,
 	struct sar_limit_cmd_row *row;
 
 	hdd_enter();
-	if (hdd_ctx->sar_version != SAR_VERSION_2 &&
-	    hdd_ctx->sar_version != SAR_VERSION_3) {
+	if (hdd_ctx->sar_version != SAR_VERSION_2) {
 		hdd_debug("SAR version: %d", hdd_ctx->sar_version);
 		return false;
 	}
@@ -662,7 +687,7 @@ static int wlan_hdd_cfg80211_sar_convert_modulation(u32 nl80211_value,
 
 /**
  * hdd_extract_sar_nested_attrs() - Extract nested SAR attribute
- * @spec: nested nla attribute
+ * @spec: nested nla attribue
  * @row: output to hold extract nested attribute
  *
  * This function extracts nested SAR attribute one at a time which means
@@ -773,14 +798,13 @@ static int __wlan_hdd_set_sar_power_limits(struct wiphy *wiphy,
 			QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_BDF0 &&
 		     sar_enable <=
 			QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_BDF4) &&
-		     (hdd_ctx->sar_version == SAR_VERSION_2 ||
-		      hdd_ctx->sar_version == SAR_VERSION_3) &&
+		     hdd_ctx->sar_version == SAR_VERSION_2 &&
 		     !hdd_ctx->config->enable_sar_conversion) {
 			hdd_err("SARV1 to SARV2 is disabled from ini");
 			return -EINVAL;
 		} else if (sar_enable ==
 				QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V2_0 &&
-				hdd_ctx->sar_version == SAR_VERSION_1) {
+			   hdd_ctx->sar_version == SAR_VERSION_1) {
 			hdd_err("FW expects SARV1 given command is SARV2");
 			return -EINVAL;
 		}

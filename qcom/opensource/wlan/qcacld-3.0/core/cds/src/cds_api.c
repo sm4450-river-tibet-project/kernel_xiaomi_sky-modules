@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022,2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -85,8 +85,6 @@
 #include <qwlan_version.h>
 #include <qdf_trace.h>
 #include <qdf_nbuf.h>
-#include "wlan_dp_ucfg_api.h"
-#include "wlan_dp_prealloc.h"
 
 /* Preprocessor Definitions and Constants */
 
@@ -445,6 +443,7 @@ static void cds_cdp_cfg_attach(struct wlan_objmgr_psoc *psoc)
 {
 	struct txrx_pdev_cfg_param_t cdp_cfg = {0};
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	struct hdd_context *hdd_ctx = gp_cds_context->hdd_context;
 	uint32_t gro_bit_set;
 
 	cdp_cfg.is_full_reorder_offload = DP_REORDER_OFFLOAD_SUPPORT;
@@ -456,7 +455,7 @@ static void cds_cdp_cfg_attach(struct wlan_objmgr_psoc *psoc)
 		cfg_get(psoc, CFG_DP_IPA_UC_RX_IND_RING_COUNT);
 	cdp_cfg.uc_tx_partition_base =
 		cfg_get(psoc, CFG_DP_IPA_UC_TX_PARTITION_BASE);
-	cdp_cfg.enable_rxthread = ucfg_dp_is_rx_common_thread_enabled(psoc);
+	cdp_cfg.enable_rxthread = hdd_ctx->enable_rxthread;
 	cdp_cfg.ip_tcp_udp_checksum_offload =
 		cfg_get(psoc, CFG_DP_TCP_UDP_CKSUM_OFFLOAD);
 	cdp_cfg.nan_ip_tcp_udp_checksum_offload =
@@ -816,8 +815,7 @@ QDF_STATUS cds_open(struct wlan_objmgr_psoc *psoc)
 				goto err_soc_detach;
 			}
 		hdd_ctx->is_wifi3_0_target = true;
-	} else if (hdd_ctx->target_type == TARGET_TYPE_KIWI ||
-		   hdd_ctx->target_type == TARGET_TYPE_MANGO) {
+	} else if (hdd_ctx->target_type == TARGET_TYPE_KIWI) {
 		gp_cds_context->dp_soc =
 			cdp_soc_attach(BERYLLIUM_DP,
 				       gp_cds_context->hif_context,
@@ -964,8 +962,7 @@ QDF_STATUS cds_dp_open(struct wlan_objmgr_psoc *psoc)
 	    hdd_ctx->target_type == TARGET_TYPE_QCA6390 ||
 	    hdd_ctx->target_type == TARGET_TYPE_QCA6490 ||
 	    hdd_ctx->target_type == TARGET_TYPE_QCA6750 ||
-	    hdd_ctx->target_type == TARGET_TYPE_KIWI ||
-	    hdd_ctx->target_type == TARGET_TYPE_MANGO) {
+	    hdd_ctx->target_type == TARGET_TYPE_KIWI) {
 		qdf_status = cdp_pdev_init(cds_get_context(QDF_MODULE_ID_SOC),
 					   gp_cds_context->htc_ctx,
 					   gp_cds_context->qdf_ctx, 0);
@@ -1003,12 +1000,12 @@ QDF_STATUS cds_dp_open(struct wlan_objmgr_psoc *psoc)
 	cds_debug("CDS successfully Opened");
 
 	if (cdp_cfg_get(gp_cds_context->dp_soc, cfg_dp_tc_based_dyn_gro_enable))
-		ucfg_dp_set_tc_based_dyn_gro(psoc, true);
+		hdd_ctx->dp_agg_param.tc_based_dyn_gro = true;
 	else
-		ucfg_dp_set_tc_based_dyn_gro(psoc, false);
+		hdd_ctx->dp_agg_param.tc_based_dyn_gro = false;
 
-	ucfg_dp_set_tc_ingress_prio(psoc, cdp_cfg_get(gp_cds_context->dp_soc,
-						      cfg_dp_tc_ingress_prio));
+	hdd_ctx->dp_agg_param.tc_ingress_prio =
+		    cdp_cfg_get(gp_cds_context->dp_soc, cfg_dp_tc_ingress_prio);
 
 	return 0;
 
@@ -1337,9 +1334,13 @@ QDF_STATUS cds_post_disable(void)
 
 	/* flush any unprocessed scheduler messages */
 	sched_ctx = scheduler_get_context();
-	if (sched_ctx)
-		scheduler_queues_flush(sched_ctx);
-
+	if (sched_ctx) {
+		qdf_status = scheduler_disable();
+		if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
+			cds_err("Failed to disable scheduler");
+			return QDF_STATUS_E_INVAL;
+		}
+	}
 	/*
 	 * With new state machine changes cds_close can be invoked without
 	 * cds_disable. So, send the following clean up prerequisites to fw,
@@ -1390,11 +1391,6 @@ QDF_STATUS cds_close(struct wlan_objmgr_psoc *psoc)
 	QDF_ASSERT(QDF_IS_STATUS_SUCCESS(qdf_status));
 	if (QDF_IS_STATUS_ERROR(qdf_status))
 		cds_err("Failed to close CDS Scheduler");
-
-	qdf_status = dispatcher_disable();
-	QDF_ASSERT(QDF_IS_STATUS_SUCCESS(qdf_status));
-	if (QDF_IS_STATUS_ERROR(qdf_status))
-		cds_err("Failed to disable dispatcher; status:%d", qdf_status);
 
 	dispatcher_psoc_close(psoc);
 
@@ -2103,7 +2099,7 @@ void cds_set_wakelock_logging(bool value)
 
 	p_cds_context = cds_get_global_context();
 	if (!p_cds_context) {
-		cds_err("cds context is Invalid");
+		cds_err("cds context is Invald");
 		return;
 	}
 	p_cds_context->is_wakelock_log_enabled = value;
@@ -2123,7 +2119,7 @@ bool cds_is_wakelock_enabled(void)
 
 	p_cds_context = cds_get_global_context();
 	if (!p_cds_context) {
-		cds_err("cds context is Invalid");
+		cds_err("cds context is Invald");
 		return false;
 	}
 	return p_cds_context->is_wakelock_log_enabled;
@@ -2132,7 +2128,7 @@ bool cds_is_wakelock_enabled(void)
 /**
  * cds_set_ring_log_level() - Sets the log level of a particular ring
  * @ring_id: ring_id
- * @log_levelvalue: Log level specified
+ * @log_levelvalue: Log level specificed
  *
  * This function converts HLOS values to driver log levels and sets the log
  * level of a particular ring accordingly.
@@ -2146,7 +2142,7 @@ void cds_set_ring_log_level(uint32_t ring_id, uint32_t log_level)
 
 	p_cds_context = cds_get_global_context();
 	if (!p_cds_context) {
-		cds_err("cds context is Invalid");
+		cds_err("cds context is Invald");
 		return;
 	}
 
@@ -2198,7 +2194,7 @@ enum wifi_driver_log_level cds_get_ring_log_level(uint32_t ring_id)
 
 	p_cds_context = cds_get_global_context();
 	if (!p_cds_context) {
-		cds_err("cds context is Invalid");
+		cds_err("cds context is Invald");
 		return WLAN_LOG_LEVEL_OFF;
 	}
 
@@ -2272,7 +2268,7 @@ void cds_init_log_completion(void)
 /**
  * cds_set_log_completion() - Store the logging params
  * @is_fatal: Indicates if the event triggering bug report is fatal or not
- * @indicator: Source which triggered the bug report
+ * @indicator: Source which trigerred the bug report
  * @reason_code: Reason for triggering bug report
  * @recovery_needed: If recovery is needed after bug report
  *
@@ -2310,7 +2306,7 @@ QDF_STATUS cds_set_log_completion(uint32_t is_fatal,
 /**
  * cds_get_and_reset_log_completion() - Get and reset logging related params
  * @is_fatal: Indicates if the event triggering bug report is fatal or not
- * @indicator: Source which triggered the bug report
+ * @indicator: Source which trigerred the bug report
  * @reason_code: Reason for triggering bug report
  * @recovery_needed: If recovery is needed after bug report
  *
@@ -2473,7 +2469,7 @@ void cds_wlan_flush_host_logs_for_fatal(void)
 /**
  * cds_flush_logs() - Report fatal event to userspace
  * @is_fatal: Indicates if the event triggering bug report is fatal or not
- * @indicator: Source which triggered the bug report
+ * @indicator: Source which trigerred the bug report
  * @reason_code: Reason for triggering bug report
  * @dump_mac_trace: If mac trace are needed in logs.
  * @recovery_needed: If recovery is needed after bug report
@@ -2828,6 +2824,22 @@ cds_print_htc_credit_history(uint32_t count, qdf_abstract_print *print,
 				 print, print_priv);
 }
 #endif
+
+uint32_t cds_get_connectivity_stats_pkt_bitmap(void *context)
+{
+	struct hdd_adapter *adapter = NULL;
+
+	if (!context)
+		return 0;
+
+	adapter = (struct hdd_adapter *)context;
+	if (unlikely(adapter->magic != WLAN_HDD_ADAPTER_MAGIC)) {
+		cds_err("Magic cookie(%x) for adapter sanity verification is invalid",
+			adapter->magic);
+		return 0;
+	}
+	return adapter->pkt_type_bitmap;
+}
 
 #ifdef FEATURE_ALIGN_STATS_FROM_DP
 /**

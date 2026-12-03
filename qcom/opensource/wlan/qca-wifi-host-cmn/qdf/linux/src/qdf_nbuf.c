@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -21,16 +21,16 @@
  * DOC: qdf_nbuf.c
  * QCA driver framework(QDF) network buffer management APIs
  */
-#ifdef IPA_OFFLOAD
-#include <i_qdf_ipa_wdi3.h>
-#endif
+
 #include <linux/hashtable.h>
 #include <linux/kernel.h>
 #include <linux/version.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0))
+#include <linux/skbuff_ref.h>
+#endif
 #include <linux/skbuff.h>
 #include <linux/module.h>
 #include <linux/proc_fs.h>
-#include <linux/inetdevice.h>
 #include <qdf_atomic.h>
 #include <qdf_debugfs.h>
 #include <qdf_lock.h>
@@ -44,6 +44,7 @@
 #include <qdf_types.h>
 #include <net/ieee80211_radiotap.h>
 #include <pld_common.h>
+#include <qdf_crypto.h>
 
 #if defined(FEATURE_TSO)
 #include <net/ipv6.h>
@@ -602,7 +603,6 @@ skb_alloc:
 	return skb;
 }
 #else
-
 struct sk_buff *__qdf_nbuf_alloc(qdf_device_t osdev, size_t size, int reserve,
 				 int align, int prio, const char *func,
 				 uint32_t line)
@@ -745,6 +745,17 @@ __qdf_nbuf_t __qdf_nbuf_clone(__qdf_nbuf_t skb)
 qdf_export_symbol(__qdf_nbuf_clone);
 
 #ifdef NBUF_MEMORY_DEBUG
+enum qdf_nbuf_event_type {
+	QDF_NBUF_ALLOC,
+	QDF_NBUF_ALLOC_CLONE,
+	QDF_NBUF_ALLOC_COPY,
+	QDF_NBUF_ALLOC_FAILURE,
+	QDF_NBUF_FREE,
+	QDF_NBUF_MAP,
+	QDF_NBUF_UNMAP,
+	QDF_NBUF_ALLOC_COPY_EXPAND,
+};
+
 struct qdf_nbuf_event {
 	qdf_nbuf_t nbuf;
 	char func[QDF_MEM_FUNC_NAME_SIZE];
@@ -770,7 +781,7 @@ static int32_t qdf_nbuf_circular_index_next(qdf_atomic_t *index, int size)
 	return next % size;
 }
 
-void
+static void
 qdf_nbuf_history_add(qdf_nbuf_t nbuf, const char *func, uint32_t line,
 		     enum qdf_nbuf_event_type type)
 {
@@ -788,8 +799,7 @@ qdf_nbuf_history_add(qdf_nbuf_t nbuf, const char *func, uint32_t line,
 	event->line = line;
 	event->type = type;
 	event->timestamp = qdf_get_log_timestamp();
-	if (type == QDF_NBUF_MAP || type == QDF_NBUF_UNMAP ||
-	    type == QDF_NBUF_SMMU_MAP || type == QDF_NBUF_SMMU_UNMAP)
+	if (type == QDF_NBUF_MAP || type == QDF_NBUF_UNMAP)
 		event->iova = QDF_NBUF_CB_PADDR(nbuf);
 	else
 		event->iova = 0;
@@ -803,167 +813,6 @@ void qdf_set_smmu_fault_state(bool smmu_fault_state)
 }
 qdf_export_symbol(qdf_set_smmu_fault_state);
 #endif /* NBUF_MEMORY_DEBUG */
-
-#ifdef NBUF_SMMU_MAP_UNMAP_DEBUG
-#define qdf_nbuf_smmu_map_tracker_bits 11 /* 2048 buckets */
-qdf_tracker_declare(qdf_nbuf_smmu_map_tracker, qdf_nbuf_smmu_map_tracker_bits,
-		    "nbuf map-no-unmap events", "nbuf map", "nbuf unmap");
-
-static void qdf_nbuf_smmu_map_tracking_init(void)
-{
-	qdf_tracker_init(&qdf_nbuf_smmu_map_tracker);
-}
-
-static void qdf_nbuf_smmu_map_tracking_deinit(void)
-{
-	qdf_tracker_deinit(&qdf_nbuf_smmu_map_tracker);
-}
-
-static QDF_STATUS
-qdf_nbuf_track_smmu_map(qdf_nbuf_t nbuf, const char *func, uint32_t line)
-{
-	if (is_initial_mem_debug_disabled)
-		return QDF_STATUS_SUCCESS;
-
-	return qdf_tracker_track(&qdf_nbuf_smmu_map_tracker, nbuf, func, line);
-}
-
-static void
-qdf_nbuf_untrack_smmu_map(qdf_nbuf_t nbuf, const char *func, uint32_t line)
-{
-	if (is_initial_mem_debug_disabled)
-		return;
-
-	qdf_nbuf_history_add(nbuf, func, line, QDF_NBUF_SMMU_UNMAP);
-	qdf_tracker_untrack(&qdf_nbuf_smmu_map_tracker, nbuf, func, line);
-}
-
-void qdf_nbuf_map_check_for_smmu_leaks(void)
-{
-	qdf_tracker_check_for_leaks(&qdf_nbuf_smmu_map_tracker);
-}
-
-QDF_STATUS qdf_nbuf_smmu_map_debug(qdf_nbuf_t nbuf,
-				   uint8_t hdl,
-				   uint8_t num_buffers,
-				   qdf_mem_info_t *info,
-				   const char *func,
-				   uint32_t line)
-{
-	QDF_STATUS status;
-
-	status = qdf_nbuf_track_smmu_map(nbuf, func, line);
-	if (QDF_IS_STATUS_ERROR(status))
-		return status;
-
-	status = __qdf_ipa_wdi_create_smmu_mapping(hdl, num_buffers, info);
-
-	if (QDF_IS_STATUS_ERROR(status)) {
-		qdf_nbuf_untrack_smmu_map(nbuf, func, line);
-	} else {
-		if (!is_initial_mem_debug_disabled)
-			qdf_nbuf_history_add(nbuf, func, line, QDF_NBUF_MAP);
-		qdf_net_buf_debug_update_smmu_map_node(nbuf, info->iova,
-						       info->pa, func, line);
-	}
-
-	return status;
-}
-
-qdf_export_symbol(qdf_nbuf_smmu_map_debug);
-
-QDF_STATUS qdf_nbuf_smmu_unmap_debug(qdf_nbuf_t nbuf,
-				     uint8_t hdl,
-				     uint8_t num_buffers,
-				     qdf_mem_info_t *info,
-				     const char *func,
-				     uint32_t line)
-{
-	QDF_STATUS status;
-
-	qdf_nbuf_untrack_smmu_map(nbuf, func, line);
-	status = __qdf_ipa_wdi_release_smmu_mapping(hdl, num_buffers, info);
-	qdf_net_buf_debug_update_smmu_unmap_node(nbuf, info->iova,
-						 info->pa, func, line);
-	return status;
-}
-
-qdf_export_symbol(qdf_nbuf_smmu_unmap_debug);
-
-static void qdf_nbuf_panic_on_free_if_smmu_mapped(qdf_nbuf_t nbuf,
-						  const char *func,
-						  uint32_t line)
-{
-	char map_func[QDF_TRACKER_FUNC_SIZE];
-	uint32_t map_line;
-
-	if (!qdf_tracker_lookup(&qdf_nbuf_smmu_map_tracker, nbuf,
-				&map_func, &map_line))
-		return;
-
-	QDF_MEMDEBUG_PANIC("Nbuf freed @ %s:%u while mapped from %s:%u",
-			   func, line, map_func, map_line);
-}
-
-static inline void qdf_net_buf_update_smmu_params(QDF_NBUF_TRACK *p_node)
-{
-	p_node->smmu_unmap_line_num = 0;
-	p_node->is_nbuf_smmu_mapped = false;
-	p_node->smmu_map_line_num = 0;
-	p_node->smmu_map_func_name[0] = '\0';
-	p_node->smmu_unmap_func_name[0] = '\0';
-	p_node->smmu_unmap_iova_addr = 0;
-	p_node->smmu_unmap_pa_addr = 0;
-	p_node->smmu_map_iova_addr = 0;
-	p_node->smmu_map_pa_addr = 0;
-}
-#else
-#ifdef NBUF_MEMORY_DEBUG
-static void qdf_nbuf_smmu_map_tracking_init(void)
-{
-}
-
-static void qdf_nbuf_smmu_map_tracking_deinit(void)
-{
-}
-
-static void qdf_nbuf_panic_on_free_if_smmu_mapped(qdf_nbuf_t nbuf,
-						  const char *func,
-						  uint32_t line)
-{
-}
-
-static inline void qdf_net_buf_update_smmu_params(QDF_NBUF_TRACK *p_node)
-{
-}
-#endif
-
-#ifdef IPA_OFFLOAD
-QDF_STATUS qdf_nbuf_smmu_map_debug(qdf_nbuf_t nbuf,
-				   uint8_t hdl,
-				   uint8_t num_buffers,
-				   qdf_mem_info_t *info,
-				   const char *func,
-				   uint32_t line)
-{
-	return  __qdf_ipa_wdi_create_smmu_mapping(hdl, num_buffers, info);
-}
-
-qdf_export_symbol(qdf_nbuf_smmu_map_debug);
-
-QDF_STATUS qdf_nbuf_smmu_unmap_debug(qdf_nbuf_t nbuf,
-				     uint8_t hdl,
-				     uint8_t num_buffers,
-				     qdf_mem_info_t *info,
-				     const char *func,
-				     uint32_t line)
-{
-	return __qdf_ipa_wdi_release_smmu_mapping(hdl, num_buffers, info);
-}
-
-qdf_export_symbol(qdf_nbuf_smmu_unmap_debug);
-#endif
-#endif
 
 #ifdef NBUF_MAP_UNMAP_DEBUG
 #define qdf_nbuf_map_tracker_bits 11 /* 2048 buckets */
@@ -1002,6 +851,11 @@ qdf_nbuf_untrack_map(qdf_nbuf_t nbuf, const char *func, uint32_t line)
 void qdf_nbuf_map_check_for_leaks(void)
 {
 	qdf_tracker_check_for_leaks(&qdf_nbuf_map_tracker);
+}
+
+void qdf_nbuf_detect_track_list_corruption(void *ptr, uint32_t size)
+{
+	qdf_tracker_check_list_corruption(&qdf_nbuf_map_tracker, ptr, size);
 }
 
 QDF_STATUS qdf_nbuf_map_debug(qdf_device_t osdev,
@@ -1352,6 +1206,7 @@ __qdf_nbuf_set_rx_cksum(struct sk_buff *skb, qdf_nbuf_rx_cksum_t *cksum)
 		break;
 	case QDF_NBUF_RX_CKSUM_TCP_UDP_UNNECESSARY:
 		skb->ip_summed = CHECKSUM_UNNECESSARY;
+		skb->csum_level = cksum->csum_level;
 		break;
 	case QDF_NBUF_RX_CKSUM_TCP_UDP_HW:
 		skb->ip_summed = CHECKSUM_PARTIAL;
@@ -1486,46 +1341,56 @@ __qdf_nbuf_data_get_dhcp_subtype(uint8_t *data)
 	return subtype;
 }
 
-#define EAPOL_MASK				0x8002
-#define EAPOL_M1_BIT_MASK			0x8000
-#define EAPOL_M2_BIT_MASK			0x0000
-#define EAPOL_M3_BIT_MASK			0x8002
-#define EAPOL_M4_BIT_MASK			0x0002
+#define EAPOL_WPA_KEY_INFO_ACK BIT(7)
+#define EAPOL_WPA_KEY_INFO_MIC BIT(8)
+#define EAPOL_WPA_KEY_INFO_ENCR_KEY_DATA BIT(12) /* IEEE 802.11i/RSN only */
+
 /**
- * __qdf_nbuf_data_get_eapol_subtype() - get the subtype
- *            of EAPOL packet.
+ * __qdf_nbuf_data_get_eapol_subtype() - get the subtype of EAPOL packet.
  * @data: Pointer to EAPOL packet data buffer
  *
  * This func. returns the subtype of EAPOL packet.
+ *
+ * We can distinguish M1/M3 from M2/M4 by the ack bit in the keyinfo field
+ * The ralationship between the ack bit and EAPOL type is as follows:
+ *
+ *  EAPOL type  |   M1    M2   M3  M4
+ * --------------------------------------
+ *     Ack      |   1     0    1   0
+ * --------------------------------------
+ *
+ * Then, we can differentiate M1 from M3, M2 from M4 by below methods:
+ * M2/M4: by keyDataLength being AES_BLOCK_SIZE for FILS and 0 otherwise.
+ * M1/M3: by the mic/encrKeyData bit in the keyinfo field.
  *
  * Return: subtype of the EAPOL packet.
  */
 enum qdf_proto_subtype
 __qdf_nbuf_data_get_eapol_subtype(uint8_t *data)
 {
-	uint16_t eapol_key_info;
-	enum qdf_proto_subtype subtype = QDF_PROTO_INVALID;
-	uint16_t mask;
+	uint16_t key_info, key_data_length;
+	enum qdf_proto_subtype subtype;
 
-	eapol_key_info = (uint16_t)(*(uint16_t *)
-			(data + EAPOL_KEY_INFO_OFFSET));
+	key_info = qdf_ntohs((uint16_t)(*(uint16_t *)
+			(data + EAPOL_KEY_INFO_OFFSET)));
 
-	mask = eapol_key_info & EAPOL_MASK;
+	key_data_length = qdf_ntohs((uint16_t)(*(uint16_t *)
+				(data + EAPOL_KEY_DATA_LENGTH_OFFSET)));
 
-	switch (mask) {
-	case EAPOL_M1_BIT_MASK:
-		subtype = QDF_PROTO_EAPOL_M1;
-		break;
-	case EAPOL_M2_BIT_MASK:
-		subtype = QDF_PROTO_EAPOL_M2;
-		break;
-	case EAPOL_M3_BIT_MASK:
-		subtype = QDF_PROTO_EAPOL_M3;
-		break;
-	case EAPOL_M4_BIT_MASK:
-		subtype = QDF_PROTO_EAPOL_M4;
-		break;
-	}
+	if (key_info & EAPOL_WPA_KEY_INFO_ACK)
+		if (key_info &
+		    (EAPOL_WPA_KEY_INFO_MIC | EAPOL_WPA_KEY_INFO_ENCR_KEY_DATA))
+			subtype = QDF_PROTO_EAPOL_M3;
+		else
+			subtype = QDF_PROTO_EAPOL_M1;
+	else
+		if (key_data_length == 0 ||
+		    (!(key_info & EAPOL_WPA_KEY_INFO_MIC) &&
+		     (key_info & EAPOL_WPA_KEY_INFO_ENCR_KEY_DATA) &&
+		     key_data_length == AES_BLOCK_SIZE))
+			subtype = QDF_PROTO_EAPOL_M4;
+		else
+			subtype = QDF_PROTO_EAPOL_M2;
 
 	return subtype;
 }
@@ -1641,57 +1506,6 @@ __qdf_nbuf_data_get_icmpv6_subtype(uint8_t *data)
 }
 
 /**
- * __qdf_nbuf_is_ipv4_last_fragment() - Check if IPv4 packet is last fragment
- * @skb: Buffer
- *
- * This function checks IPv4 packet is last fragment or not.
- * Caller has to call this function for IPv4 packets only.
- *
- * Return: True if IPv4 packet is last fragment otherwise false
- */
-bool
-__qdf_nbuf_is_ipv4_last_fragment(struct sk_buff *skb)
-{
-	if (((ntohs(ip_hdr(skb)->frag_off) & ~IP_OFFSET) & IP_MF) == 0)
-		return true;
-
-	return false;
-}
-
-/**
- * __qdf_nbuf_data_set_ipv4_tos() - set the TOS for IPv4 packet
- * @data: pointer to skb payload
- * @tos: value of TOS to be set
- *
- * This func. set the TOS field of IPv4 packet.
- *
- * Return: None
- */
-void
-__qdf_nbuf_data_set_ipv4_tos(uint8_t *data, uint8_t tos)
-{
-	*(uint8_t *)(data + QDF_NBUF_TRAC_IPV4_TOS_OFFSET) = tos;
-}
-
-/**
- * __qdf_nbuf_data_get_ipv4_tos() - get the TOS type of IPv4 packet
- * @data: Pointer to skb payload
- *
- * This func. returns the TOS type of IPv4 packet.
- *
- * Return: TOS type of IPv4 packet.
- */
-uint8_t
-__qdf_nbuf_data_get_ipv4_tos(uint8_t *data)
-{
-	uint8_t tos;
-
-	tos = (uint8_t)(*(uint8_t *)(data +
-			QDF_NBUF_TRAC_IPV4_TOS_OFFSET));
-	return tos;
-}
-
-/**
  * __qdf_nbuf_data_get_ipv4_proto() - get the proto type
  *            of IPV4 packet.
  * @data: Pointer to IPV4 packet data buffer
@@ -1708,43 +1522,6 @@ __qdf_nbuf_data_get_ipv4_proto(uint8_t *data)
 	proto_type = (uint8_t)(*(uint8_t *)(data +
 				QDF_NBUF_TRAC_IPV4_PROTO_TYPE_OFFSET));
 	return proto_type;
-}
-
-/**
- * __qdf_nbuf_data_get_ipv6_tc() - get the TC field
- *                                 of IPv6 packet.
- * @data: Pointer to IPv6 packet data buffer
- *
- * This func. returns the TC field of IPv6 packet.
- *
- * Return: traffic classification of IPv6 packet.
- */
-uint8_t
-__qdf_nbuf_data_get_ipv6_tc(uint8_t *data)
-{
-	struct ipv6hdr *hdr;
-
-	hdr =  (struct ipv6hdr *)(data + QDF_NBUF_TRAC_IPV6_OFFSET);
-	return ip6_tclass(ip6_flowinfo(hdr));
-}
-
-/**
- * __qdf_nbuf_data_set_ipv6_tc() - set the TC field
- *                                 of IPv6 packet.
- * @data: Pointer to skb payload
- * @tc: value to set to IPv6 header TC field
- *
- * This func. set the TC field of IPv6 header.
- *
- * Return: None
- */
-void
-__qdf_nbuf_data_set_ipv6_tc(uint8_t *data, uint8_t tc)
-{
-	struct ipv6hdr *hdr;
-
-	hdr =  (struct ipv6hdr *)(data + QDF_NBUF_TRAC_IPV6_OFFSET);
-	ip6_flow_hdr(hdr, tc, ip6_flowlabel(hdr));
 }
 
 /**
@@ -1872,140 +1649,6 @@ bool __qdf_nbuf_is_ipv4_wapi_pkt(struct sk_buff *skb)
 		return false;
 }
 qdf_export_symbol(__qdf_nbuf_is_ipv4_wapi_pkt);
-
-/**
- * qdf_nbuf_is_ipv6_vlan_pkt() - check whether packet is vlan IPV6
- * @data: Pointer to network data buffer
- *
- * This api is for vlan header included ipv6 packet.
- *
- * Return: true if packet is vlan header included IPV6
- *	   false otherwise.
- */
-static bool qdf_nbuf_is_ipv6_vlan_pkt(uint8_t *data)
-{
-	uint16_t ether_type;
-
-	ether_type = *(uint16_t *)(data + QDF_NBUF_TRAC_ETH_TYPE_OFFSET);
-
-	if (unlikely(ether_type == QDF_SWAP_U16(QDF_ETH_TYPE_8021Q))) {
-		ether_type = *(uint16_t *)(data +
-					   QDF_NBUF_TRAC_VLAN_ETH_TYPE_OFFSET);
-
-		if (ether_type == QDF_SWAP_U16(QDF_NBUF_TRAC_IPV6_ETH_TYPE))
-			return true;
-	}
-	return false;
-}
-
-/**
- * qdf_nbuf_is_ipv4_vlan_pkt() - check whether packet is vlan IPV4
- * @data: Pointer to network data buffer
- *
- * This api is for vlan header included ipv4 packet.
- *
- * Return: true if packet is vlan header included IPV4
- *	   false otherwise.
- */
-static bool qdf_nbuf_is_ipv4_vlan_pkt(uint8_t *data)
-{
-	uint16_t ether_type;
-
-	ether_type = *(uint16_t *)(data + QDF_NBUF_TRAC_ETH_TYPE_OFFSET);
-
-	if (unlikely(ether_type == QDF_SWAP_U16(QDF_ETH_TYPE_8021Q))) {
-		ether_type = *(uint16_t *)(data +
-					   QDF_NBUF_TRAC_VLAN_ETH_TYPE_OFFSET);
-
-		if (ether_type == QDF_SWAP_U16(QDF_NBUF_TRAC_IPV4_ETH_TYPE))
-			return true;
-	}
-	return false;
-}
-
-/**
- * __qdf_nbuf_data_is_ipv4_igmp_pkt() - check if skb data is a igmp packet
- * @data: Pointer to network data buffer
- *
- * This api is for ipv4 packet.
- *
- * Return: true if packet is igmp packet
- *	   false otherwise.
- */
-bool __qdf_nbuf_data_is_ipv4_igmp_pkt(uint8_t *data)
-{
-	uint8_t pkt_type;
-
-	if (__qdf_nbuf_data_is_ipv4_pkt(data)) {
-		pkt_type = (uint8_t)(*(uint8_t *)(data +
-				QDF_NBUF_TRAC_IPV4_PROTO_TYPE_OFFSET));
-		goto is_igmp;
-	}
-
-	if (qdf_nbuf_is_ipv4_vlan_pkt(data)) {
-		pkt_type = (uint8_t)(*(uint8_t *)(
-				data +
-				QDF_NBUF_TRAC_VLAN_IPV4_PROTO_TYPE_OFFSET));
-		goto is_igmp;
-	}
-
-	return false;
-is_igmp:
-	if (pkt_type == QDF_NBUF_TRAC_IGMP_TYPE)
-		return true;
-
-	return false;
-}
-
-qdf_export_symbol(__qdf_nbuf_data_is_ipv4_igmp_pkt);
-
-/**
- * __qdf_nbuf_data_is_ipv6_igmp_pkt() - check if skb data is a igmp packet
- * @data: Pointer to network data buffer
- *
- * This api is for ipv6 packet.
- *
- * Return: true if packet is igmp packet
- *	   false otherwise.
- */
-bool __qdf_nbuf_data_is_ipv6_igmp_pkt(uint8_t *data)
-{
-	uint8_t pkt_type;
-	uint8_t next_hdr;
-
-	if (__qdf_nbuf_data_is_ipv6_pkt(data)) {
-		pkt_type = (uint8_t)(*(uint8_t *)(data +
-				QDF_NBUF_TRAC_IPV6_PROTO_TYPE_OFFSET));
-		next_hdr = (uint8_t)(*(uint8_t *)(
-				data +
-				QDF_NBUF_TRAC_IPV6_OFFSET +
-				QDF_NBUF_TRAC_IPV6_HEADER_SIZE));
-		goto is_mld;
-	}
-
-	if (qdf_nbuf_is_ipv6_vlan_pkt(data)) {
-		pkt_type = (uint8_t)(*(uint8_t *)(
-				data +
-				QDF_NBUF_TRAC_VLAN_IPV6_PROTO_TYPE_OFFSET));
-		next_hdr = (uint8_t)(*(uint8_t *)(
-				data +
-				QDF_NBUF_TRAC_VLAN_IPV6_OFFSET +
-				QDF_NBUF_TRAC_IPV6_HEADER_SIZE));
-		goto is_mld;
-	}
-
-	return false;
-is_mld:
-	if (pkt_type == QDF_NBUF_TRAC_ICMPV6_TYPE)
-		return true;
-	if ((pkt_type == QDF_NBUF_TRAC_HOPOPTS_TYPE) &&
-	    (next_hdr == QDF_NBUF_TRAC_ICMPV6_TYPE))
-		return true;
-
-	return false;
-}
-
-qdf_export_symbol(__qdf_nbuf_data_is_ipv6_igmp_pkt);
 
 /**
  * __qdf_nbuf_is_ipv4_tdls_pkt() - check if skb data is a tdls packet
@@ -2411,33 +2054,6 @@ bool __qdf_nbuf_data_is_icmpv4_rsp(uint8_t *data)
 	return false;
 }
 
-bool __qdf_nbuf_data_is_icmpv4_redirect(uint8_t *data)
-{
-	uint8_t op_code;
-
-	op_code = (uint8_t)(*(uint8_t *)(data +
-				QDF_NBUF_PKT_ICMPv4_OPCODE_OFFSET));
-
-	if (op_code == QDF_NBUF_PKT_ICMPV4_REDIRECT)
-		return true;
-	return false;
-}
-
-qdf_export_symbol(__qdf_nbuf_data_is_icmpv4_redirect);
-
-bool __qdf_nbuf_data_is_icmpv6_redirect(uint8_t *data)
-{
-	uint8_t subtype;
-
-	subtype = (uint8_t)(*(uint8_t *)(data + ICMPV6_SUBTYPE_OFFSET));
-
-	if (subtype == ICMPV6_REDIRECT)
-		return true;
-	return false;
-}
-
-qdf_export_symbol(__qdf_nbuf_data_is_icmpv6_redirect);
-
 /**
  * __qdf_nbuf_data_get_icmpv4_src_ip() - get icmpv4 src IP
  * @data: Pointer to network data buffer
@@ -2512,9 +2128,6 @@ bool __qdf_nbuf_data_is_ipv6_dhcp_pkt(uint8_t *data)
 	uint16_t sport;
 	uint16_t dport;
 	uint8_t ipv6_offset;
-
-	if (!__qdf_nbuf_data_is_ipv6_pkt(data))
-		return false;
 
 	ipv6_offset = __qdf_nbuf_get_ip_offset(data);
 	sport = *(uint16_t *)(data + ipv6_offset +
@@ -2672,8 +2285,6 @@ bool __qdf_nbuf_data_is_icmpv6_pkt(uint8_t *data)
 		return false;
 }
 
-qdf_export_symbol(__qdf_nbuf_data_is_icmpv6_pkt);
-
 /**
  * __qdf_nbuf_data_is_ipv4_udp_pkt() - check if it is IPV4 UDP packet.
  * @data: Pointer to IPV4 UDP packet data buffer
@@ -2788,73 +2399,6 @@ bool __qdf_nbuf_is_bcast_pkt(qdf_nbuf_t nbuf)
 }
 qdf_export_symbol(__qdf_nbuf_is_bcast_pkt);
 
-/**
- * __qdf_nbuf_is_mcast_replay() - is multicast replay packet
- * @nbuf - sk buff
- *
- * Return: true if packet is multicast replay
- *	   false otherwise
- */
-bool __qdf_nbuf_is_mcast_replay(qdf_nbuf_t nbuf)
-{
-	struct ethhdr *eh = (struct ethhdr *)qdf_nbuf_data(nbuf);
-
-	if (unlikely(nbuf->pkt_type == PACKET_MULTICAST)) {
-		if (unlikely(ether_addr_equal(eh->h_source,
-					      nbuf->dev->dev_addr)))
-			return true;
-	}
-	return false;
-}
-
-/**
- * __qdf_nbuf_is_arp_local() - check if local or non local arp
- * @skb: pointer to sk_buff
- *
- * Return: true if local arp or false otherwise.
- */
-bool __qdf_nbuf_is_arp_local(struct sk_buff *skb)
-{
-	struct arphdr *arp;
-	struct in_ifaddr **ifap = NULL;
-	struct in_ifaddr *ifa = NULL;
-	struct in_device *in_dev;
-	unsigned char *arp_ptr;
-	__be32 tip;
-
-	arp = (struct arphdr *)skb->data;
-	if (arp->ar_op == htons(ARPOP_REQUEST)) {
-		/* if fail to acquire rtnl lock, assume it's local arp */
-		if (!rtnl_trylock())
-			return true;
-
-		in_dev = __in_dev_get_rtnl(skb->dev);
-		if (in_dev) {
-			for (ifap = &in_dev->ifa_list; (ifa = *ifap) != NULL;
-				ifap = &ifa->ifa_next) {
-				if (!strcmp(skb->dev->name, ifa->ifa_label))
-					break;
-			}
-		}
-
-		if (ifa && ifa->ifa_local) {
-			arp_ptr = (unsigned char *)(arp + 1);
-			arp_ptr += (skb->dev->addr_len + 4 +
-					skb->dev->addr_len);
-			memcpy(&tip, arp_ptr, 4);
-			qdf_debug("ARP packet: local IP: %x dest IP: %x",
-				  ifa->ifa_local, tip);
-			if (ifa->ifa_local == tip) {
-				rtnl_unlock();
-				return true;
-			}
-		}
-		rtnl_unlock();
-	}
-
-	return false;
-}
-
 #ifdef NBUF_MEMORY_DEBUG
 
 static spinlock_t g_qdf_net_buf_track_lock[QDF_NET_BUF_TRACK_MAX_SIZE];
@@ -2962,7 +2506,7 @@ static void qdf_nbuf_track_free(QDF_NBUF_TRACK *node)
 	/* Try to shrink the freelist if free_list_count > than FREEQ_POOLSIZE
 	 * only shrink the freelist if it is bigger than twice the number of
 	 * nbufs in use. If the driver is stalling in a consistent bursty
-	 * fashion, this will keep 3/4 of thee allocations from the free list
+	 * fasion, this will keep 3/4 of thee allocations from the free list
 	 * while also allowing the system to recover memory as less frantic
 	 * traffic occurs.
 	 */
@@ -3128,7 +2672,6 @@ void qdf_net_buf_debug_init(void)
 	qdf_atomic_set(&qdf_nbuf_history_index, -1);
 
 	qdf_nbuf_map_tracking_init();
-	qdf_nbuf_smmu_map_tracking_init();
 	qdf_nbuf_track_memory_manager_create();
 
 	for (i = 0; i < QDF_NET_BUF_TRACK_MAX_SIZE; i++) {
@@ -3181,7 +2724,6 @@ void qdf_net_buf_debug_exit(void)
 
 	qdf_nbuf_track_memory_manager_destroy();
 	qdf_nbuf_map_tracking_deinit();
-	qdf_nbuf_smmu_map_tracking_deinit();
 
 #ifdef CONFIG_HALT_KMEMLEAK
 	if (count) {
@@ -3273,7 +2815,6 @@ void qdf_net_buf_debug_add_node(qdf_nbuf_t net_buf, size_t size,
 			p_node->unmap_func_name[0] = '\0';
 			p_node->size = size;
 			p_node->time = qdf_get_log_timestamp();
-			qdf_net_buf_update_smmu_params(p_node);
 			qdf_mem_skb_inc(size);
 			p_node->p_next = gp_qdf_net_buf_track_tbl[i];
 			gp_qdf_net_buf_track_tbl[i] = p_node;
@@ -3339,66 +2880,6 @@ void qdf_net_buf_debug_update_map_node(qdf_nbuf_t net_buf,
 	}
 	spin_unlock_irqrestore(&g_qdf_net_buf_track_lock[i], irq_flag);
 }
-
-#ifdef NBUF_SMMU_MAP_UNMAP_DEBUG
-void qdf_net_buf_debug_update_smmu_map_node(qdf_nbuf_t nbuf,
-					    unsigned long iova,
-					    unsigned long pa,
-					    const char *func,
-					    uint32_t line)
-{
-	uint32_t i;
-	unsigned long irq_flag;
-	QDF_NBUF_TRACK *p_node;
-
-	if (is_initial_mem_debug_disabled)
-		return;
-
-	i = qdf_net_buf_debug_hash(nbuf);
-	spin_lock_irqsave(&g_qdf_net_buf_track_lock[i], irq_flag);
-
-	p_node = qdf_net_buf_debug_look_up(nbuf);
-
-	if (p_node) {
-		qdf_str_lcopy(p_node->smmu_map_func_name, func,
-			      QDF_MEM_FUNC_NAME_SIZE);
-		p_node->smmu_map_line_num = line;
-		p_node->is_nbuf_smmu_mapped = true;
-		p_node->smmu_map_iova_addr = iova;
-		p_node->smmu_map_pa_addr = pa;
-	}
-	spin_unlock_irqrestore(&g_qdf_net_buf_track_lock[i], irq_flag);
-}
-
-void qdf_net_buf_debug_update_smmu_unmap_node(qdf_nbuf_t nbuf,
-					      unsigned long iova,
-					      unsigned long pa,
-					      const char *func,
-					      uint32_t line)
-{
-	uint32_t i;
-	unsigned long irq_flag;
-	QDF_NBUF_TRACK *p_node;
-
-	if (is_initial_mem_debug_disabled)
-		return;
-
-	i = qdf_net_buf_debug_hash(nbuf);
-	spin_lock_irqsave(&g_qdf_net_buf_track_lock[i], irq_flag);
-
-	p_node = qdf_net_buf_debug_look_up(nbuf);
-
-	if (p_node) {
-		qdf_str_lcopy(p_node->smmu_unmap_func_name, func,
-			      QDF_MEM_FUNC_NAME_SIZE);
-		p_node->smmu_unmap_line_num = line;
-		p_node->is_nbuf_smmu_mapped = false;
-		p_node->smmu_unmap_iova_addr = iova;
-		p_node->smmu_unmap_pa_addr = pa;
-	}
-	spin_unlock_irqrestore(&g_qdf_net_buf_track_lock[i], irq_flag);
-}
-#endif
 
 void qdf_net_buf_debug_update_unmap_node(qdf_nbuf_t net_buf,
 					 const char *func_name,
@@ -3519,12 +3000,11 @@ qdf_export_symbol(qdf_net_buf_debug_acquire_skb);
  */
 void qdf_net_buf_debug_release_skb(qdf_nbuf_t net_buf)
 {
-	qdf_nbuf_t ext_list;
+	qdf_nbuf_t ext_list = qdf_nbuf_get_ext_list(net_buf);
 
 	if (is_initial_mem_debug_disabled)
 		return;
 
-	ext_list = qdf_nbuf_get_ext_list(net_buf);
 	while (ext_list) {
 		/*
 		 * Take care to free if it is Jumbo packet connected using
@@ -3616,7 +3096,6 @@ void qdf_nbuf_free_debug(qdf_nbuf_t nbuf, const char *func, uint32_t line)
 		goto free_buf;
 
 	/* Remove SKB from internal QDF tracking table */
-	qdf_nbuf_panic_on_free_if_smmu_mapped(nbuf, func, line);
 	qdf_nbuf_panic_on_free_if_mapped(nbuf, func, line);
 	qdf_net_buf_debug_delete_node(nbuf);
 	qdf_nbuf_history_add(nbuf, func, line, QDF_NBUF_FREE);
@@ -3640,8 +3119,6 @@ void qdf_nbuf_free_debug(qdf_nbuf_t nbuf, const char *func, uint32_t line)
 	ext_list = qdf_nbuf_get_ext_list(nbuf);
 	while (ext_list) {
 		if (qdf_nbuf_get_users(ext_list) == 1) {
-			qdf_nbuf_panic_on_free_if_smmu_mapped(ext_list, func,
-							      line);
 			qdf_nbuf_panic_on_free_if_mapped(ext_list, func, line);
 			idx = 0;
 			num_nr_frags = qdf_nbuf_get_nr_frags(ext_list);
@@ -3663,61 +3140,6 @@ free_buf:
 	__qdf_nbuf_free(nbuf);
 }
 qdf_export_symbol(qdf_nbuf_free_debug);
-
-struct sk_buff *__qdf_nbuf_alloc_simple(qdf_device_t osdev, size_t size,
-					const char *func, uint32_t line)
-{
-	struct sk_buff *skb;
-	int flags = GFP_KERNEL;
-
-	if (in_interrupt() || irqs_disabled() || in_atomic()) {
-		flags = GFP_ATOMIC;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
-		/*
-		 * Observed that kcompactd burns out CPU to make order-3 page.
-		 *__netdev_alloc_skb has 4k page fallback option just in case of
-		 * failing high order page allocation so we don't need to be
-		 * hard. Make kcompactd rest in piece.
-		 */
-		flags = flags & ~__GFP_KSWAPD_RECLAIM;
-#endif
-	}
-
-	skb = __netdev_alloc_skb(NULL, size, flags);
-
-
-	if (qdf_likely(is_initial_mem_debug_disabled)) {
-		if (qdf_likely(skb))
-			qdf_nbuf_count_inc(skb);
-	} else {
-		if (qdf_likely(skb)) {
-			qdf_nbuf_count_inc(skb);
-			qdf_net_buf_debug_add_node(skb, size, func, line);
-			qdf_nbuf_history_add(skb, func, line, QDF_NBUF_ALLOC);
-		} else {
-			qdf_nbuf_history_add(skb, func, line, QDF_NBUF_ALLOC_FAILURE);
-		}
-	}
-
-
-	return skb;
-}
-
-qdf_export_symbol(__qdf_nbuf_alloc_simple);
-
-void qdf_nbuf_free_debug_simple(qdf_nbuf_t nbuf, const char *func,
-				uint32_t line)
-{
-	if (qdf_likely(nbuf)) {
-		if (is_initial_mem_debug_disabled) {
-			dev_kfree_skb_any(nbuf);
-		} else {
-			qdf_nbuf_free_debug(nbuf, func, line);
-		}
-	}
-}
-
-qdf_export_symbol(qdf_nbuf_free_debug_simple);
 
 qdf_nbuf_t qdf_nbuf_clone_debug(qdf_nbuf_t buf, const char *func, uint32_t line)
 {
@@ -3819,7 +3241,6 @@ qdf_nbuf_unshare_debug(qdf_nbuf_t buf, const char *func_name,
 	qdf_frag_t p_frag;
 	uint32_t num_nr_frags;
 	uint32_t idx = 0;
-	qdf_nbuf_t ext_list, next;
 
 	if (is_initial_mem_debug_disabled)
 		return __qdf_nbuf_unshare(buf);
@@ -3827,9 +3248,6 @@ qdf_nbuf_unshare_debug(qdf_nbuf_t buf, const char *func_name,
 	/* Not a shared buffer, nothing to do */
 	if (!qdf_nbuf_is_cloned(buf))
 		return buf;
-
-	if (qdf_nbuf_get_users(buf) > 1)
-		goto unshare_buf;
 
 	/* Take care to delete the debug entries for frags */
 	num_nr_frags = qdf_nbuf_get_nr_frags(buf);
@@ -3844,36 +3262,24 @@ qdf_nbuf_unshare_debug(qdf_nbuf_t buf, const char *func_name,
 
 	qdf_net_buf_debug_delete_node(buf);
 
-	 /* Take care of jumbo packet connected using frag_list and frags */
-	ext_list = qdf_nbuf_get_ext_list(buf);
-	while (ext_list) {
+	unshared_buf = __qdf_nbuf_unshare(buf);
+
+	if (qdf_likely(unshared_buf)) {
+		qdf_net_buf_debug_add_node(unshared_buf, 0,
+					   func_name, line_num);
+
+		/* Take care to add the debug entries for frags */
+		num_nr_frags = qdf_nbuf_get_nr_frags(unshared_buf);
+
 		idx = 0;
-		next = qdf_nbuf_queue_next(ext_list);
-		num_nr_frags = qdf_nbuf_get_nr_frags(ext_list);
-
-		if (qdf_nbuf_get_users(ext_list) > 1) {
-			ext_list = next;
-			continue;
-		}
-
 		while (idx < num_nr_frags) {
-			p_frag = qdf_nbuf_get_frag_addr(ext_list, idx);
+			p_frag = qdf_nbuf_get_frag_addr(unshared_buf, idx);
 			if (qdf_likely(p_frag))
-				qdf_frag_debug_refcount_dec(p_frag, func_name,
+				qdf_frag_debug_refcount_inc(p_frag, func_name,
 							    line_num);
 			idx++;
 		}
-
-		qdf_net_buf_debug_delete_node(ext_list);
-		ext_list = next;
 	}
-
-unshare_buf:
-	unshared_buf = __qdf_nbuf_unshare(buf);
-
-	if (qdf_likely(unshared_buf))
-		qdf_net_buf_debug_add_node(unshared_buf, 0, func_name,
-					   line_num);
 
 	return unshared_buf;
 }
@@ -4028,7 +3434,7 @@ static inline void qdf_nbuf_tso_unmap_frag(
  * information
  * @osdev: qdf device handle
  * @skb: skb buffer
- * @tso_info: Parameters common to all segments
+ * @tso_info: Parameters common to all segements
  *
  * Get the TSO information that is common across all the TCP
  * segments of the jumbo packet
@@ -4078,7 +3484,7 @@ static uint8_t __qdf_nbuf_get_tso_cmn_seg_info(qdf_device_t osdev,
 		return 1;
 
 	if (tso_info->ethproto == htons(ETH_P_IP)) {
-		/* include IPv4 header length for IPV4 (total length) */
+		/* inlcude IPv4 header length for IPV4 (total length) */
 		tso_info->ip_tcp_hdr_len =
 			tso_info->eit_hdr_len - tso_info->l2_len;
 	} else if (tso_info->ethproto == htons(ETH_P_IPV6)) {
@@ -4104,7 +3510,7 @@ static uint8_t __qdf_nbuf_get_tso_cmn_seg_info(qdf_device_t osdev,
  * __qdf_nbuf_fill_tso_cmn_seg_info() - Init function for each TSO nbuf segment
  *
  * @curr_seg: Segment whose contents are initialized
- * @tso_cmn_info: Parameters common to all segments
+ * @tso_cmn_info: Parameters common to all segements
  *
  * Return: None
  */
@@ -4491,7 +3897,7 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 	 * Remainder non-zero and nr_frags zero implies end of skb data.
 	 * In that case, one more tso seg is required to accommodate
 	 * remaining data, hence num_segs++. If nr_frags is non-zero,
-	 * then remaining data will be accommodated while doing the calculation
+	 * then remaining data will be accomodated while doing the calculation
 	 * for nr_frags data. Hence, frags_per_tso++.
 	 */
 	if (remainder) {
@@ -4531,7 +3937,7 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 			 * positive. If frags_per_tso reaches the (max-1),
 			 * [First frags always have EIT header, therefore max-1]
 			 * increment the num_segs as no more data can be
-			 * accommodated in the curr tso seg. Reset the remainder
+			 * accomodated in the curr tso seg. Reset the remainder
 			 * and frags per tso and keep looping.
 			 */
 			frags_per_tso++;
@@ -4728,7 +4134,7 @@ __qdf_nbuf_dmamap_create(qdf_device_t osdev, __qdf_dma_map_t *dmap)
 {
 	QDF_STATUS error = QDF_STATUS_SUCCESS;
 	/*
-	 * driver can tell its SG capability, it must be handled.
+	 * driver can tell its SG capablity, it must be handled.
 	 * Bounce buffers if they are there
 	 */
 	(*dmap) = kzalloc(sizeof(struct __qdf_dma_map), GFP_KERNEL);
@@ -5036,7 +4442,6 @@ static unsigned int qdf_nbuf_update_radiotap_vht_flags(
 					uint32_t rtap_len)
 {
 	uint16_t vht_flags = 0;
-	struct mon_rx_user_status *rx_user_status = rx_status->rx_user_status;
 
 	rtap_len = qdf_align(rtap_len, 2);
 
@@ -5059,70 +4464,36 @@ static unsigned int qdf_nbuf_update_radiotap_vht_flags(
 		(rx_status->beamformed ?
 		 IEEE80211_RADIOTAP_VHT_FLAG_BEAMFORMED : 0);
 	rtap_len += 1;
-
-	if (!rx_user_status) {
-		switch (rx_status->vht_flag_values2) {
-		case IEEE80211_RADIOTAP_VHT_BW_20:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_20;
-			break;
-		case IEEE80211_RADIOTAP_VHT_BW_40:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_40;
-			break;
-		case IEEE80211_RADIOTAP_VHT_BW_80:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_80;
-			break;
-		case IEEE80211_RADIOTAP_VHT_BW_160:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_160;
-			break;
-		}
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_status->vht_flag_values3[0]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_status->vht_flag_values3[1]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_status->vht_flag_values3[2]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_status->vht_flag_values3[3]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_status->vht_flag_values4);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_status->vht_flag_values5);
-		rtap_len += 1;
-		put_unaligned_le16(rx_status->vht_flag_values6,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-	} else {
-		switch (rx_user_status->vht_flag_values2) {
-		case IEEE80211_RADIOTAP_VHT_BW_20:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_20;
-			break;
-		case IEEE80211_RADIOTAP_VHT_BW_40:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_40;
-			break;
-		case IEEE80211_RADIOTAP_VHT_BW_80:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_80;
-			break;
-		case IEEE80211_RADIOTAP_VHT_BW_160:
-			rtap_buf[rtap_len] = RADIOTAP_VHT_BW_160;
-			break;
-		}
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_user_status->vht_flag_values3[0]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_user_status->vht_flag_values3[1]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_user_status->vht_flag_values3[2]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_user_status->vht_flag_values3[3]);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_user_status->vht_flag_values4);
-		rtap_len += 1;
-		rtap_buf[rtap_len] = (rx_user_status->vht_flag_values5);
-		rtap_len += 1;
-		put_unaligned_le16(rx_user_status->vht_flag_values6,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	switch (rx_status->vht_flag_values2) {
+	case IEEE80211_RADIOTAP_VHT_BW_20:
+		rtap_buf[rtap_len] = RADIOTAP_VHT_BW_20;
+		break;
+	case IEEE80211_RADIOTAP_VHT_BW_40:
+		rtap_buf[rtap_len] = RADIOTAP_VHT_BW_40;
+		break;
+	case IEEE80211_RADIOTAP_VHT_BW_80:
+		rtap_buf[rtap_len] = RADIOTAP_VHT_BW_80;
+		break;
+	case IEEE80211_RADIOTAP_VHT_BW_160:
+		rtap_buf[rtap_len] = RADIOTAP_VHT_BW_160;
+		break;
 	}
+	rtap_len += 1;
+	rtap_buf[rtap_len] = (rx_status->vht_flag_values3[0]);
+	rtap_len += 1;
+	rtap_buf[rtap_len] = (rx_status->vht_flag_values3[1]);
+	rtap_len += 1;
+	rtap_buf[rtap_len] = (rx_status->vht_flag_values3[2]);
+	rtap_len += 1;
+	rtap_buf[rtap_len] = (rx_status->vht_flag_values3[3]);
+	rtap_len += 1;
+	rtap_buf[rtap_len] = (rx_status->vht_flag_values4);
+	rtap_len += 1;
+	rtap_buf[rtap_len] = (rx_status->vht_flag_values5);
+	rtap_len += 1;
+	put_unaligned_le16(rx_status->vht_flag_values6,
+			   &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
 	return rtap_len;
 }
@@ -5145,64 +4516,30 @@ qdf_nbuf_update_radiotap_he_flags(struct mon_rx_status *rx_status,
 	 * IEEE80211_RADIOTAP_HE u16, u16, u16, u16, u16, u16
 	 * Enable all "known" HE radiotap flags for now
 	 */
-	struct mon_rx_user_status *rx_user_status = rx_status->rx_user_status;
-
 	rtap_len = qdf_align(rtap_len, 2);
 
-	if (!rx_user_status) {
-		put_unaligned_le16(rx_status->he_data1, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_data1, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_data2, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_data2, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_data3, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_data3, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_data4, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_data4, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_data5, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_data5, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_data6, &rtap_buf[rtap_len]);
-		rtap_len += 2;
-		qdf_rl_debug("he data %x %x %x %x %x %x",
-			     rx_status->he_data1,
-			     rx_status->he_data2, rx_status->he_data3,
-			     rx_status->he_data4, rx_status->he_data5,
-			     rx_status->he_data6);
-	} else {
-		put_unaligned_le16(rx_user_status->he_data1,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_data2,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_data3,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_data4,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_data5,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_data6,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-		qdf_rl_debug("he data %x %x %x %x %x %x",
-			     rx_user_status->he_data1,
-			     rx_user_status->he_data2, rx_user_status->he_data3,
-			     rx_user_status->he_data4, rx_user_status->he_data5,
-			     rx_user_status->he_data6);
-	}
-
+	put_unaligned_le16(rx_status->he_data6, &rtap_buf[rtap_len]);
+	rtap_len += 2;
+	qdf_rl_debug("he data %x %x %x %x %x %x",
+		     rx_status->he_data1,
+		     rx_status->he_data2, rx_status->he_data3,
+		     rx_status->he_data4, rx_status->he_data5,
+		     rx_status->he_data6);
 	return rtap_len;
 }
 
@@ -5221,64 +4558,34 @@ static unsigned int
 qdf_nbuf_update_radiotap_he_mu_flags(struct mon_rx_status *rx_status,
 				     int8_t *rtap_buf, uint32_t rtap_len)
 {
-	struct mon_rx_user_status *rx_user_status = rx_status->rx_user_status;
-
 	rtap_len = qdf_align(rtap_len, 2);
 
 	/*
 	 * IEEE80211_RADIOTAP_HE_MU u16, u16, u8[4]
 	 * Enable all "known" he-mu radiotap flags for now
 	 */
+	put_unaligned_le16(rx_status->he_flags1, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-	if (!rx_user_status) {
-		put_unaligned_le16(rx_status->he_flags1, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_flags2, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_flags2, &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	rtap_buf[rtap_len] = rx_status->he_RU[0];
+	rtap_len += 1;
 
-		rtap_buf[rtap_len] = rx_status->he_RU[0];
-		rtap_len += 1;
+	rtap_buf[rtap_len] = rx_status->he_RU[1];
+	rtap_len += 1;
 
-		rtap_buf[rtap_len] = rx_status->he_RU[1];
-		rtap_len += 1;
+	rtap_buf[rtap_len] = rx_status->he_RU[2];
+	rtap_len += 1;
 
-		rtap_buf[rtap_len] = rx_status->he_RU[2];
-		rtap_len += 1;
-
-		rtap_buf[rtap_len] = rx_status->he_RU[3];
-		rtap_len += 1;
-		qdf_debug("he_flags %x %x he-RU %x %x %x %x",
-			  rx_status->he_flags1,
-			  rx_status->he_flags2, rx_status->he_RU[0],
-			  rx_status->he_RU[1], rx_status->he_RU[2],
-			  rx_status->he_RU[3]);
-	} else {
-		put_unaligned_le16(rx_user_status->he_flags1,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_flags2,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		rtap_buf[rtap_len] = rx_user_status->he_RU[0];
-		rtap_len += 1;
-
-		rtap_buf[rtap_len] = rx_user_status->he_RU[1];
-		rtap_len += 1;
-
-		rtap_buf[rtap_len] = rx_user_status->he_RU[2];
-		rtap_len += 1;
-
-		rtap_buf[rtap_len] = rx_user_status->he_RU[3];
-		rtap_len += 1;
-		qdf_debug("he_flags %x %x he-RU %x %x %x %x",
-			  rx_user_status->he_flags1,
-			  rx_user_status->he_flags2, rx_user_status->he_RU[0],
-			  rx_user_status->he_RU[1], rx_user_status->he_RU[2],
-			  rx_user_status->he_RU[3]);
-	}
+	rtap_buf[rtap_len] = rx_status->he_RU[3];
+	rtap_len += 1;
+	qdf_debug("he_flags %x %x he-RU %x %x %x %x",
+		  rx_status->he_flags1,
+		  rx_status->he_flags2, rx_status->he_RU[0],
+		  rx_status->he_RU[1], rx_status->he_RU[2],
+		  rx_status->he_RU[3]);
 
 	return rtap_len;
 }
@@ -5297,54 +4604,27 @@ static unsigned int
 qdf_nbuf_update_radiotap_he_mu_other_flags(struct mon_rx_status *rx_status,
 				     int8_t *rtap_buf, uint32_t rtap_len)
 {
-	struct mon_rx_user_status *rx_user_status = rx_status->rx_user_status;
-
 	rtap_len = qdf_align(rtap_len, 2);
 
 	/*
 	 * IEEE80211_RADIOTAP_HE-MU-OTHER u16, u16, u8, u8
 	 * Enable all "known" he-mu-other radiotap flags for now
 	 */
-	if (!rx_user_status) {
-		put_unaligned_le16(rx_status->he_per_user_1,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_per_user_1, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		put_unaligned_le16(rx_status->he_per_user_2,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
+	put_unaligned_le16(rx_status->he_per_user_2, &rtap_buf[rtap_len]);
+	rtap_len += 2;
 
-		rtap_buf[rtap_len] = rx_status->he_per_user_position;
-		rtap_len += 1;
+	rtap_buf[rtap_len] = rx_status->he_per_user_position;
+	rtap_len += 1;
 
-		rtap_buf[rtap_len] = rx_status->he_per_user_known;
-		rtap_len += 1;
-		qdf_debug("he_per_user %x %x pos %x knwn %x",
-			  rx_status->he_per_user_1,
-			  rx_status->he_per_user_2,
-			  rx_status->he_per_user_position,
-			  rx_status->he_per_user_known);
-	} else {
-		put_unaligned_le16(rx_user_status->he_per_user_1,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		put_unaligned_le16(rx_user_status->he_per_user_2,
-				   &rtap_buf[rtap_len]);
-		rtap_len += 2;
-
-		rtap_buf[rtap_len] = rx_user_status->he_per_user_position;
-		rtap_len += 1;
-
-		rtap_buf[rtap_len] = rx_user_status->he_per_user_known;
-		rtap_len += 1;
-		qdf_debug("he_per_user %x %x pos %x knwn %x",
-			  rx_user_status->he_per_user_1,
-			  rx_user_status->he_per_user_2,
-			  rx_user_status->he_per_user_position,
-			  rx_user_status->he_per_user_known);
-	}
-
+	rtap_buf[rtap_len] = rx_status->he_per_user_known;
+	rtap_len += 1;
+	qdf_debug("he_per_user %x %x pos %x knwn %x",
+		  rx_status->he_per_user_1,
+		  rx_status->he_per_user_2, rx_status->he_per_user_position,
+		  rx_status->he_per_user_known);
 	return rtap_len;
 }
 
@@ -5429,7 +4709,9 @@ qdf_nbuf_update_radiotap_eht_flags(struct mon_rx_status *rx_status,
 	put_unaligned_le32(rx_status->eht_data[5], &rtap_buf[rtap_len]);
 	rtap_len += 4;
 
-	for (user = 0; user < rx_status->num_eht_user_info_valid; user++) {
+	for (user = 0; user < EHT_USER_INFO_LEN &&
+	     rx_status->num_eht_user_info_valid &&
+	     user < rx_status->num_eht_user_info_valid; user++) {
 		put_unaligned_le32(rx_status->eht_user_info[user],
 				   &rtap_buf[rtap_len]);
 		rtap_len += 4;
@@ -5487,15 +4769,8 @@ static unsigned int qdf_nbuf_update_radiotap_ampdu_flags(
 #define QDF_MON_STATUS_GET_RSSI_IN_DBM(rx_status) \
 (rx_status->rssi_comb)
 #else
-#ifdef QCA_RSSI_DB2DBM
-#define QDF_MON_STATUS_GET_RSSI_IN_DBM(rx_status) \
-(((rx_status)->rssi_dbm_conv_support) ? \
-((rx_status)->rssi_comb + (rx_status)->rssi_offset) :\
-((rx_status)->rssi_comb + (rx_status)->chan_noise_floor))
-#else
 #define QDF_MON_STATUS_GET_RSSI_IN_DBM(rx_status) \
 (rx_status->rssi_comb + rx_status->chan_noise_floor)
-#endif
 #endif
 
 /**
@@ -5552,9 +4827,6 @@ unsigned int qdf_nbuf_update_radiotap(struct mon_rx_status *rx_status,
 	uint8_t length = rtap_len;
 	struct qdf_radiotap_vendor_ns_ath *radiotap_vendor_ns_ath;
 	struct qdf_radiotap_ext2 *rtap_ext2;
-	struct mon_rx_user_status *rx_user_status = rx_status->rx_user_status;
-
-	/* per user info */
 	qdf_le32_t *it_present;
 	uint32_t it_present_val;
 	bool radiotap_ext1_hdr_present = false;
@@ -5638,7 +4910,8 @@ unsigned int qdf_nbuf_update_radiotap(struct mon_rx_status *rx_status,
 
 	/* update tx flags for pkt capture*/
 	if (rx_status->add_rtap_ext) {
-		rthdr->it_present |=
+		length = rtap_len;
+		it_present_val |=
 			cpu_to_le32(1 << IEEE80211_RADIOTAP_TX_FLAGS);
 		rtap_len = qdf_nbuf_update_radiotap_tx_flags(rx_status,
 							     rtap_buf,
@@ -5793,23 +5066,10 @@ unsigned int qdf_nbuf_update_radiotap(struct mon_rx_status *rx_status,
 		rtap_ext2 = (struct qdf_radiotap_ext2 *)(rtap_buf + rtap_len);
 		rtap_ext2->ppdu_id = rx_status->ppdu_id;
 		rtap_ext2->prev_ppdu_id = rx_status->prev_ppdu_id;
-		if (!rx_user_status) {
-			rtap_ext2->tid = rx_status->tid;
-			rtap_ext2->start_seq = rx_status->start_seq;
-			qdf_mem_copy(rtap_ext2->ba_bitmap,
-				     rx_status->ba_bitmap,
-				     8 * (sizeof(uint32_t)));
-		} else {
-			uint8_t ba_bitmap_sz = rx_user_status->ba_bitmap_sz;
-
-			/* set default bitmap sz if not set */
-			ba_bitmap_sz = ba_bitmap_sz ? ba_bitmap_sz : 8;
-			rtap_ext2->tid = rx_user_status->tid;
-			rtap_ext2->start_seq = rx_user_status->start_seq;
-			qdf_mem_copy(rtap_ext2->ba_bitmap,
-				     rx_user_status->ba_bitmap,
-				     ba_bitmap_sz * (sizeof(uint32_t)));
-		}
+		rtap_ext2->tid = rx_status->tid;
+		rtap_ext2->start_seq = rx_status->start_seq;
+		qdf_mem_copy(rtap_ext2->ba_bitmap,
+			     rx_status->ba_bitmap, 8 * (sizeof(uint32_t)));
 
 		rtap_len += sizeof(*rtap_ext2);
 	}
@@ -5956,7 +5216,7 @@ qdf_export_symbol(qdf_nbuf_init_fast);
 
 #ifdef QDF_NBUF_GLOBAL_COUNT
 /**
- * __qdf_nbuf_mod_init() - Initialization routine for qdf_nuf
+ * __qdf_nbuf_mod_init() - Intialization routine for qdf_nuf
  *
  * Return void
  */
@@ -6022,28 +5282,6 @@ QDF_STATUS __qdf_nbuf_move_frag_page_offset(__qdf_nbuf_t nbuf, uint8_t idx,
 
 qdf_export_symbol(__qdf_nbuf_move_frag_page_offset);
 
-void __qdf_nbuf_remove_frag(__qdf_nbuf_t nbuf,
-			    uint16_t idx,
-			    uint16_t truesize)
-{
-	struct page *page;
-	uint16_t frag_len;
-
-	page = skb_frag_page(&skb_shinfo(nbuf)->frags[idx]);
-
-	if (qdf_unlikely(!page))
-		return;
-
-	frag_len = qdf_nbuf_get_frag_size_by_idx(nbuf, idx);
-	put_page(page);
-	nbuf->len -= frag_len;
-	nbuf->data_len -= frag_len;
-	nbuf->truesize -= truesize;
-	skb_shinfo(nbuf)->nr_frags--;
-}
-
-qdf_export_symbol(__qdf_nbuf_remove_frag);
-
 void __qdf_nbuf_add_rx_frag(__qdf_frag_t buf, __qdf_nbuf_t nbuf,
 			    int offset, int frag_len,
 			    unsigned int truesize, bool take_frag_ref)
@@ -6069,24 +5307,6 @@ void __qdf_nbuf_add_rx_frag(__qdf_frag_t buf, __qdf_nbuf_t nbuf,
 }
 
 qdf_export_symbol(__qdf_nbuf_add_rx_frag);
-
-void __qdf_nbuf_ref_frag(__qdf_frag_t buf)
-{
-	struct page *page;
-	skb_frag_t frag = {0};
-
-	page = virt_to_head_page(buf);
-	__skb_frag_set_page(&frag, page);
-
-	/*
-	 * since __skb_frag_ref() just use page to increase ref
-	 * we just decode page alone
-	 */
-	qdf_frag_count_inc(QDF_NBUF_FRAG_DEBUG_COUNT_ONE);
-	__skb_frag_ref(&frag);
-}
-
-qdf_export_symbol(__qdf_nbuf_ref_frag);
 
 #ifdef NBUF_FRAG_MEMORY_DEBUG
 
@@ -6146,25 +5366,6 @@ void qdf_nbuf_add_rx_frag_debug(qdf_frag_t buf, qdf_nbuf_t nbuf,
 }
 
 qdf_export_symbol(qdf_nbuf_add_rx_frag_debug);
-
-/**
- * qdf_nbuf_ref_frag_debug() - get frag reference
- * @buf: Frag pointer needs to be taken reference.
- *
- * return: void
- */
-void qdf_nbuf_ref_frag_debug(qdf_frag_t buf, const char *func, uint32_t line)
-{
-	__qdf_nbuf_ref_frag(buf);
-
-	if (qdf_likely(is_initial_mem_debug_disabled))
-		return;
-
-	/* Update frag refcount in frag debug tracking table */
-	qdf_frag_debug_refcount_inc(buf, func, line);
-}
-
-qdf_export_symbol(qdf_nbuf_ref_frag_debug);
 
 void qdf_net_buf_debug_acquire_frag(qdf_nbuf_t buf, const char *func,
 				    uint32_t line)
@@ -6270,160 +5471,7 @@ void qdf_net_buf_debug_release_frag(qdf_nbuf_t buf, const char *func,
 }
 
 qdf_export_symbol(qdf_net_buf_debug_release_frag);
-
-/**
- * qdf_nbuf_remove_frag_debug - Remove frag from nbuf
- * @nbuf: nbuf  where frag will be removed
- * @idx: frag index
- * @truesize: truesize of frag
- * @func: Caller function name
- * @line:  Caller function line no.
- *
- * Return: QDF_STATUS
- *
- */
-QDF_STATUS
-qdf_nbuf_remove_frag_debug(qdf_nbuf_t nbuf,
-			   uint16_t idx,
-			   uint16_t truesize,
-			   const char *func,
-			   uint32_t line)
-{
-	uint16_t num_frags;
-	qdf_frag_t frag;
-
-	if (qdf_unlikely(!nbuf))
-		return QDF_STATUS_E_INVAL;
-
-	num_frags = qdf_nbuf_get_nr_frags(nbuf);
-	if (idx >= num_frags)
-		return QDF_STATUS_E_INVAL;
-
-	if (qdf_likely(is_initial_mem_debug_disabled)) {
-		__qdf_nbuf_remove_frag(nbuf, idx, truesize);
-		return QDF_STATUS_SUCCESS;
-	}
-
-	frag = qdf_nbuf_get_frag_addr(nbuf, idx);
-	if (qdf_likely(frag))
-		qdf_frag_debug_refcount_dec(frag, func, line);
-
-	__qdf_nbuf_remove_frag(nbuf, idx, truesize);
-
-	return QDF_STATUS_SUCCESS;
-}
-
-qdf_export_symbol(qdf_nbuf_remove_frag_debug);
-
 #endif /* NBUF_FRAG_MEMORY_DEBUG */
-
-/**
- * qdf_get_nbuf_valid_frag() - Get nbuf to store frag
- * @nbuf: qdf_nbuf_t master nbuf
- *
- * Return: qdf_nbuf_t
- */
-qdf_nbuf_t qdf_get_nbuf_valid_frag(qdf_nbuf_t nbuf)
-{
-	qdf_nbuf_t last_nbuf;
-	uint32_t num_frags;
-
-	if (qdf_unlikely(!nbuf))
-		return NULL;
-
-	num_frags = qdf_nbuf_get_nr_frags(nbuf);
-
-	/* Check nbuf has enough memory to store frag memory */
-	if (num_frags < QDF_NBUF_MAX_FRAGS)
-		return nbuf;
-
-	if (!__qdf_nbuf_has_fraglist(nbuf))
-		return NULL;
-
-	last_nbuf = __qdf_nbuf_get_last_frag_list_nbuf(nbuf);
-	if (qdf_unlikely(!last_nbuf))
-		return NULL;
-
-	num_frags = qdf_nbuf_get_nr_frags(last_nbuf);
-	if (num_frags < QDF_NBUF_MAX_FRAGS)
-		return last_nbuf;
-
-	return NULL;
-}
-
-qdf_export_symbol(qdf_get_nbuf_valid_frag);
-
-/**
- * qdf_nbuf_add_frag_debug() - Add frag to nbuf
- * @osdev: Device handle
- * @buf: Frag pointer needs to be added in nbuf frag
- * @nbuf: qdf_nbuf_t where frag will be added
- * @offset: Offset in frag to be added to nbuf_frags
- * @frag_len: Frag length
- * @truesize: truesize
- * @take_frag_ref: Whether to take ref for frag or not
- *      This bool must be set as per below comdition:
- *      1. False: If this frag is being added in any nbuf
- *              for the first time after allocation
- *      2. True: If frag is already attached part of any
- *              nbuf
- * @minsize: Minimum size to allocate
- * @func: Caller function name
- * @line: Caller function line no.
- *
- * if number of frag exceed maximum frag array. A new nbuf is allocated
- * with minimum headroom and frag it added to that nbuf.
- * new nbuf is added as frag_list to the master nbuf.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-qdf_nbuf_add_frag_debug(qdf_device_t osdev, qdf_frag_t buf,
-			qdf_nbuf_t nbuf, int offset,
-			int frag_len, unsigned int truesize,
-			bool take_frag_ref, unsigned int minsize,
-			const char *func, uint32_t line)
-{
-	qdf_nbuf_t cur_nbuf;
-	qdf_nbuf_t this_nbuf;
-
-	cur_nbuf = nbuf;
-	this_nbuf = nbuf;
-
-	if (qdf_unlikely(!frag_len || !buf)) {
-		qdf_nofl_err("%s : %d frag[ buf[%pK] len[%d]] not valid\n",
-			     func, line,
-			     buf, frag_len);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	this_nbuf = qdf_get_nbuf_valid_frag(this_nbuf);
-
-	if (this_nbuf) {
-		cur_nbuf = this_nbuf;
-	} else {
-		/* allocate a dummy mpdu buffer of 64 bytes headroom */
-		this_nbuf = qdf_nbuf_alloc(osdev, minsize, minsize, 4, false);
-		if (qdf_unlikely(!this_nbuf)) {
-			qdf_nofl_err("%s : %d no memory to allocate\n",
-				     func, line);
-			return QDF_STATUS_E_NOMEM;
-		}
-	}
-
-	qdf_nbuf_add_rx_frag(buf, this_nbuf, offset, frag_len, truesize,
-			     take_frag_ref);
-
-	if (this_nbuf != cur_nbuf) {
-		/* add new skb to frag list */
-		qdf_nbuf_append_ext_list(nbuf, this_nbuf,
-					 qdf_nbuf_len(this_nbuf));
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
-qdf_export_symbol(qdf_nbuf_add_frag_debug);
 
 #ifdef MEMORY_DEBUG
 void qdf_nbuf_acquire_track_lock(uint32_t index,
@@ -6460,13 +5508,6 @@ uint64_t qdf_nbuf_get_timestamp(qdf_nbuf_t buf)
 }
 
 qdf_export_symbol(qdf_nbuf_get_timestamp);
-
-uint64_t qdf_nbuf_get_timestamp_us(qdf_nbuf_t buf)
-{
-	return __qdf_nbuf_get_timestamp_us(buf);
-}
-
-qdf_export_symbol(qdf_nbuf_get_timestamp_us);
 
 uint64_t qdf_nbuf_get_timedelta_us(qdf_nbuf_t buf)
 {

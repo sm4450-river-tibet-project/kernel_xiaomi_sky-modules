@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -23,7 +23,6 @@
 
 #include <wlan_mlo_mgr_cmn.h>
 #include <wlan_mlo_mgr_public_structs.h>
-#include "wlan_mlo_mgr_msgq.h"
 
 #define WLAN_RESV_AID_BITS 0xc000
 #define WLAN_AID(b)    ((b) & ~0xc000)
@@ -46,39 +45,11 @@ bool mlo_ap_vdev_attach(struct wlan_objmgr_vdev *vdev,
  * @vdev_count: vdev count
  * @wlan_vdev_list: vdev list
  *
- * This API gets all partner vdev's which have WLAN_VDEV_FEXT2_MLO bit
- * set.
- *
- * It takes references for all vdev's with bit set in the list. Callers
- * of this API should properly release references before destroying the
- * list.
- *
  * Return: None
  */
 void mlo_ap_get_vdev_list(struct wlan_objmgr_vdev *vdev,
 			  uint16_t *vdev_count,
 			  struct wlan_objmgr_vdev **wlan_vdev_list);
-
-/**
- * mlo_ap_get_partner_vdev_list_from_mld() - get partner vdev from MLD
- *                                           vdev_list without checking
- *                                           WLAN_VDEV_FEXT2_MLO bit
- * @vdev: vdev pointer
- * @vdev_count: vdev count
- * @wlan_vdev_list: vdev list
- *
- * This API gets all partner vdev's irrespective of WLAN_VDEV_FEXT2_MLO
- * bit. Ideally, it copies all partners of the MLD with references.
- *
- * It takes references for all vdev's in the list. The callers of this
- * API should properly release references before destroying the list.
- *
- * Return: None
- */
-void mlo_ap_get_partner_vdev_list_from_mld(
-		struct wlan_objmgr_vdev *vdev,
-		uint16_t *vdev_count,
-		struct wlan_objmgr_vdev **wlan_vdev_list);
 
 /**
  * mlo_ap_link_sync_wait_notify() - notify the mlo manager, once vdev
@@ -138,69 +109,6 @@ void wlan_vdev_mlme_aid_mgr_max_aid_set(struct wlan_objmgr_vdev *vdev,
  */
 QDF_STATUS wlan_vdev_mlme_set_start_aid(struct wlan_objmgr_vdev *vdev,
 					uint16_t start_aid);
-
-/**
- * wlan_vdev_mlme_get_start_aid() - set VDEV start AID
- * @vdev: vdev pointer
- *
- * This function sets start AID for the VDEV
- *
- * Return: start AID
- */
-uint16_t wlan_vdev_mlme_get_start_aid(struct wlan_objmgr_vdev *vdev);
-
-/**
- * wlan_mlo_vdev_init_mbss_aid_mgr() - Assigns tx vdev aid mgr to a VDEV
- * @ml_dev: MLO DEV context
- * @vdev: VDEV
- * @tx_vdev: Transmit VDEV
- *
- * This function assigns Tx VDEV's AID mgr to non-Tx VDEV
- *
- * Return: SUCCESS if assigned successfully
- */
-QDF_STATUS wlan_mlo_vdev_init_mbss_aid_mgr(struct wlan_mlo_dev_context *ml_dev,
-					   struct wlan_objmgr_vdev *vdev,
-					   struct wlan_objmgr_vdev *tx_vdev);
-
-/**
- * wlan_mlo_vdev_deinit_mbss_aid_mgr() - Resets aid mgr to a non-Tx VDEV
- * @mldev: MLO DEV context
- * @vdev: VDEV
- * @tx_vdev: Transmit VDEV
- *
- * This function resets AID mgr of non-Tx VDEV
- *
- * Return: SUCCESS if reset successfully
- */
-QDF_STATUS wlan_mlo_vdev_deinit_mbss_aid_mgr(struct wlan_mlo_dev_context *mldev,
-					     struct wlan_objmgr_vdev *vdev,
-					     struct wlan_objmgr_vdev *tx_vdev);
-
-/**
- * wlan_mlme_vdev_init_mbss_aid_mgr() - Assigns tx vdev aid mgr to a VDEV
- * @vdev: VDEV
- * @tx_vdev: Transmit VDEV
- *
- * This function assigns Tx VDEV's AID mgr to non-Tx VDEV
- *
- * Return: SUCCESS if assigned successfully
- */
-QDF_STATUS wlan_mlme_vdev_init_mbss_aid_mgr(struct wlan_objmgr_vdev *vdev,
-					    struct wlan_objmgr_vdev *tx_vdev);
-
-/**
- * wlan_mlme_vdev_deinit_mbss_aid_mgr() - Resets aid mgr to a non-Tx VDEV
- * @vdev: VDEV
- * @tx_vdev: Transmit VDEV
- *
- * This function resets AID mgr of non-Tx VDEV
- *
- * Return: SUCCESS if reset successfully
- */
-QDF_STATUS wlan_mlme_vdev_deinit_mbss_aid_mgr(struct wlan_objmgr_vdev *vdev,
-					      struct wlan_objmgr_vdev *tx_vdev);
-
 /**
  * wlan_vdev_aid_mgr_init() - VDEV AID mgr init
  * @max_aid: max AID
@@ -496,39 +404,4 @@ void mlo_ap_vdev_quiet_clear(struct wlan_objmgr_vdev *vdev);
  * Return: true, if any index is set, else false
  */
 bool mlo_ap_vdev_quiet_is_any_idx_set(struct wlan_objmgr_vdev *vdev);
-
-#ifdef UMAC_SUPPORT_MLNAWDS
-/**
- * mlo_peer_populate_nawds_params() - Populate nawds parameters in ml_peer
- * @ml_peer: ml_peer to which nawds config parameters need to be populated
- * @ml_info: ml_info with nawds config associated with this link
- *
- * Return: void
- */
-void mlo_peer_populate_nawds_params(
-		struct wlan_mlo_peer_context *ml_peer,
-		struct mlo_partner_info *ml_info);
-#else
-static inline
-void mlo_peer_populate_nawds_params(
-		struct wlan_mlo_peer_context *ml_peer,
-		struct mlo_partner_info *ml_info)
-{
-}
-#endif
-
-/**
- * mlo_peer_create_get_frm_buf() - get frm_buf to peer_create
- * @ml_peer: MLO peer
- * @peer_create: pointer to peer_create_notif context
- * @frm_buf: pointer to frame buffer to be cloned to peer_create
- *
- * Return: SUCCESS if
- * - peer_create frame buffer cloned successfully in non NAWDS case Or
- * - ml_peer is in NAWDS mode.
- */
-QDF_STATUS mlo_peer_create_get_frm_buf(
-		struct wlan_mlo_peer_context *ml_peer,
-		struct peer_create_notif_s *peer_create,
-		qdf_nbuf_t frm_buf);
 #endif

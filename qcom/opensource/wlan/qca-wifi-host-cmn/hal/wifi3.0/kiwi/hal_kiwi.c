@@ -34,7 +34,6 @@
 #include "hal_rx_flow_info.h"
 #include "hal_be_api.h"
 #include "reo_destination_ring_with_pn.h"
-#include "rx_reo_queue_1k.h"
 
 #include <hal_be_rx.h>
 
@@ -45,7 +44,7 @@
 #define UNIFIED_RXPCU_PPDU_END_INFO_8_RX_PPDU_DURATION_LSB \
 	RXPCU_PPDU_END_INFO_RX_PPDU_DURATION_LSB
 #define UNIFIED_PHYRX_HT_SIG_0_HT_SIG_INFO_PHYRX_HT_SIG_INFO_DETAILS_OFFSET \
-	PHYRX_HT_SIG_PHYRX_HT_SIG_INFO_DETAILS_MCS_OFFSET
+	PHYRX_L_SIG_B_PHYRX_L_SIG_B_INFO_DETAILS_RATE_OFFSET
 #define UNIFIED_PHYRX_L_SIG_B_0_L_SIG_B_INFO_PHYRX_L_SIG_B_INFO_DETAILS_OFFSET \
 	PHYRX_L_SIG_B_PHYRX_L_SIG_B_INFO_DETAILS_RATE_OFFSET
 #define UNIFIED_PHYRX_L_SIG_A_0_L_SIG_A_INFO_PHYRX_L_SIG_A_INFO_DETAILS_OFFSET \
@@ -62,8 +61,9 @@
 	PHYRX_HE_SIG_B2_MU_PHYRX_HE_SIG_B2_MU_INFO_DETAILS_STA_ID_OFFSET
 #define UNIFIED_PHYRX_HE_SIG_B2_OFDMA_0_HE_SIG_B2_OFDMA_INFO_PHYRX_HE_SIG_B2_OFDMA_INFO_DETAILS_OFFSET \
 	PHYRX_HE_SIG_B2_OFDMA_PHYRX_HE_SIG_B2_OFDMA_INFO_DETAILS_STA_ID_OFFSET
+
 #define UNIFIED_PHYRX_RSSI_LEGACY_3_RECEIVE_RSSI_INFO_PRE_RSSI_INFO_DETAILS_OFFSET \
-	PHYRX_RSSI_LEGACY_PRE_RSSI_INFO_DETAILS_RSSI_PRI20_CHAIN0_OFFSET
+	PHYRX_RSSI_LEGACY_3_RECEIVE_RSSI_INFO_PRE_RSSI_INFO_DETAILS_OFFSET
 #define UNIFIED_PHYRX_RSSI_LEGACY_19_RECEIVE_RSSI_INFO_PREAMBLE_RSSI_INFO_DETAILS_OFFSET \
 	PHYRX_RSSI_LEGACY_PREAMBLE_RSSI_INFO_DETAILS_RSSI_PRI20_CHAIN0_OFFSET
 #define UNIFIED_RX_MPDU_START_0_RX_MPDU_INFO_RX_MPDU_INFO_DETAILS_OFFSET \
@@ -125,36 +125,6 @@
 #include "hal_be_api_mon.h"
 
 #define LINK_DESC_SIZE (NUM_OF_DWORDS_RX_MSDU_LINK << 2)
-
-#ifdef QCA_GET_TSF_VIA_REG
-#define PCIE_PCIE_MHI_TIME_LOW 0xA28
-#define PCIE_PCIE_MHI_TIME_HIGH 0xA2C
-
-#define PMM_REG_BASE 0xB500FC
-
-#define FW_QTIME_CYCLES_PER_10_USEC 192
-
-/* enum to indicate which scratch registers hold which value*/
-/* Obtain from pcie_reg_scratch.h? */
-enum hal_scratch_reg_enum {
-	PMM_QTIMER_GLOBAL_OFFSET_LO_US,
-	PMM_QTIMER_GLOBAL_OFFSET_HI_US,
-	PMM_MAC0_TSF1_OFFSET_LO_US,
-	PMM_MAC0_TSF1_OFFSET_HI_US,
-	PMM_MAC0_TSF2_OFFSET_LO_US,
-	PMM_MAC0_TSF2_OFFSET_HI_US,
-	PMM_MAC1_TSF1_OFFSET_LO_US,
-	PMM_MAC1_TSF1_OFFSET_HI_US,
-	PMM_MAC1_TSF2_OFFSET_LO_US,
-	PMM_MAC1_TSF2_OFFSET_HI_US,
-	PMM_MLO_OFFSET_LO_US,
-	PMM_MLO_OFFSET_HI_US,
-	PMM_TQM_CLOCK_OFFSET_LO_US,
-	PMM_TQM_CLOCK_OFFSET_HI_US,
-	PMM_Q6_CRASH_REASON,
-	PMM_PMM_REG_MAX
-};
-#endif
 
 static uint32_t hal_get_link_desc_size_kiwi(void)
 {
@@ -803,28 +773,7 @@ static inline
 void hal_register_rx_pkt_hdr_tlv_api_kiwi(struct hal_soc *hal_soc)
 {
 }
-
-static uint8_t *hal_rx_desc_get_80211_hdr_be(void *hw_desc_addr)
-{
-	uint8_t *rx_pkt_hdr;
-	struct rx_mon_pkt_tlvs *rx_desc =
-					(struct rx_mon_pkt_tlvs *)hw_desc_addr;
-
-	rx_pkt_hdr = &rx_desc->pkt_hdr_tlv.rx_pkt_hdr[0];
-
-	return rx_pkt_hdr;
-}
 #else
-static uint8_t *hal_rx_desc_get_80211_hdr_be(void *hw_desc_addr)
-{
-	struct rx_pkt_tlvs *rx_desc = (struct rx_pkt_tlvs *)hw_desc_addr;
-	uint8_t *rx_pkt_hdr;
-
-	rx_pkt_hdr = &rx_desc->pkt_hdr_tlv.rx_pkt_hdr[0];
-
-	return rx_pkt_hdr;
-}
-
 /**
  * hal_rx_dump_pkt_hdr_tlv: dump RX pkt header TLV in hex format
  * @pkt_hdr_tlv: pointer the pkt_hdr_tlv in pkt.
@@ -1110,36 +1059,6 @@ static void hal_rx_dump_pkt_tlvs_kiwi(hal_soc_handle_t hal_soc_hdl,
 }
 
 /**
- * hal_rx_get_mpdu_flags_from_tlv() - Populate the local mpdu_flags elements
- *				      from the rx tlvs
- * @mpdu_info: buf address to rx_mpdu_info
- *
- * Return: mpdu_flags.
- */
-static inline uint32_t
-hal_rx_get_mpdu_flags_from_tlv(struct rx_mpdu_info *mpdu_info)
-{
-	uint32_t mpdu_flags = 0;
-
-	if (mpdu_info->fragment_flag)
-		mpdu_flags |= HAL_MPDU_F_FRAGMENT;
-
-	if (mpdu_info->mpdu_retry)
-		mpdu_flags |= HAL_MPDU_F_RETRY_BIT;
-
-	if (mpdu_info->ampdu_flag)
-		mpdu_flags |= HAL_MPDU_F_AMPDU_FLAG;
-
-	if (mpdu_info->raw_mpdu)
-		mpdu_flags |= HAL_MPDU_F_RAW_AMPDU;
-
-	if (mpdu_info->mpdu_qos_control_valid)
-		mpdu_flags |= HAL_MPDU_F_QOS_CONTROL_VALID;
-
-	return mpdu_flags;
-}
-
-/**
  * hal_rx_tlv_populate_mpdu_desc_info_kiwi() - Populate the local mpdu_desc_info
  *			elements from the rx tlvs
  * @buf: start address of rx tlvs [Validated by caller]
@@ -1160,14 +1079,15 @@ hal_rx_tlv_populate_mpdu_desc_info_kiwi(uint8_t *buf,
 	struct rx_mpdu_info *mpdu_info = &mpdu_start->rx_mpdu_info_details;
 
 	mpdu_desc_info->mpdu_seq = mpdu_info->mpdu_sequence_number;
-	mpdu_desc_info->mpdu_flags = hal_rx_get_mpdu_flags_from_tlv(mpdu_info);
+	mpdu_desc_info->mpdu_flags = hal_rx_get_mpdu_flags((uint32_t *)
+							    mpdu_info);
 	mpdu_desc_info->peer_meta_data = mpdu_info->peer_meta_data;
 	mpdu_desc_info->bar_frame = mpdu_info->bar_frame;
 }
 
 /**
  * hal_reo_status_get_header_kiwi - Process reo desc info
- * @d - Pointer to reo descriptor
+ * @d - Pointer to reo descriptior
  * @b - tlv type info
  * @h1 - Pointer to hal_reo_status_header where info to be stored
  *
@@ -1335,8 +1255,9 @@ void hal_rx_proc_phyrx_other_receive_info_tlv_kiwi(void *rx_tlv_hdr,
 
 	switch (other_tlv_tag) {
 	default:
-		hal_err_rl("unhandled TLV type: %d, TLV len:%d",
-			   other_tlv_tag, other_tlv_len);
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_ERROR,
+			  "%s unhandled TLV type: %d, TLV len:%d",
+			  __func__, other_tlv_tag, other_tlv_len);
 		break;
 	}
 }
@@ -1578,139 +1499,6 @@ hal_rx_flow_setup_fse_kiwi(uint8_t *rx_fst, uint32_t table_offset,
 	return fse;
 }
 
-/*
- * hal_rx_flow_setup_cmem_fse_kiwi() - Setup a flow search entry in HW CMEM FST
- * @hal_soc: hal_soc reference
- * @cmem_ba: CMEM base address
- * @table_offset: offset into the table where the flow is to be setup
- * @flow: Flow Parameters
- *
- * Return: Success/Failure
- */
-static uint32_t
-hal_rx_flow_setup_cmem_fse_kiwi(struct hal_soc *hal_soc, uint32_t cmem_ba,
-				uint32_t table_offset, uint8_t *rx_flow)
-{
-	struct hal_rx_flow *flow = (struct hal_rx_flow *)rx_flow;
-	uint32_t fse_offset;
-	uint32_t value;
-
-	fse_offset = cmem_ba + (table_offset * HAL_RX_FST_ENTRY_SIZE);
-
-	/* Reset the Valid bit */
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							VALID), 0);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, SRC_IP_127_96,
-				(flow->tuple_info.src_ip_127_96));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							SRC_IP_127_96), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, SRC_IP_95_64,
-				(flow->tuple_info.src_ip_95_64));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							SRC_IP_95_64), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, SRC_IP_63_32,
-				(flow->tuple_info.src_ip_63_32));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							SRC_IP_63_32), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, SRC_IP_31_0,
-				(flow->tuple_info.src_ip_31_0));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							SRC_IP_31_0), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, DEST_IP_127_96,
-				(flow->tuple_info.dest_ip_127_96));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							DEST_IP_127_96), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, DEST_IP_95_64,
-				(flow->tuple_info.dest_ip_95_64));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							DEST_IP_95_64), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, DEST_IP_63_32,
-				(flow->tuple_info.dest_ip_63_32));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							DEST_IP_63_32), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, DEST_IP_31_0,
-				(flow->tuple_info.dest_ip_31_0));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							DEST_IP_31_0), value);
-
-	value = 0 | HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, DEST_PORT,
-				(flow->tuple_info.dest_port));
-	value |= HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, SRC_PORT,
-				(flow->tuple_info.src_port));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							SRC_PORT), value);
-
-	value  = HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, METADATA,
-				(flow->fse_metadata));
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							METADATA), value);
-
-	/* Reset all the other fields in FSE */
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							MSDU_COUNT), 0);
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							MSDU_BYTE_COUNT), 0);
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							TIMESTAMP), 0);
-
-	value = 0 | HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, L4_PROTOCOL,
-				   flow->tuple_info.l4_protocol);
-	value |= HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, REO_DESTINATION_HANDLER,
-				flow->reo_destination_handler);
-	value |= HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY,
-				REO_DESTINATION_INDICATION,
-				flow->reo_destination_indication);
-	value |= HAL_SET_FLD_SM(RX_FLOW_SEARCH_ENTRY, VALID, 1);
-	HAL_CMEM_WRITE(hal_soc, fse_offset + HAL_OFFSET(RX_FLOW_SEARCH_ENTRY,
-							L4_PROTOCOL), value);
-
-	return fse_offset;
-}
-
-/**
- * hal_rx_flow_get_cmem_fse_ts_kiwi() - Get timestamp field from CMEM FSE
- * @hal_soc: hal_soc reference
- * @fse_offset: CMEM FSE offset
- *
- * Return: Timestamp
- */
-static uint32_t hal_rx_flow_get_cmem_fse_ts_kiwi(struct hal_soc *hal_soc,
-						 uint32_t fse_offset)
-{
-	return HAL_CMEM_READ(hal_soc, fse_offset +
-			     HAL_OFFSET(RX_FLOW_SEARCH_ENTRY, TIMESTAMP));
-}
-
-/**
- * hal_rx_flow_get_cmem_fse_kiwi() - Get FSE from CMEM
- * @hal_soc: hal_soc reference
- * @fse_offset: CMEM FSE offset
- * @fse: reference where FSE will be copied
- * @len: length of FSE
- *
- * Return: If read is successful or not
- */
-static void
-hal_rx_flow_get_cmem_fse_kiwi(struct hal_soc *hal_soc, uint32_t fse_offset,
-			      uint32_t *fse, qdf_size_t len)
-{
-	int i;
-
-	if (len != HAL_RX_FST_ENTRY_SIZE)
-		return;
-
-	for (i = 0; i < NUM_OF_DWORDS_RX_FLOW_SEARCH_ENTRY; i++)
-		fse[i] = HAL_CMEM_READ(hal_soc, fse_offset + i * 4);
-}
-
 static
 void hal_compute_reo_remap_ix2_ix3_kiwi(uint32_t *ring_map,
 					uint32_t num_rings, uint32_t *remap1,
@@ -1876,180 +1664,6 @@ static inline uint8_t hal_get_first_wow_wakeup_packet_kiwi(uint8_t *buf)
 }
 #endif
 
-static uint16_t hal_get_rx_max_ba_window_kiwi(int tid)
-{
-	return HAL_RX_BA_WINDOW_1024;
-}
-
-/**
- * hal_get_reo_qdesc_size_kiwi()- Get the reo queue descriptor size
- *				  from the give Block-Ack window size
- * Return: reo queue descriptor size
- */
-static uint32_t hal_get_reo_qdesc_size_kiwi(uint32_t ba_window_size, int tid)
-{
-	/* Hardcode the ba_window_size to HAL_RX_MAX_BA_WINDOW for
-	 * NON_QOS_TID until HW issues are resolved.
-	 */
-	if (tid != HAL_NON_QOS_TID)
-		ba_window_size = hal_get_rx_max_ba_window_kiwi(tid);
-
-	/* Return descriptor size corresponding to window size of 2 since
-	 * we set ba_window_size to 2 while setting up REO descriptors as
-	 * a WAR to get 2k jump exception aggregates are received without
-	 * a BA session.
-	 */
-	if (ba_window_size <= 1) {
-		if (tid != HAL_NON_QOS_TID)
-			return sizeof(struct rx_reo_queue) +
-				sizeof(struct rx_reo_queue_ext);
-		else
-			return sizeof(struct rx_reo_queue);
-	}
-
-	if (ba_window_size <= 105)
-		return sizeof(struct rx_reo_queue) +
-			sizeof(struct rx_reo_queue_ext);
-
-	if (ba_window_size <= 210)
-		return sizeof(struct rx_reo_queue) +
-			(2 * sizeof(struct rx_reo_queue_ext));
-
-	if (ba_window_size <= 256)
-		return sizeof(struct rx_reo_queue) +
-			(3 * sizeof(struct rx_reo_queue_ext));
-
-	return sizeof(struct rx_reo_queue) +
-		(10 * sizeof(struct rx_reo_queue_ext)) +
-		sizeof(struct rx_reo_queue_1k);
-}
-
-#ifdef QCA_GET_TSF_VIA_REG
-static inline void
-hal_get_tsf_enum(uint32_t tsf_id, uint32_t mac_id,
-		 enum hal_scratch_reg_enum *tsf_enum_low,
-		 enum hal_scratch_reg_enum *tsf_enum_hi)
-{
-	if (mac_id == 0) {
-		if (tsf_id == 0) {
-			*tsf_enum_low = PMM_MAC0_TSF1_OFFSET_LO_US;
-			*tsf_enum_hi = PMM_MAC0_TSF1_OFFSET_HI_US;
-		} else if (tsf_id == 1) {
-			*tsf_enum_low = PMM_MAC0_TSF2_OFFSET_LO_US;
-			*tsf_enum_hi = PMM_MAC0_TSF2_OFFSET_HI_US;
-		}
-	} else	if (mac_id == 1) {
-		if (tsf_id == 0) {
-			*tsf_enum_low = PMM_MAC1_TSF1_OFFSET_LO_US;
-			*tsf_enum_hi = PMM_MAC1_TSF1_OFFSET_HI_US;
-		} else if (tsf_id == 1) {
-			*tsf_enum_low = PMM_MAC1_TSF2_OFFSET_LO_US;
-			*tsf_enum_hi = PMM_MAC1_TSF2_OFFSET_HI_US;
-		}
-	}
-}
-
-static inline uint32_t
-hal_tsf_read_scratch_reg(struct hal_soc *soc,
-			 enum hal_scratch_reg_enum reg_enum)
-{
-	return hal_read32_mb(soc, PMM_REG_BASE + (reg_enum * 4));
-}
-
-static inline
-uint64_t hal_tsf_get_fw_time(struct hal_soc *soc)
-{
-	uint64_t fw_time_low;
-	uint64_t fw_time_high;
-
-	fw_time_low = hal_read32_mb(soc, PCIE_PCIE_MHI_TIME_LOW);
-	fw_time_high = hal_read32_mb(soc, PCIE_PCIE_MHI_TIME_HIGH);
-	return (fw_time_high << 32 | fw_time_low);
-}
-
-static inline
-uint64_t hal_fw_qtime_to_usecs(uint64_t time)
-{
-	/*
-	 * Try to preserve precision by multiplying by 10 first.
-	 * If that would cause a wrap around, divide first instead.
-	 */
-	if (time * 10 < time) {
-		time = qdf_do_div(time, FW_QTIME_CYCLES_PER_10_USEC);
-		return time * 10;
-	}
-
-	time = time * 10;
-	time = qdf_do_div(time, FW_QTIME_CYCLES_PER_10_USEC);
-
-	return time;
-}
-
-/**
- * hal_get_tsf_time_kiwi() - Get tsf time from scratch register
- * @hal_soc_hdl: HAL soc handle
- * @mac_id: mac_id
- * @tsf: pointer to update tsf value
- * @tsf_sync_soc_time: pointer to update tsf sync time
- *
- * Return: None.
- */
-static void
-hal_get_tsf_time_kiwi(hal_soc_handle_t hal_soc_hdl, uint32_t tsf_id,
-		      uint32_t mac_id, uint64_t *tsf,
-		      uint64_t *tsf_sync_soc_time)
-{
-	struct hal_soc *soc = (struct hal_soc *)hal_soc_hdl;
-	uint64_t global_time_low_offset, global_time_high_offset;
-	uint64_t tsf_offset_low, tsf_offset_hi;
-	uint64_t fw_time, global_time, sync_time;
-	enum hal_scratch_reg_enum tsf_enum_low, tsf_enum_high;
-
-	if (hif_force_wake_request(soc->hif_handle))
-		return;
-
-	hal_get_tsf_enum(tsf_id, mac_id, &tsf_enum_low, &tsf_enum_high);
-	sync_time = qdf_get_log_timestamp();
-	fw_time = hal_tsf_get_fw_time(soc);
-
-	global_time_low_offset =
-		hal_tsf_read_scratch_reg(soc, PMM_QTIMER_GLOBAL_OFFSET_LO_US);
-	global_time_high_offset =
-		hal_tsf_read_scratch_reg(soc, PMM_QTIMER_GLOBAL_OFFSET_HI_US);
-
-	tsf_offset_low = hal_tsf_read_scratch_reg(soc, tsf_enum_low);
-	tsf_offset_hi = hal_tsf_read_scratch_reg(soc, tsf_enum_high);
-
-	fw_time = hal_fw_qtime_to_usecs(fw_time);
-	global_time = fw_time +
-		      (global_time_low_offset |
-		      (global_time_high_offset << 32));
-
-	*tsf = global_time + (tsf_offset_low | (tsf_offset_hi << 32));
-	*tsf_sync_soc_time = qdf_log_timestamp_to_usecs(sync_time);
-
-	hif_force_wake_release(soc->hif_handle);
-}
-#else
-static inline void
-hal_get_tsf_time_kiwi(hal_soc_handle_t hal_soc_hdl, uint32_t tsf_id,
-		      uint32_t mac_id, uint64_t *tsf,
-		      uint64_t *tsf_sync_soc_time)
-{
-}
-#endif
-
-static QDF_STATUS hal_rx_reo_ent_get_src_link_id_kiwi(hal_rxdma_desc_t rx_desc,
-						      uint8_t *src_link_id)
-{
-	struct reo_entrance_ring *reo_ent_desc =
-					(struct reo_entrance_ring *)rx_desc;
-
-	*src_link_id = reo_ent_desc->src_link_id;
-
-	return QDF_STATUS_SUCCESS;
-}
-
 static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 {
 	/* init and setup */
@@ -2061,9 +1675,6 @@ static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 						hal_reo_set_err_dst_remap_kiwi;
 	hal_soc->ops->hal_reo_enable_pn_in_dest =
 						hal_reo_enable_pn_in_dest_kiwi;
-	/* Overwrite the default BE ops */
-	hal_soc->ops->hal_get_rx_max_ba_window = hal_get_rx_max_ba_window_kiwi;
-	hal_soc->ops->hal_get_reo_qdesc_size = hal_get_reo_qdesc_size_kiwi;
 
 	/* tx */
 	hal_soc->ops->hal_tx_set_dscp_tid_map = hal_tx_set_dscp_tid_map_kiwi;
@@ -2072,8 +1683,6 @@ static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 					hal_tx_comp_get_status_generic_be;
 	hal_soc->ops->hal_tx_init_cmd_credit_ring =
 					hal_tx_init_cmd_credit_ring_kiwi;
-	hal_soc->ops->hal_tx_config_rbm_mapping_be =
-				hal_tx_config_rbm_mapping_be_kiwi;
 
 	/* rx */
 	hal_soc->ops->hal_rx_msdu_start_nss_get = hal_rx_tlv_nss_get_be;
@@ -2088,7 +1697,6 @@ static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_dump_mpdu_start_tlv =
 					hal_rx_dump_mpdu_start_tlv_kiwi;
 	hal_soc->ops->hal_rx_dump_pkt_tlvs = hal_rx_dump_pkt_tlvs_kiwi;
-	hal_soc->ops->hal_rx_desc_get_80211_hdr = hal_rx_desc_get_80211_hdr_be;
 
 	hal_soc->ops->hal_get_link_desc_size = hal_get_link_desc_size_kiwi;
 	hal_soc->ops->hal_rx_mpdu_start_tid_get = hal_rx_tlv_tid_get_be;
@@ -2141,7 +1749,7 @@ static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 					hal_rx_get_mpdu_mac_ad4_valid_be;
 	hal_soc->ops->hal_rx_mpdu_start_sw_peer_id_get =
 		hal_rx_mpdu_start_sw_peer_id_get_be;
-	hal_soc->ops->hal_rx_tlv_peer_meta_data_get =
+	hal_soc->ops->hal_rx_mpdu_peer_meta_data_get =
 		hal_rx_mpdu_peer_meta_data_get_be;
 	hal_soc->ops->hal_rx_mpdu_get_to_ds = hal_rx_mpdu_get_to_ds_be;
 	hal_soc->ops->hal_rx_mpdu_get_fr_ds = hal_rx_mpdu_get_fr_ds_be;
@@ -2219,18 +1827,11 @@ static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_rx_mpdu_start_offset_get =
 					hal_rx_mpdu_start_offset_get_generic;
 	hal_soc->ops->hal_rx_flow_setup_fse = hal_rx_flow_setup_fse_kiwi;
-	hal_soc->ops->hal_rx_flow_get_tuple_info =
-					hal_rx_flow_get_tuple_info_be;
-	hal_soc->ops->hal_rx_flow_delete_entry =
-					hal_rx_flow_delete_entry_be;
-	hal_soc->ops->hal_rx_fst_get_fse_size = hal_rx_fst_get_fse_size_be;
 	hal_soc->ops->hal_compute_reo_remap_ix2_ix3 =
 					hal_compute_reo_remap_ix2_ix3_kiwi;
-	hal_soc->ops->hal_rx_flow_setup_cmem_fse =
-						hal_rx_flow_setup_cmem_fse_kiwi;
-	hal_soc->ops->hal_rx_flow_get_cmem_fse_ts =
-					hal_rx_flow_get_cmem_fse_ts_kiwi;
-	hal_soc->ops->hal_rx_flow_get_cmem_fse = hal_rx_flow_get_cmem_fse_kiwi;
+	hal_soc->ops->hal_rx_flow_setup_cmem_fse = NULL;
+	hal_soc->ops->hal_rx_flow_get_cmem_fse_ts = NULL;
+	hal_soc->ops->hal_rx_flow_get_cmem_fse = NULL;
 	hal_soc->ops->hal_cmem_write = hal_cmem_write_kiwi;
 	hal_soc->ops->hal_rx_msdu_get_reo_destination_indication =
 		hal_rx_msdu_get_reo_destination_indication_be;
@@ -2276,33 +1877,20 @@ static void hal_hw_txrx_ops_attach_kiwi(struct hal_soc *hal_soc)
 					hal_rx_msdu_start_msdu_len_set_be;
 	hal_soc->ops->hal_rx_tlv_populate_mpdu_desc_info =
 				hal_rx_tlv_populate_mpdu_desc_info_kiwi;
+	hal_soc->ops->hal_rx_tlv_get_pn_num =
+				hal_rx_tlv_get_pn_num_be;
+	hal_soc->ops->hal_get_reo_ent_desc_qdesc_addr =
+				hal_get_reo_ent_desc_qdesc_addr_be;
+	hal_soc->ops->hal_rx_get_qdesc_addr =
+				hal_rx_get_qdesc_addr_be;
+	hal_soc->ops->hal_set_reo_ent_desc_reo_dest_ind =
+				hal_set_reo_ent_desc_reo_dest_ind_be;
 	hal_soc->ops->hal_get_idle_link_bm_id = hal_get_idle_link_bm_id_kiwi;
+	hal_soc->ops->hal_compute_reo_remap_ix0 = NULL;
 #ifdef WLAN_FEATURE_MARK_FIRST_WAKEUP_PACKET
 	hal_soc->ops->hal_get_first_wow_wakeup_packet =
 		hal_get_first_wow_wakeup_packet_kiwi;
 #endif
-	hal_soc->ops->hal_compute_reo_remap_ix0 = NULL;
-
-	hal_soc->ops->hal_rx_tlv_l3_type_get = hal_rx_tlv_l3_type_get_be;
-	hal_soc->ops->hal_tx_vdev_mismatch_routing_set =
-		hal_tx_vdev_mismatch_routing_set_generic_be;
-	hal_soc->ops->hal_tx_mcast_mlo_reinject_routing_set =
-		hal_tx_mcast_mlo_reinject_routing_set_generic_be;
-	hal_soc->ops->hal_get_ba_aging_timeout =
-		hal_get_ba_aging_timeout_be_generic;
-	hal_soc->ops->hal_setup_link_idle_list =
-		hal_setup_link_idle_list_generic_be;
-	hal_soc->ops->hal_cookie_conversion_reg_cfg_be =
-		hal_cookie_conversion_reg_cfg_generic_be;
-	hal_soc->ops->hal_set_ba_aging_timeout =
-		hal_set_ba_aging_timeout_be_generic;
-	hal_soc->ops->hal_tx_populate_bank_register =
-		hal_tx_populate_bank_register_be;
-	hal_soc->ops->hal_tx_vdev_mcast_ctrl_set =
-		hal_tx_vdev_mcast_ctrl_set_be;
-	hal_soc->ops->hal_get_tsf_time = hal_get_tsf_time_kiwi;
-	hal_soc->ops->hal_rx_reo_ent_get_src_link_id =
-					hal_rx_reo_ent_get_src_link_id_kiwi;
 };
 
 struct hal_hw_srng_config hw_srng_table_kiwi[] = {

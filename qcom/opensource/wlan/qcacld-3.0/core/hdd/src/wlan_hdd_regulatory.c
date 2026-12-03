@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -37,7 +37,6 @@
 #include "sap_api.h"
 #include "wlan_hdd_hostapd.h"
 #include "osif_psoc_sync.h"
-#include "wlan_osif_features.h"
 
 #define REG_RULE_2412_2462    REG_RULE(2412-10, 2462+10, 40, 0, 20, 0)
 
@@ -912,6 +911,7 @@ int hdd_reg_set_band(struct net_device *dev, uint32_t band_bitmap)
 		return -EINVAL;
 	}
 
+	ucfg_cm_set_roam_band_mask(hdd_ctx->psoc, adapter->vdev_id, band_bitmap);
 	status = ucfg_cm_set_roam_band_update(hdd_ctx->psoc, adapter->vdev_id);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("Failed to send RSO update to fw on set band");
@@ -1598,10 +1598,8 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 		width_changed = false;
 		oper_freq = hdd_get_adapter_home_channel(adapter);
 		if (oper_freq)
-			freq_changed = wlan_reg_is_disable_for_pwrmode(
-							pdev,
-							oper_freq,
-							REG_CURRENT_PWR_MODE);
+			freq_changed = wlan_reg_is_disable_for_freq(pdev,
+								    oper_freq);
 		else
 			freq_changed = false;
 
@@ -1624,23 +1622,15 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 								    adapter,
 								    oper_freq);
 
-			if (hdd_is_vdev_in_conn_state(adapter)) {
-				if (phy_changed || freq_changed ||
-				    width_changed) {
-					hdd_debug("changed: phy %d, freq %d, width %d",
-						  phy_changed, freq_changed,
-						  width_changed);
-					wlan_hdd_cm_issue_disconnect(
-							adapter,
+			if (hdd_is_vdev_in_conn_state(adapter) &&
+			    (phy_changed || freq_changed || width_changed)) {
+				hdd_debug("changed: phy %d, freq %d, width %d",
+					  phy_changed, freq_changed,
+					  width_changed);
+				wlan_hdd_cm_issue_disconnect(adapter,
 							REASON_UNSPEC_FAILURE,
 							false);
-					sta_ctx->reg_phymode = csr_phy_mode;
-				} else {
-					hdd_debug("Remain on current channel but update tx power");
-					wlan_reg_update_tx_power_on_ctry_change(
-							pdev,
-							adapter->vdev_id);
-				}
+				sta_ctx->reg_phymode = csr_phy_mode;
 			}
 			break;
 		default:
@@ -1776,10 +1766,6 @@ static void hdd_country_change_update_sap(struct hdd_context *hdd_ctx)
 			else
 				policy_mgr_check_sap_restart(hdd_ctx->psoc,
 							     adapter->vdev_id);
-				hdd_debug("Update tx power due to ctry change");
-				wlan_reg_update_tx_power_on_ctry_change(
-							pdev,
-							adapter->vdev_id);
 			break;
 		default:
 			break;
@@ -1808,27 +1794,6 @@ static void __hdd_country_change_work_handle(struct hdd_context *hdd_ctx)
 }
 
 /**
- * hdd_handle_country_change_work_error() - handle country code change error
- * @hdd_ctx: Global HDD context
- * @errno: country code change error number
- *
- * This function handles error code in country code change worker
- *
- * Return: none
- */
-static void hdd_handle_country_change_work_error(struct hdd_context *hdd_ctx,
-						 int errno)
-{
-	if (errno == -EAGAIN) {
-		qdf_sleep(COUNTRY_CHANGE_WORK_RESCHED_WAIT_TIME);
-		hdd_debug("rescheduling country change work");
-		qdf_sched_work(0, &hdd_ctx->country_change_work);
-	} else {
-		hdd_err("can not handle country change %d", errno);
-	}
-}
-
-/**
  * hdd_country_change_work_handle() - handle country code change
  * @arg: Global HDD context
  *
@@ -1845,16 +1810,21 @@ static void hdd_country_change_work_handle(void *arg)
 
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
-		return hdd_handle_country_change_work_error(hdd_ctx, errno);
+		return;
 
 	errno = osif_psoc_sync_op_start(wiphy_dev(hdd_ctx->wiphy), &psoc_sync);
-	if (errno)
-		return hdd_handle_country_change_work_error(hdd_ctx, errno);
 
-	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED)
-		hdd_err("Driver disabled, ignore country code change");
-	else
-		__hdd_country_change_work_handle(hdd_ctx);
+	if (errno == -EAGAIN) {
+		qdf_sleep(COUNTRY_CHANGE_WORK_RESCHED_WAIT_TIME);
+		hdd_debug("rescheduling country change work");
+		qdf_sched_work(0, &hdd_ctx->country_change_work);
+		return;
+	} else if (errno) {
+		hdd_err("can not handle country change %d", errno);
+		return;
+	}
+
+	__hdd_country_change_work_handle(hdd_ctx);
 
 	osif_psoc_sync_op_stop(psoc_sync);
 }
@@ -1937,7 +1907,8 @@ int hdd_regulatory_init(struct hdd_context *hdd_ctx, struct wiphy *wiphy)
 {
 	bool offload_enabled;
 	struct regulatory_channel *cur_chan_list;
-	int ret;
+	enum country_src cc_src;
+	uint8_t alpha2[REG_ALPHA2_LEN + 1];
 
 	cur_chan_list = qdf_mem_malloc(sizeof(*cur_chan_list) * NUM_CHANNELS);
 	if (!cur_chan_list) {
@@ -1949,12 +1920,6 @@ int hdd_regulatory_init(struct hdd_context *hdd_ctx, struct wiphy *wiphy)
 	ucfg_reg_register_chan_change_callback(hdd_ctx->psoc,
 					       hdd_regulatory_dyn_cbk,
 					       NULL);
-
-	ret = hdd_update_country_code(hdd_ctx);
-	if (ret) {
-		hdd_err("Failed to update country code; errno:%d", ret);
-		return -EINVAL;
-	}
 
 	wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED;
 	/* Check the kernel version for upstream commit aced43ce780dc5 that
@@ -1968,17 +1933,21 @@ int hdd_regulatory_init(struct hdd_context *hdd_ctx, struct wiphy *wiphy)
 	wiphy->reg_notifier = hdd_reg_notifier;
 	offload_enabled = ucfg_reg_is_regdb_offloaded(hdd_ctx->psoc);
 	hdd_debug("regulatory offload_enabled %d", offload_enabled);
-	if (offload_enabled)
+	if (offload_enabled) {
 		hdd_ctx->reg_offload = true;
-	else
+		ucfg_reg_get_current_chan_list(hdd_ctx->pdev,
+					       cur_chan_list);
+		hdd_regulatory_chanlist_dump(cur_chan_list);
+		fill_wiphy_band_channels(wiphy, cur_chan_list,
+					 NL80211_BAND_2GHZ);
+		fill_wiphy_band_channels(wiphy, cur_chan_list,
+					 NL80211_BAND_5GHZ);
+		fill_wiphy_6ghz_band_channels(wiphy, cur_chan_list);
+		cc_src = ucfg_reg_get_cc_and_src(hdd_ctx->psoc, alpha2);
+		qdf_mem_copy(hdd_ctx->reg.alpha2, alpha2, REG_ALPHA2_LEN + 1);
+	} else {
 		hdd_ctx->reg_offload = false;
-
-	ucfg_reg_get_current_chan_list(hdd_ctx->pdev, cur_chan_list);
-	hdd_regulatory_chanlist_dump(cur_chan_list);
-	fill_wiphy_band_channels(wiphy, cur_chan_list, NL80211_BAND_2GHZ);
-	fill_wiphy_band_channels(wiphy, cur_chan_list, NL80211_BAND_5GHZ);
-	fill_wiphy_6ghz_band_channels(wiphy, cur_chan_list);
-	qdf_mem_zero(hdd_ctx->reg.alpha2, REG_ALPHA2_LEN + 1);
+	}
 
 	qdf_mem_free(cur_chan_list);
 	return 0;

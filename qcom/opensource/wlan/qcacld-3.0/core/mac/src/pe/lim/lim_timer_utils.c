@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -40,8 +40,6 @@
 #define LIM_QUIET_BSS_TIMER_TICK                 100
 /* Lim KeepAlive timer default (3000)ms */
 #define LIM_KEEPALIVE_TIMER_MS                   3000
-/* Lim JoinProbeRequest Retry  timer default (200)ms */
-#define LIM_JOIN_PROBE_REQ_TIMER_MS              200
 /* Lim Periodic Auth Retry timer default 60 ms */
 #define LIM_AUTH_RETRY_TIMER_MS   60
 
@@ -68,13 +66,15 @@ static bool lim_create_non_ap_timers(struct mac_context *mac)
 		pe_err("could not create Join failure timer");
 		return false;
 	}
+	cfgValue = SYS_MS_TO_TICKS(
+			mac->mlme_cfg->timeouts.probe_req_retry_timeout);
 	/* Send unicast probe req frame every 200 ms */
 	if (tx_timer_create(mac,
 			    &mac->lim.lim_timers.gLimPeriodicJoinProbeReqTimer,
 			    "Periodic Join Probe Request Timer",
 			    lim_timer_handler,
 			    SIR_LIM_PERIODIC_JOIN_PROBE_REQ_TIMEOUT,
-			    SYS_MS_TO_TICKS(LIM_JOIN_PROBE_REQ_TIMER_MS), 0,
+			    cfgValue, 0,
 			    TX_NO_ACTIVATE) != TX_SUCCESS) {
 		pe_err("could not create Periodic Join Probe Request tmr");
 		return false;
@@ -123,6 +123,18 @@ static bool lim_create_non_ap_timers(struct mac_context *mac)
 			    SIR_LIM_AUTH_FAIL_TIMEOUT,
 			    cfgValue, 0, TX_NO_ACTIVATE) != TX_SUCCESS) {
 		pe_err("could not create Auth failure timer");
+		return false;
+	}
+
+	/* Change timer to reactivate it in future */
+	cfgValue = SYS_MS_TO_TICKS(
+		mac->mlme_cfg->timeouts.probe_after_hb_fail_timeout);
+	if (tx_timer_create(mac, &mac->lim.lim_timers.gLimProbeAfterHBTimer,
+			    "Probe after Heartbeat TIMEOUT",
+			    lim_timer_handler,
+			    SIR_LIM_PROBE_HB_FAILURE_TIMEOUT,
+			    cfgValue, 0, TX_NO_ACTIVATE) != TX_SUCCESS) {
+		pe_err("unable to create ProbeAfterHBTimer");
 		return false;
 	}
 
@@ -244,6 +256,7 @@ err_timer:
 	while (((int32_t)-- i) >= 0) {
 		tx_timer_delete(&mac->lim.lim_timers.gpLimCnfWaitTimer[i]);
 	}
+	tx_timer_delete(&mac->lim.lim_timers.gLimProbeAfterHBTimer);
 	tx_timer_delete(&mac->lim.lim_timers.gLimAuthFailureTimer);
 	tx_timer_delete(&mac->lim.lim_timers.gLimAddtsRspTimer);
 	tx_timer_delete(&mac->lim.lim_timers.gLimAssocFailureTimer);
@@ -298,8 +311,6 @@ void lim_timer_handler(void *pMacGlobal, uint32_t param)
 	msg.type = (uint16_t) param;
 	msg.bodyptr = NULL;
 	msg.bodyval = 0;
-
-	pe_debug("param %X ", msg.type);
 
 	status = lim_post_msg_high_priority(mac, &msg);
 	if (status != QDF_STATUS_SUCCESS)
@@ -533,8 +544,8 @@ void lim_deactivate_and_change_timer(struct mac_context *mac, uint32_t timerId)
 			/* Could not deactivate periodic join req Times. */
 			pe_err("Unable to deactivate periodic join request timer");
 		}
-
-		val = SYS_MS_TO_TICKS(LIM_JOIN_PROBE_REQ_TIMER_MS);
+		val = SYS_MS_TO_TICKS(
+			mac->mlme_cfg->timeouts.probe_req_retry_timeout);
 		if (tx_timer_change
 			    (&mac->lim.lim_timers.gLimPeriodicJoinProbeReqTimer,
 			     val, 0) != TX_SUCCESS) {
@@ -611,6 +622,33 @@ void lim_deactivate_and_change_timer(struct mac_context *mac, uint32_t timerId)
 			/* Could not change Association failure timer. */
 			/* Log error */
 			pe_err("unable to change Assoc failure timer");
+		}
+
+		break;
+
+	case eLIM_PROBE_AFTER_HB_TIMER:
+		if (tx_timer_deactivate
+			    (&mac->lim.lim_timers.gLimProbeAfterHBTimer) !=
+		    TX_SUCCESS) {
+			/* Could not deactivate Heartbeat timer. */
+			/* Log error */
+			pe_err("unable to deactivate probeAfterHBTimer");
+		} else {
+			pe_debug("Deactivated probe after hb timer");
+		}
+
+		/* Change timer to reactivate it in future */
+		val = SYS_MS_TO_TICKS(
+			mac->mlme_cfg->timeouts.probe_after_hb_fail_timeout);
+
+		if (tx_timer_change(&mac->lim.lim_timers.gLimProbeAfterHBTimer,
+				    val, 0) != TX_SUCCESS) {
+			/* Could not change HeartBeat timer. */
+			/* Log error */
+			pe_err("unable to change ProbeAfterHBTimer");
+		} else {
+			pe_debug("Probe after HB timer value is changed: %u",
+				val);
 		}
 
 		break;

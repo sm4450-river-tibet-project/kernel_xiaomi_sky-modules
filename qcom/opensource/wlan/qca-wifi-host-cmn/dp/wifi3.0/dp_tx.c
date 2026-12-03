@@ -41,7 +41,7 @@
 #endif
 #include "dp_hist.h"
 #ifdef WLAN_DP_FEATURE_SW_LATENCY_MGR
-#include <wlan_dp_swlm.h>
+#include <dp_swlm.h>
 #endif
 #ifdef WIFI_MONITOR_SUPPORT
 #include <dp_mon.h>
@@ -50,9 +50,6 @@
 #include "dp_txrx_wds.h"
 #endif
 #include "cdp_txrx_cmn_reg.h"
-#ifdef CONFIG_SAWF
-#include <dp_sawf.h>
-#endif
 
 /* Flag to skip CCE classify when mesh or tid override enabled */
 #define DP_TX_SKIP_CCE_CLASSIFY \
@@ -68,46 +65,6 @@
 #define DP_INVALID_PEER 0XFFFE
 
 #define DP_RETRY_COUNT 7
-#ifdef WLAN_PEER_JITTER
-#define DP_AVG_JITTER_WEIGHT_DENOM 4
-#define DP_AVG_DELAY_WEIGHT_DENOM 3
-#endif
-
-#ifdef QCA_DP_TX_FW_METADATA_V2
-#define DP_TX_TCL_METADATA_PDEV_ID_SET(_var, _val)\
-	HTT_TX_TCL_METADATA_V2_PDEV_ID_SET(_var, _val)
-#define DP_TX_TCL_METADATA_VALID_HTT_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_V2_VALID_HTT_SET(_var, _val)
-#define DP_TX_TCL_METADATA_TYPE_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_TYPE_V2_SET(_var, _val)
-#define DP_TX_TCL_METADATA_HOST_INSPECTED_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_V2_HOST_INSPECTED_SET(_var, _val)
-#define DP_TX_TCL_METADATA_PEER_ID_SET(_var, _val) \
-	 HTT_TX_TCL_METADATA_V2_PEER_ID_SET(_var, _val)
-#define DP_TX_TCL_METADATA_VDEV_ID_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_V2_VDEV_ID_SET(_var, _val)
-#define DP_TCL_METADATA_TYPE_PEER_BASED \
-	HTT_TCL_METADATA_V2_TYPE_PEER_BASED
-#define DP_TCL_METADATA_TYPE_VDEV_BASED \
-	HTT_TCL_METADATA_V2_TYPE_VDEV_BASED
-#else
-#define DP_TX_TCL_METADATA_PDEV_ID_SET(_var, _val)\
-	HTT_TX_TCL_METADATA_PDEV_ID_SET(_var, _val)
-#define DP_TX_TCL_METADATA_VALID_HTT_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_VALID_HTT_SET(_var, _val)
-#define DP_TX_TCL_METADATA_TYPE_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_TYPE_SET(_var, _val)
-#define DP_TX_TCL_METADATA_HOST_INSPECTED_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_HOST_INSPECTED_SET(_var, _val)
-#define DP_TX_TCL_METADATA_PEER_ID_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_PEER_ID_SET(_var, _val)
-#define DP_TX_TCL_METADATA_VDEV_ID_SET(_var, _val) \
-	HTT_TX_TCL_METADATA_VDEV_ID_SET(_var, _val)
-#define DP_TCL_METADATA_TYPE_PEER_BASED \
-	HTT_TCL_METADATA_TYPE_PEER_BASED
-#define DP_TCL_METADATA_TYPE_VDEV_BASED \
-	HTT_TCL_METADATA_TYPE_VDEV_BASED
-#endif
 
 /*mapping between hal encrypt type and cdp_sec_type*/
 uint8_t sec_type_map[MAX_CDP_SEC_TYPE] = {HAL_TX_ENCRYPT_TYPE_NO_CIPHER,
@@ -123,6 +80,180 @@ uint8_t sec_type_map[MAX_CDP_SEC_TYPE] = {HAL_TX_ENCRYPT_TYPE_NO_CIPHER,
 					  HAL_TX_ENCRYPT_TYPE_AES_GCMP_256,
 					  HAL_TX_ENCRYPT_TYPE_WAPI_GCM_SM4};
 qdf_export_symbol(sec_type_map);
+
+#ifdef CONFIG_WLAN_SYSFS_MEM_STATS
+/**
+ * dp_update_tx_desc_stats - Update the increase or decrease in
+ * outstanding tx desc count
+ * values on pdev and soc
+ * @vdev: DP pdev handle
+ *
+ * Return: void
+ */
+static inline void
+dp_update_tx_desc_stats(struct dp_pdev *pdev)
+{
+	int32_t tx_descs_cnt =
+		qdf_atomic_read(&pdev->num_tx_outstanding);
+	if (pdev->tx_descs_max < tx_descs_cnt)
+		pdev->tx_descs_max = tx_descs_cnt;
+	qdf_mem_tx_desc_cnt_update(pdev->num_tx_outstanding,
+				   pdev->tx_descs_max);
+}
+
+#else /* CONFIG_WLAN_SYSFS_MEM_STATS */
+
+static inline void
+dp_update_tx_desc_stats(struct dp_pdev *pdev)
+{
+}
+#endif /* CONFIG_WLAN_SYSFS_MEM_STATS */
+
+#if defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(FEATURE_PERPKT_INFO)
+static inline
+void dp_tx_enh_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
+{
+	qdf_nbuf_unmap_nbytes_single(soc->osdev, desc->nbuf,
+				     QDF_DMA_TO_DEVICE,
+				     desc->nbuf->len);
+	desc->flags |= DP_TX_DESC_FLAG_UNMAP_DONE;
+}
+
+static inline void dp_tx_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
+{
+	if (qdf_likely(!(desc->flags & DP_TX_DESC_FLAG_UNMAP_DONE)))
+		qdf_nbuf_unmap_nbytes_single(soc->osdev, desc->nbuf,
+					     QDF_DMA_TO_DEVICE,
+					     desc->nbuf->len);
+}
+#else
+static inline
+void dp_tx_enh_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
+{
+}
+
+static inline void dp_tx_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
+{
+	qdf_nbuf_unmap_nbytes_single(soc->osdev, desc->nbuf,
+				     QDF_DMA_TO_DEVICE, desc->nbuf->len);
+}
+#endif
+
+#ifdef QCA_TX_LIMIT_CHECK
+/**
+ * dp_tx_limit_check - Check if allocated tx descriptors reached
+ * soc max limit and pdev max limit
+ * @vdev: DP vdev handle
+ *
+ * Return: true if allocated tx descriptors reached max configured value, else
+ * false
+ */
+static inline bool
+dp_tx_limit_check(struct dp_vdev *vdev)
+{
+	struct dp_pdev *pdev = vdev->pdev;
+	struct dp_soc *soc = pdev->soc;
+
+	if (qdf_atomic_read(&soc->num_tx_outstanding) >=
+			soc->num_tx_allowed) {
+		dp_tx_info("queued packets are more than max tx, drop the frame");
+		DP_STATS_INC(vdev, tx_i.dropped.desc_na.num, 1);
+		return true;
+	}
+
+	if (qdf_atomic_read(&pdev->num_tx_outstanding) >=
+			pdev->num_tx_allowed) {
+		dp_tx_info("queued packets are more than max tx, drop the frame");
+		DP_STATS_INC(vdev, tx_i.dropped.desc_na.num, 1);
+		DP_STATS_INC(vdev, tx_i.dropped.desc_na_exc_outstand.num, 1);
+		return true;
+	}
+	return false;
+}
+
+/**
+ * dp_tx_exception_limit_check - Check if allocated tx exception descriptors
+ * reached soc max limit
+ * @vdev: DP vdev handle
+ *
+ * Return: true if allocated tx descriptors reached max configured value, else
+ * false
+ */
+static inline bool
+dp_tx_exception_limit_check(struct dp_vdev *vdev)
+{
+	struct dp_pdev *pdev = vdev->pdev;
+	struct dp_soc *soc = pdev->soc;
+
+	if (qdf_atomic_read(&soc->num_tx_exception) >=
+			soc->num_msdu_exception_desc) {
+		dp_info("exc packets are more than max drop the exc pkt");
+		DP_STATS_INC(vdev, tx_i.dropped.exc_desc_na.num, 1);
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * dp_tx_outstanding_inc - Increment outstanding tx desc values on pdev and soc
+ * @vdev: DP pdev handle
+ *
+ * Return: void
+ */
+static inline void
+dp_tx_outstanding_inc(struct dp_pdev *pdev)
+{
+	struct dp_soc *soc = pdev->soc;
+
+	qdf_atomic_inc(&pdev->num_tx_outstanding);
+	qdf_atomic_inc(&soc->num_tx_outstanding);
+	dp_update_tx_desc_stats(pdev);
+}
+
+/**
+ * dp_tx_outstanding__dec - Decrement outstanding tx desc values on pdev and soc
+ * @vdev: DP pdev handle
+ *
+ * Return: void
+ */
+static inline void
+dp_tx_outstanding_dec(struct dp_pdev *pdev)
+{
+	struct dp_soc *soc = pdev->soc;
+
+	qdf_atomic_dec(&pdev->num_tx_outstanding);
+	qdf_atomic_dec(&soc->num_tx_outstanding);
+	dp_update_tx_desc_stats(pdev);
+}
+
+#else //QCA_TX_LIMIT_CHECK
+static inline bool
+dp_tx_limit_check(struct dp_vdev *vdev)
+{
+	return false;
+}
+
+static inline bool
+dp_tx_exception_limit_check(struct dp_vdev *vdev)
+{
+	return false;
+}
+
+static inline void
+dp_tx_outstanding_inc(struct dp_pdev *pdev)
+{
+	qdf_atomic_inc(&pdev->num_tx_outstanding);
+	dp_update_tx_desc_stats(pdev);
+}
+
+static inline void
+dp_tx_outstanding_dec(struct dp_pdev *pdev)
+{
+	qdf_atomic_dec(&pdev->num_tx_outstanding);
+	dp_update_tx_desc_stats(pdev);
+}
+#endif //QCA_TX_LIMIT_CHECK
 
 #ifdef WLAN_FEATURE_DP_TX_DESC_HISTORY
 static inline enum dp_tx_event_type dp_tx_get_event_type(uint32_t flags)
@@ -146,39 +277,27 @@ dp_tx_desc_history_add(struct dp_soc *soc, dma_addr_t paddr,
 		       qdf_nbuf_t skb, uint32_t sw_cookie,
 		       enum dp_tx_event_type type)
 {
-	struct dp_tx_tcl_history *tx_tcl_history = &soc->tx_tcl_history;
-	struct dp_tx_comp_history *tx_comp_history = &soc->tx_comp_history;
 	struct dp_tx_desc_event *entry;
 	uint32_t idx;
-	uint16_t slot;
+
+	if (qdf_unlikely(!soc->tx_tcl_history || !soc->tx_comp_history))
+		return;
 
 	switch (type) {
 	case DP_TX_COMP_UNMAP:
 	case DP_TX_COMP_UNMAP_ERR:
 	case DP_TX_COMP_MSDU_EXT:
-		if (qdf_unlikely(!tx_comp_history->allocated))
-			return;
-
-		dp_get_frag_hist_next_atomic_idx(&tx_comp_history->index, &idx,
-						 &slot,
-						 DP_TX_COMP_HIST_SLOT_SHIFT,
-						 DP_TX_COMP_HIST_PER_SLOT_MAX,
-						 DP_TX_COMP_HISTORY_SIZE);
-		entry = &tx_comp_history->entry[slot][idx];
+		idx = dp_history_get_next_index(&soc->tx_comp_history->index,
+						DP_TX_COMP_HISTORY_SIZE);
+		entry = &soc->tx_comp_history->entry[idx];
 		break;
 	case DP_TX_DESC_MAP:
 	case DP_TX_DESC_UNMAP:
 	case DP_TX_DESC_COOKIE:
 	case DP_TX_DESC_FLUSH:
-		if (qdf_unlikely(!tx_tcl_history->allocated))
-			return;
-
-		dp_get_frag_hist_next_atomic_idx(&tx_tcl_history->index, &idx,
-						 &slot,
-						 DP_TX_TCL_HIST_SLOT_SHIFT,
-						 DP_TX_TCL_HIST_PER_SLOT_MAX,
-						 DP_TX_TCL_HISTORY_SIZE);
-		entry = &tx_tcl_history->entry[slot][idx];
+		idx = dp_history_get_next_index(&soc->tx_tcl_history->index,
+						DP_TX_TCL_HISTORY_SIZE);
+		entry = &soc->tx_tcl_history->entry[idx];
 		break;
 	default:
 		dp_info_rl("Invalid dp_tx_event_type: %d", type);
@@ -447,8 +566,7 @@ static uint8_t dp_tx_prepare_htt_metadata(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 
 	if (vdev->mesh_vdev || msdu_info->is_tx_sniffer ||
 	    HTT_TX_MSDU_EXT2_DESC_FLAG_VALID_KEY_FLAGS_GET(msdu_info->
-							   meta_data[0]) ||
-	    msdu_info->exception_fw) {
+							   meta_data[0])) {
 		if (qdf_unlikely(qdf_nbuf_headroom(nbuf) <
 				 htt_desc_size_aligned)) {
 			nbuf = qdf_nbuf_realloc_headroom(nbuf,
@@ -905,211 +1023,6 @@ static inline int dp_tx_is_nbuf_marked_exception(struct dp_soc *soc,
 }
 #endif
 
-#ifdef DP_TRAFFIC_END_INDICATION
-/**
- * dp_tx_get_traffic_end_indication_pkt() - Allocate and prepare packet to send
- *                                          as indication to fw to inform that
- *                                          data stream has ended
- * @vdev: DP vdev handle
- * @nbuf: original buffer from network stack
- *
- * Return: NULL on failure,
- *         nbuf on success
- */
-static inline qdf_nbuf_t
-dp_tx_get_traffic_end_indication_pkt(struct dp_vdev *vdev,
-				     qdf_nbuf_t nbuf)
-{
-	/* Packet length should be enough to copy upto L3 header */
-	uint8_t end_nbuf_len = 64;
-	uint8_t htt_desc_size_aligned;
-	uint8_t htt_desc_size;
-	qdf_nbuf_t end_nbuf;
-
-	if (qdf_unlikely(QDF_NBUF_CB_GET_PACKET_TYPE(nbuf) ==
-			 QDF_NBUF_CB_PACKET_TYPE_END_INDICATION)) {
-		htt_desc_size = sizeof(struct htt_tx_msdu_desc_ext2_t);
-		htt_desc_size_aligned = (htt_desc_size + 7) & ~0x7;
-
-		end_nbuf = qdf_nbuf_queue_remove(&vdev->end_ind_pkt_q);
-		if (!end_nbuf) {
-			end_nbuf = qdf_nbuf_alloc(NULL,
-						  (htt_desc_size_aligned +
-						  end_nbuf_len),
-						  htt_desc_size_aligned,
-						  8, false);
-			if (!end_nbuf) {
-				dp_err("Packet allocation failed");
-				goto out;
-			}
-		} else {
-			qdf_nbuf_reset(end_nbuf, htt_desc_size_aligned, 8);
-		}
-		qdf_mem_copy(qdf_nbuf_data(end_nbuf), qdf_nbuf_data(nbuf),
-			     end_nbuf_len);
-		qdf_nbuf_set_pktlen(end_nbuf, end_nbuf_len);
-
-		return end_nbuf;
-	}
-out:
-	return NULL;
-}
-
-/**
- * dp_tx_send_traffic_end_indication_pkt() - Send indication packet to FW
- *                                           via exception path.
- * @vdev: DP vdev handle
- * @end_nbuf: skb to send as indication
- * @msdu_info: msdu_info of original nbuf
- * @peer_id: peer id
- *
- * Return: None
- */
-static inline void
-dp_tx_send_traffic_end_indication_pkt(struct dp_vdev *vdev,
-				      qdf_nbuf_t end_nbuf,
-				      struct dp_tx_msdu_info_s *msdu_info,
-				      uint16_t peer_id)
-{
-	struct dp_tx_msdu_info_s e_msdu_info = {0};
-	qdf_nbuf_t nbuf;
-	struct htt_tx_msdu_desc_ext2_t *desc_ext =
-		(struct htt_tx_msdu_desc_ext2_t *)(e_msdu_info.meta_data);
-	e_msdu_info.tx_queue = msdu_info->tx_queue;
-	e_msdu_info.tid = msdu_info->tid;
-	e_msdu_info.exception_fw = 1;
-	desc_ext->host_tx_desc_pool = 1;
-	desc_ext->traffic_end_indication = 1;
-	nbuf = dp_tx_send_msdu_single(vdev, end_nbuf, &e_msdu_info,
-				      peer_id, NULL);
-	if (nbuf) {
-		dp_err("Traffic end indication packet tx failed");
-		qdf_nbuf_free(nbuf);
-	}
-}
-
-/**
- * dp_tx_traffic_end_indication_set_desc_flag() - Set tx descriptor flag to
- *                                                mark it traffic end indication
- *                                                packet.
- * @tx_desc: Tx descriptor pointer
- * @msdu_info: msdu_info structure pointer
- *
- * Return: None
- */
-static inline void
-dp_tx_traffic_end_indication_set_desc_flag(struct dp_tx_desc_s *tx_desc,
-					   struct dp_tx_msdu_info_s *msdu_info)
-{
-	struct htt_tx_msdu_desc_ext2_t *desc_ext =
-		(struct htt_tx_msdu_desc_ext2_t *)(msdu_info->meta_data);
-
-	if (qdf_unlikely(desc_ext->traffic_end_indication))
-		tx_desc->flags |= DP_TX_DESC_FLAG_TRAFFIC_END_IND;
-}
-
-/**
- * dp_tx_traffic_end_indication_enq_ind_pkt() - Enqueue the packet instead of
- *                                              freeing which are associated
- *                                              with traffic end indication
- *                                              flagged descriptor.
- * @soc: dp soc handle
- * @desc: Tx descriptor pointer
- * @nbuf: buffer pointer
- *
- * Return: True if packet gets enqueued else false
- */
-static bool
-dp_tx_traffic_end_indication_enq_ind_pkt(struct dp_soc *soc,
-					 struct dp_tx_desc_s *desc,
-					 qdf_nbuf_t nbuf)
-{
-	struct dp_vdev *vdev = NULL;
-
-	if (qdf_unlikely((desc->flags &
-			  DP_TX_DESC_FLAG_TRAFFIC_END_IND) != 0)) {
-		vdev = dp_vdev_get_ref_by_id(soc, desc->vdev_id,
-					     DP_MOD_ID_TX_COMP);
-		if (vdev) {
-			qdf_nbuf_queue_add(&vdev->end_ind_pkt_q, nbuf);
-			dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_TX_COMP);
-			return true;
-		}
-	}
-	return false;
-}
-
-/**
- * dp_tx_traffic_end_indication_is_enabled() - get the feature
- *                                             enable/disable status
- * @vdev: dp vdev handle
- *
- * Return: True if feature is enable else false
- */
-static inline bool
-dp_tx_traffic_end_indication_is_enabled(struct dp_vdev *vdev)
-{
-	return qdf_unlikely(vdev->traffic_end_ind_en);
-}
-
-static inline qdf_nbuf_t
-dp_tx_send_msdu_single_wrapper(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
-			       struct dp_tx_msdu_info_s *msdu_info,
-			       uint16_t peer_id, qdf_nbuf_t end_nbuf)
-{
-	if (dp_tx_traffic_end_indication_is_enabled(vdev))
-		end_nbuf = dp_tx_get_traffic_end_indication_pkt(vdev, nbuf);
-
-	nbuf = dp_tx_send_msdu_single(vdev, nbuf, msdu_info, peer_id, NULL);
-
-	if (qdf_unlikely(end_nbuf))
-		dp_tx_send_traffic_end_indication_pkt(vdev, end_nbuf,
-						      msdu_info, peer_id);
-	return nbuf;
-}
-#else
-static inline qdf_nbuf_t
-dp_tx_get_traffic_end_indication_pkt(struct dp_vdev *vdev,
-				     qdf_nbuf_t nbuf)
-{
-	return NULL;
-}
-
-static inline void
-dp_tx_send_traffic_end_indication_pkt(struct dp_vdev *vdev,
-				      qdf_nbuf_t end_nbuf,
-				      struct dp_tx_msdu_info_s *msdu_info,
-				      uint16_t peer_id)
-{}
-
-static inline void
-dp_tx_traffic_end_indication_set_desc_flag(struct dp_tx_desc_s *tx_desc,
-					   struct dp_tx_msdu_info_s *msdu_info)
-{}
-
-static inline bool
-dp_tx_traffic_end_indication_enq_ind_pkt(struct dp_soc *soc,
-					 struct dp_tx_desc_s *desc,
-					 qdf_nbuf_t nbuf)
-{
-	return false;
-}
-
-static inline bool
-dp_tx_traffic_end_indication_is_enabled(struct dp_vdev *vdev)
-{
-	return false;
-}
-
-static inline qdf_nbuf_t
-dp_tx_send_msdu_single_wrapper(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
-			       struct dp_tx_msdu_info_s *msdu_info,
-			       uint16_t peer_id, qdf_nbuf_t end_nbuf)
-{
-	return dp_tx_send_msdu_single(vdev, nbuf, msdu_info, peer_id, NULL);
-}
-#endif
-
 /**
  * dp_tx_desc_prepare_single - Allocate and prepare Tx descriptor
  * @vdev: DP vdev handle
@@ -1160,7 +1073,6 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
 	tx_desc->msdu_ext_desc = NULL;
 	tx_desc->pkt_offset = 0;
 	tx_desc->length = qdf_nbuf_headlen(nbuf);
-	tx_desc->shinfo_addr = skb_end_pointer(nbuf);
 
 	dp_tx_trace_pkt(soc, nbuf, tx_desc->id, vdev->vdev_id);
 
@@ -1228,8 +1140,6 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
 		tx_desc->length = qdf_nbuf_headlen(nbuf);
 		tx_desc->pkt_offset = align_pad + htt_hdr_size;
 		tx_desc->flags |= DP_TX_DESC_FLAG_TO_FW;
-		dp_tx_traffic_end_indication_set_desc_flag(tx_desc,
-							   msdu_info);
 		is_exception = 1;
 		tx_desc->length -= tx_desc->pkt_offset;
 	}
@@ -1258,7 +1168,7 @@ failure:
  * @desc_pool_id : Descriptor Pool ID
  *
  * Allocate and prepare Tx descriptor with msdu and fragment descritor
- * information. For frames with fragments, allocate and prepare
+ * information. For frames wth fragments, allocate and prepare
  * an MSDU extension descriptor
  *
  * Return: Pointer to Tx Descriptor on success,
@@ -1604,7 +1514,8 @@ static inline int dp_get_rtpm_tput_policy_requirement(struct dp_soc *soc)
 	int ret;
 
 	ret = qdf_atomic_read(&soc->rtpm_high_tput_flag) &&
-	      (hif_rtpm_get_state() <= HIF_RTPM_STATE_ON);
+	      (hif_pm_get_link_state(soc->hif_handle) == HIF_PM_LINK_STATE_UP);
+
 	return ret;
 }
 /**
@@ -1633,18 +1544,42 @@ dp_tx_ring_access_end_wrapper(struct dp_soc *soc,
 		return;
 	}
 
-	ret = hif_rtpm_get(HIF_RTPM_GET_ASYNC, HIF_RTPM_ID_DP);
-	if (QDF_IS_STATUS_SUCCESS(ret)) {
-		if (hif_system_pm_state_check(soc->hif_handle) ||
-					qdf_unlikely(soc->is_tx_pause)) {
+	ret = hif_pm_runtime_get(soc->hif_handle,
+				 RTPM_ID_DW_TX_HW_ENQUEUE, true);
+	switch (ret) {
+	case 0:
+		if (hif_system_pm_state_check(soc->hif_handle)) {
 			dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
 			hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
 			hal_srng_inc_flush_cnt(hal_ring_hdl);
 		} else {
 			dp_tx_ring_access_end(soc, hal_ring_hdl, coalesce);
 		}
-		hif_rtpm_put(HIF_RTPM_PUT_ASYNC, HIF_RTPM_ID_DP);
-	} else {
+		hif_pm_runtime_put(soc->hif_handle,
+				   RTPM_ID_DW_TX_HW_ENQUEUE);
+		break;
+	/*
+	 * If hif_pm_runtime_get returns -EBUSY or -EINPROGRESS,
+	 * take the dp runtime refcount using dp_runtime_get,
+	 * check link state,if up, write TX ring HP, else just set flush event.
+	 * In dp_runtime_resume, wait until dp runtime refcount becomes
+	 * zero or time out, then flush pending tx.
+	 */
+	case -EBUSY:
+	case -EINPROGRESS:
+		dp_runtime_get(soc);
+		if (hif_pm_get_link_state(soc->hif_handle) ==
+		    HIF_PM_LINK_STATE_UP) {
+			dp_tx_ring_access_end(soc, hal_ring_hdl, coalesce);
+		} else {
+			dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+			hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+			qdf_atomic_inc(&soc->tx_pending_rtpm);
+			hal_srng_inc_flush_cnt(hal_ring_hdl);
+		}
+		dp_runtime_put(soc);
+		break;
+	default:
 		dp_runtime_get(soc);
 		dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
@@ -1661,8 +1596,7 @@ dp_tx_ring_access_end_wrapper(struct dp_soc *soc,
 			      hal_ring_handle_t hal_ring_hdl,
 			      int coalesce)
 {
-	if (hif_system_pm_state_check(soc->hif_handle) ||
-					qdf_unlikely(soc->is_tx_pause)) {
+	if (hif_system_pm_state_check(soc->hif_handle)) {
 		dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
 		hal_srng_inc_flush_cnt(hal_ring_hdl);
@@ -1977,94 +1911,6 @@ static inline QDF_STATUS dp_tx_msdu_single_map(struct dp_vdev *vdev,
 }
 #endif
 
-static inline
-qdf_dma_addr_t dp_tx_nbuf_map_regular(struct dp_vdev *vdev,
-				      struct dp_tx_desc_s *tx_desc,
-				      qdf_nbuf_t nbuf)
-{
-	QDF_STATUS ret = QDF_STATUS_E_FAILURE;
-
-	ret = dp_tx_msdu_single_map(vdev, tx_desc, nbuf);
-	if (qdf_unlikely(QDF_IS_STATUS_ERROR(ret)))
-		return 0;
-
-	return qdf_nbuf_mapped_paddr_get(nbuf);
-}
-
-static inline
-void dp_tx_nbuf_unmap_regular(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-	qdf_nbuf_unmap_nbytes_single_paddr(soc->osdev,
-					   desc->nbuf,
-					   desc->dma_addr,
-					   QDF_DMA_TO_DEVICE,
-					   desc->length);
-}
-
-#if defined(QCA_DP_TX_NBUF_NO_MAP_UNMAP) && !defined(BUILD_X86)
-static inline
-qdf_dma_addr_t dp_tx_nbuf_map(struct dp_vdev *vdev,
-			      struct dp_tx_desc_s *tx_desc,
-			      qdf_nbuf_t nbuf)
-{
-	if (qdf_likely(tx_desc->flags & DP_TX_DESC_FLAG_SIMPLE)) {
-		qdf_nbuf_dma_clean_range((void *)nbuf->data,
-					 (void *)(nbuf->data + nbuf->len));
-		return (qdf_dma_addr_t)qdf_mem_virt_to_phys(nbuf->data);
-	} else {
-		return dp_tx_nbuf_map_regular(vdev, tx_desc, nbuf);
-	}
-}
-
-static inline
-void dp_tx_nbuf_unmap(struct dp_soc *soc,
-		      struct dp_tx_desc_s *desc)
-{
-	if (qdf_unlikely(!(desc->flags & DP_TX_DESC_FLAG_SIMPLE)))
-		return dp_tx_nbuf_unmap_regular(soc, desc);
-}
-#else
-static inline
-qdf_dma_addr_t dp_tx_nbuf_map(struct dp_vdev *vdev,
-			      struct dp_tx_desc_s *tx_desc,
-			      qdf_nbuf_t nbuf)
-{
-	return dp_tx_nbuf_map_regular(vdev, tx_desc, nbuf);
-}
-
-static inline
-void dp_tx_nbuf_unmap(struct dp_soc *soc,
-		      struct dp_tx_desc_s *desc)
-{
-	return dp_tx_nbuf_unmap_regular(soc, desc);
-}
-#endif
-
-#if defined(WLAN_TX_PKT_CAPTURE_ENH) || defined(FEATURE_PERPKT_INFO)
-static inline
-void dp_tx_enh_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-	dp_tx_nbuf_unmap(soc, desc);
-	desc->flags |= DP_TX_DESC_FLAG_UNMAP_DONE;
-}
-
-static inline void dp_tx_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-	if (qdf_likely(!(desc->flags & DP_TX_DESC_FLAG_UNMAP_DONE)))
-		dp_tx_nbuf_unmap(soc, desc);
-}
-#else
-static inline
-void dp_tx_enh_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-}
-
-static inline void dp_tx_unmap(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-	dp_tx_nbuf_unmap(soc, desc);
-}
-#endif
-
 #ifdef MESH_MODE_SUPPORT
 /**
  * dp_tx_update_mesh_flags() - Update descriptor flags for mesh VAP
@@ -2086,41 +1932,30 @@ static inline void dp_tx_update_mesh_flags(struct dp_soc *soc,
  * dp_mesh_tx_comp_free_buff() - Free the mesh tx packet buffer
  * @soc: dp_soc handle
  * @tx_desc: TX descriptor
- * @delayed_free: delay the nbuf free
+ * @vdev: datapath vdev handle
  *
- * Return: nbuf to be freed late
+ * Return: None
  */
-static inline qdf_nbuf_t dp_mesh_tx_comp_free_buff(struct dp_soc *soc,
-						   struct dp_tx_desc_s *tx_desc,
-						   bool delayed_free)
+static inline void dp_mesh_tx_comp_free_buff(struct dp_soc *soc,
+					     struct dp_tx_desc_s *tx_desc)
 {
 	qdf_nbuf_t nbuf = tx_desc->nbuf;
 	struct dp_vdev *vdev = NULL;
 
-	vdev = dp_vdev_get_ref_by_id(soc, tx_desc->vdev_id, DP_MOD_ID_MESH);
 	if (tx_desc->flags & DP_TX_DESC_FLAG_TO_FW) {
-		if (vdev)
-			DP_STATS_INC(vdev, tx_i.mesh.completion_fw, 1);
-
-		if (delayed_free)
-			return nbuf;
-
 		qdf_nbuf_free(nbuf);
+		DP_STATS_INC(vdev, tx_i.mesh.completion_fw, 1);
 	} else {
-		if (vdev && vdev->osif_tx_free_ext) {
+		vdev = dp_vdev_get_ref_by_id(soc, tx_desc->vdev_id,
+					     DP_MOD_ID_MESH);
+		if (vdev && vdev->osif_tx_free_ext)
 			vdev->osif_tx_free_ext((nbuf));
-		} else {
-			if (delayed_free)
-				return nbuf;
-
+		else
 			qdf_nbuf_free(nbuf);
-		}
+
+		if (vdev)
+			dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_MESH);
 	}
-
-	if (vdev)
-		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_MESH);
-
-	return NULL;
 }
 #else
 static inline void dp_tx_update_mesh_flags(struct dp_soc *soc,
@@ -2129,11 +1964,9 @@ static inline void dp_tx_update_mesh_flags(struct dp_soc *soc,
 {
 }
 
-static inline qdf_nbuf_t dp_mesh_tx_comp_free_buff(struct dp_soc *soc,
-						   struct dp_tx_desc_s *tx_desc,
-						   bool delayed_free)
+static inline void dp_mesh_tx_comp_free_buff(struct dp_soc *soc,
+					     struct dp_tx_desc_s *tx_desc)
 {
-	return NULL;
 }
 #endif
 
@@ -2170,58 +2003,6 @@ int dp_tx_frame_is_drop(struct dp_vdev *vdev, uint8_t *srcmac, uint8_t *dstmac)
 	return 0;
 }
 
-#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP) && \
-	defined(WLAN_MCAST_MLO)
-/* MLO peer id for reinject*/
-#define DP_MLO_MCAST_REINJECT_PEER_ID 0XFFFD
-/* MLO vdev id inc offset */
-#define DP_MLO_VDEV_ID_OFFSET 0x80
-
-static inline void
-dp_tx_bypass_reinjection(struct dp_soc *soc, struct dp_tx_desc_s *tx_desc)
-{
-	if (!(tx_desc->flags & DP_TX_DESC_FLAG_TO_FW)) {
-		tx_desc->flags |= DP_TX_DESC_FLAG_TO_FW;
-		qdf_atomic_inc(&soc->num_tx_exception);
-	}
-}
-
-static inline void
-dp_tx_update_mcast_param(uint16_t peer_id,
-			 uint16_t *htt_tcl_metadata,
-			 struct dp_vdev *vdev,
-			 struct dp_tx_msdu_info_s *msdu_info)
-{
-	if (peer_id == DP_MLO_MCAST_REINJECT_PEER_ID) {
-		*htt_tcl_metadata = 0;
-		DP_TX_TCL_METADATA_TYPE_SET(
-				*htt_tcl_metadata,
-				HTT_TCL_METADATA_V2_TYPE_GLOBAL_SEQ_BASED);
-		HTT_TX_TCL_METADATA_GLBL_SEQ_NO_SET(*htt_tcl_metadata,
-						    msdu_info->gsn);
-
-		msdu_info->vdev_id = vdev->vdev_id + DP_MLO_VDEV_ID_OFFSET;
-		if (qdf_unlikely(vdev->nawds_enabled))
-			HTT_TX_TCL_METADATA_GLBL_SEQ_HOST_INSPECTED_SET(
-							*htt_tcl_metadata, 1);
-	} else {
-		msdu_info->vdev_id = vdev->vdev_id;
-	}
-}
-#else
-static inline void
-dp_tx_bypass_reinjection(struct dp_soc *soc, struct dp_tx_desc_s *tx_desc)
-{
-}
-
-static inline void
-dp_tx_update_mcast_param(uint16_t peer_id,
-			 uint16_t *htt_tcl_metadata,
-			 struct dp_vdev *vdev,
-			 struct dp_tx_msdu_info_s *msdu_info)
-{
-}
-#endif
 /**
  * dp_tx_send_msdu_single() - Setup descriptor and enqueue single MSDU to TCL
  * @vdev: DP vdev handle
@@ -2249,14 +2030,13 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	enum cdp_tx_sw_drop drop_code = TX_MAX_DROP;
 	uint8_t tid = msdu_info->tid;
 	struct cdp_tid_tx_stats *tid_stats = NULL;
-	qdf_dma_addr_t paddr;
 
 	/* Setup Tx descriptor for an MSDU, and MSDU extension descriptor */
 	tx_desc = dp_tx_prepare_desc_single(vdev, nbuf, tx_q->desc_pool_id,
 			msdu_info, tx_exc_metadata);
 	if (!tx_desc) {
-		dp_err_rl("Tx_desc prepare Fail vdev_id %d vdev %pK queue %d",
-			  vdev->vdev_id, vdev, tx_q->desc_pool_id);
+		dp_err_rl("Tx_desc prepare Fail vdev %pK queue %d",
+			  vdev, tx_q->desc_pool_id);
 		drop_code = TX_DESC_ERR;
 		goto fail_return;
 	}
@@ -2265,26 +2045,25 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 
 	if (qdf_unlikely(peer_id == DP_INVALID_PEER)) {
 		htt_tcl_metadata = vdev->htt_tcl_metadata;
-		DP_TX_TCL_METADATA_HOST_INSPECTED_SET(htt_tcl_metadata, 1);
+		HTT_TX_TCL_METADATA_HOST_INSPECTED_SET(htt_tcl_metadata, 1);
 	} else if (qdf_unlikely(peer_id != HTT_INVALID_PEER)) {
-		DP_TX_TCL_METADATA_TYPE_SET(htt_tcl_metadata,
-					    DP_TCL_METADATA_TYPE_PEER_BASED);
-		DP_TX_TCL_METADATA_PEER_ID_SET(htt_tcl_metadata,
-					       peer_id);
-		dp_tx_bypass_reinjection(soc, tx_desc);
+		HTT_TX_TCL_METADATA_TYPE_SET(htt_tcl_metadata,
+				HTT_TCL_METADATA_TYPE_PEER_BASED);
+		HTT_TX_TCL_METADATA_PEER_ID_SET(htt_tcl_metadata,
+				peer_id);
 	} else
 		htt_tcl_metadata = vdev->htt_tcl_metadata;
 
 	if (msdu_info->exception_fw)
-		DP_TX_TCL_METADATA_VALID_HTT_SET(htt_tcl_metadata, 1);
+		HTT_TX_TCL_METADATA_VALID_HTT_SET(htt_tcl_metadata, 1);
 
 	dp_tx_desc_update_fast_comp_flag(soc, tx_desc,
 					 !pdev->enhanced_stats_en);
 
 	dp_tx_update_mesh_flags(soc, vdev, tx_desc);
 
-	paddr =  dp_tx_nbuf_map(vdev, tx_desc, nbuf);
-	if (!paddr) {
+	if (qdf_unlikely(QDF_STATUS_SUCCESS !=
+			 dp_tx_msdu_single_map(vdev, tx_desc, nbuf))) {
 		/* Handle failure */
 		dp_err("qdf_nbuf_map failed");
 		DP_STATS_INC(vdev, tx_i.dropped.dma_error, 1);
@@ -2292,10 +2071,9 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 		goto release_desc;
 	}
 
-	tx_desc->dma_addr = paddr;
+	tx_desc->dma_addr = qdf_nbuf_mapped_paddr_get(tx_desc->nbuf);
 	dp_tx_desc_history_add(soc, tx_desc->dma_addr, nbuf,
 			       tx_desc->id, DP_TX_DESC_MAP);
-	dp_tx_update_mcast_param(peer_id, &htt_tcl_metadata, vdev, msdu_info);
 	/* Enqueue the Tx MSDU descriptor to HW for transmit */
 	status = soc->arch_ops.tx_hw_enqueue(soc, vdev, tx_desc,
 					     htt_tcl_metadata,
@@ -2306,7 +2084,9 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 			     tx_desc, tx_q->ring_id);
 		dp_tx_desc_history_add(soc, tx_desc->dma_addr, nbuf,
 				       tx_desc->id, DP_TX_DESC_UNMAP);
-		dp_tx_nbuf_unmap(soc, tx_desc);
+		qdf_nbuf_unmap_nbytes_single(vdev->osdev, nbuf,
+					     QDF_DMA_TO_DEVICE,
+					     nbuf->len);
 		drop_code = TX_HW_ENQUEUE;
 		goto release_desc;
 	}
@@ -2328,25 +2108,21 @@ fail_return:
  * dp_tx_comp_free_buf() - Free nbuf associated with the Tx Descriptor
  * @soc: Soc handle
  * @desc: software Tx descriptor to be processed
- * @delayed_free: defer freeing of nbuf
  *
- * Return: nbuf to be freed later
+ * Return: none
  */
-qdf_nbuf_t dp_tx_comp_free_buf(struct dp_soc *soc, struct dp_tx_desc_s *desc,
-			       bool delayed_free)
+void dp_tx_comp_free_buf(struct dp_soc *soc, struct dp_tx_desc_s *desc)
 {
 	qdf_nbuf_t nbuf = desc->nbuf;
 	enum dp_tx_event_type type = dp_tx_get_event_type(desc->flags);
 
 	/* nbuf already freed in vdev detach path */
 	if (!nbuf)
-		return NULL;
+		return;
 
 	/* If it is TDLS mgmt, don't unmap or free the frame */
-	if (desc->flags & DP_TX_DESC_FLAG_TDLS_FRAME) {
-		dp_non_std_htt_tx_comp_free_buff(soc, desc);
-		return NULL;
-	}
+	if (desc->flags & DP_TX_DESC_FLAG_TDLS_FRAME)
+		return dp_non_std_htt_tx_comp_free_buff(soc, desc);
 
 	/* 0 : MSDU buffer, 1 : MLE */
 	if (desc->msdu_ext_desc) {
@@ -2363,31 +2139,8 @@ qdf_nbuf_t dp_tx_comp_free_buf(struct dp_soc *soc, struct dp_tx_desc_s *desc,
 						desc->msdu_ext_desc->tso_desc,
 						desc->msdu_ext_desc->
 						tso_num_desc);
-			goto nbuf_free;
-		}
-
-		if (qdf_unlikely(desc->frm_type == dp_tx_frm_sg)) {
-			void *msdu_ext_desc = desc->msdu_ext_desc->vaddr;
-			qdf_dma_addr_t iova;
-			uint32_t frag_len;
-			uint32_t i;
-
-			qdf_nbuf_unmap_nbytes_single(soc->osdev, nbuf,
-						     QDF_DMA_TO_DEVICE,
-						     qdf_nbuf_headlen(nbuf));
-
-			for (i = 1; i < DP_TX_MAX_NUM_FRAGS; i++) {
-				hal_tx_ext_desc_get_frag_info(msdu_ext_desc, i,
-							      &iova,
-							      &frag_len);
-				if (!iova || !frag_len)
-					break;
-
-				qdf_mem_unmap_page(soc->osdev, iova, frag_len,
-						   QDF_DMA_TO_DEVICE);
-			}
-
-			goto nbuf_free;
+			qdf_nbuf_free(nbuf);
+			return;
 		}
 	}
 	/* If it's ME frame, dont unmap the cloned nbuf's */
@@ -2398,44 +2151,9 @@ qdf_nbuf_t dp_tx_comp_free_buf(struct dp_soc *soc, struct dp_tx_desc_s *desc,
 	dp_tx_unmap(soc, desc);
 
 	if (desc->flags & DP_TX_DESC_FLAG_MESH_MODE)
-		return dp_mesh_tx_comp_free_buff(soc, desc, delayed_free);
-
-	if (dp_tx_traffic_end_indication_enq_ind_pkt(soc, desc, nbuf))
-		return NULL;
-
+		return dp_mesh_tx_comp_free_buff(soc, desc);
 nbuf_free:
-	if (delayed_free)
-		return nbuf;
-
 	qdf_nbuf_free(nbuf);
-
-	return NULL;
-}
-
-/**
- * dp_tx_sg_unmap_buf() - Unmap scatter gather fragments
- * @soc: DP soc handle
- * @nbuf: skb
- * @msdu_info: MSDU info
- *
- * Return: None
- */
-static inline void
-dp_tx_sg_unmap_buf(struct dp_soc *soc, qdf_nbuf_t nbuf,
-		   struct dp_tx_msdu_info_s *msdu_info)
-{
-	uint32_t cur_idx;
-	struct dp_tx_seg_info_s *seg = msdu_info->u.sg_info.curr_seg;
-
-	qdf_nbuf_unmap_nbytes_single(soc->osdev, nbuf, QDF_DMA_TO_DEVICE,
-				     qdf_nbuf_headlen(nbuf));
-
-	for (cur_idx = 1; cur_idx < seg->frag_cnt; cur_idx++)
-		qdf_mem_unmap_page(soc->osdev, (qdf_dma_addr_t)
-				   (seg->frags[cur_idx].paddr_lo | ((uint64_t)
-				    seg->frags[cur_idx].paddr_hi) << 32),
-				   seg->frags[cur_idx].len,
-				   QDF_DMA_TO_DEVICE);
 }
 
 /**
@@ -2538,9 +2256,6 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 				}
 			}
 
-			if (msdu_info->frm_type == dp_tx_frm_sg)
-				dp_tx_sg_unmap_buf(soc, nbuf, msdu_info);
-
 			goto done;
 		}
 
@@ -2556,7 +2271,7 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 
 		htt_tcl_metadata = vdev->htt_tcl_metadata;
 		if (msdu_info->exception_fw) {
-			DP_TX_TCL_METADATA_VALID_HTT_SET(htt_tcl_metadata, 1);
+			HTT_TX_TCL_METADATA_VALID_HTT_SET(htt_tcl_metadata, 1);
 		}
 
 		dp_tx_is_hp_update_required(i, msdu_info);
@@ -2585,10 +2300,6 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 			}
 		}
 
-		dp_tx_update_mcast_param(DP_INVALID_PEER,
-					 &htt_tcl_metadata,
-					 vdev,
-					 msdu_info);
 		/*
 		 * Enqueue the Tx MSDU descriptor to HW for transmit
 		 */
@@ -2599,8 +2310,8 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 		dp_tx_check_and_flush_hp(soc, status, msdu_info);
 
 		if (status != QDF_STATUS_SUCCESS) {
-			dp_info_rl("Tx_hw_enqueue Fail tx_desc %pK queue %d",
-				   tx_desc, tx_q->ring_id);
+			dp_info("Tx_hw_enqueue Fail tx_desc %pK queue %d",
+				tx_desc, tx_q->ring_id);
 
 			dp_tx_get_tid(vdev, nbuf, msdu_info);
 			tid_stats = &pdev->stats.tid_stats.
@@ -2627,7 +2338,6 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 				 */
 				qdf_nbuf_free(msdu_info->u.sg_info
 					      .curr_seg->nbuf);
-				dp_tx_desc_release(tx_desc, tx_q->desc_pool_id);
 				if (msdu_info->u.sg_info.curr_seg->next) {
 					msdu_info->u.sg_info.curr_seg =
 						msdu_info->u.sg_info
@@ -2637,6 +2347,7 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 				} else
 					break;
 				i++;
+				dp_tx_desc_release(tx_desc, tx_q->desc_pool_id);
 				continue;
 			}
 
@@ -2651,14 +2362,11 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 				 * unmap and free current,
 				 * retransmit remaining segments
 				 */
-				dp_tx_comp_free_buf(soc, tx_desc, false);
+				dp_tx_comp_free_buf(soc, tx_desc);
 				i++;
 				dp_tx_desc_release(tx_desc, tx_q->desc_pool_id);
 				continue;
 			}
-
-			if (msdu_info->frm_type == dp_tx_frm_sg)
-				dp_tx_sg_unmap_buf(soc, nbuf, msdu_info);
 
 			dp_tx_desc_release(tx_desc, tx_q->desc_pool_id);
 			goto done;
@@ -2721,6 +2429,7 @@ static qdf_nbuf_t dp_tx_prepare_sg(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 					   qdf_nbuf_headlen(nbuf))) {
 		dp_tx_err("dma map error");
 		DP_STATS_INC(vdev, tx_i.sg.dma_map_error, 1);
+
 		qdf_nbuf_free(nbuf);
 		return NULL;
 	}
@@ -2732,10 +2441,8 @@ static qdf_nbuf_t dp_tx_prepare_sg(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	seg_info->frags[0].vaddr = (void *) nbuf;
 
 	for (cur_frag = 0; cur_frag < nr_frags; cur_frag++) {
-		if (QDF_STATUS_SUCCESS != qdf_nbuf_frag_map(vdev->osdev,
-							    nbuf, 0,
-							    QDF_DMA_TO_DEVICE,
-							    cur_frag)) {
+		if (QDF_STATUS_E_FAILURE == qdf_nbuf_frag_map(vdev->osdev,
+					nbuf, 0, QDF_DMA_TO_DEVICE, cur_frag)) {
 			dp_tx_err("frag dma map error");
 			DP_STATS_INC(vdev, tx_i.sg.dma_map_error, 1);
 			goto map_err;
@@ -2921,9 +2628,6 @@ static bool dp_check_exc_metadata(struct cdp_tx_exception_metadata *tx_exc)
 	bool invalid_cookie = (tx_exc->is_tx_sniffer == 1 &&
 			       tx_exc->ppdu_cookie == 0);
 
-	if (tx_exc->is_intrabss_fwd)
-		return true;
-
 	if (invalid_tid || invalid_encap_type || invalid_sec_type ||
 	    invalid_cookie) {
 		return false;
@@ -3016,87 +2720,6 @@ dp_tx_per_pkt_vdev_id_check(qdf_nbuf_t nbuf, struct dp_vdev *vdev)
 }
 
 /**
- * dp_tx_nawds_handler() - NAWDS handler
- *
- * @soc: DP soc handle
- * @vdev_id: id of DP vdev handle
- * @msdu_info: msdu_info required to create HTT metadata
- * @nbuf: skb
- *
- * This API transfers the multicast frames with the peer id
- * on NAWDS enabled peer.
-
- * Return: none
- */
-
-static inline
-void dp_tx_nawds_handler(struct dp_soc *soc, struct dp_vdev *vdev,
-			 struct dp_tx_msdu_info_s *msdu_info,
-			 qdf_nbuf_t nbuf, uint16_t sa_peer_id)
-{
-	struct dp_peer *peer = NULL;
-	qdf_nbuf_t nbuf_clone = NULL;
-	uint16_t peer_id = DP_INVALID_PEER;
-	struct dp_txrx_peer *txrx_peer;
-
-	/* This check avoids pkt forwarding which is entered
-	 * in the ast table but still doesn't have valid peerid.
-	 */
-	if (sa_peer_id == HTT_INVALID_PEER)
-		return;
-
-	qdf_spin_lock_bh(&vdev->peer_list_lock);
-	TAILQ_FOREACH(peer, &vdev->peer_list, peer_list_elem) {
-		txrx_peer = dp_get_txrx_peer(peer);
-		if (!txrx_peer)
-			continue;
-
-		if (!txrx_peer->bss_peer && txrx_peer->nawds_enabled) {
-			peer_id = peer->peer_id;
-
-			if (!dp_peer_is_primary_link_peer(peer))
-				continue;
-
-			/* Multicast packets needs to be
-			 * dropped in case of intra bss forwarding
-			 */
-			if (sa_peer_id == txrx_peer->peer_id) {
-				dp_tx_debug("multicast packet");
-				DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-							  tx.nawds_mcast_drop,
-							  1);
-				continue;
-			}
-
-			nbuf_clone = qdf_nbuf_clone(nbuf);
-
-			if (!nbuf_clone) {
-				QDF_TRACE(QDF_MODULE_ID_DP,
-					  QDF_TRACE_LEVEL_ERROR,
-					  FL("nbuf clone failed"));
-				break;
-			}
-
-			nbuf_clone = dp_tx_send_msdu_single(vdev, nbuf_clone,
-							    msdu_info, peer_id,
-							    NULL);
-
-			if (nbuf_clone) {
-				dp_tx_debug("pkt send failed");
-				qdf_nbuf_free(nbuf_clone);
-			} else {
-				if (peer_id != DP_INVALID_PEER)
-					DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer,
-								      tx.nawds_mcast,
-								      1, qdf_nbuf_len(nbuf));
-			}
-		}
-	}
-
-	qdf_spin_unlock_bh(&vdev->peer_list_lock);
-}
-
-/**
  * dp_tx_send_exception() - Transmit a frame on a given VAP in exception path
  * @soc: DP soc handle
  * @vdev_id: id of DP vdev handle
@@ -3140,21 +2763,6 @@ dp_tx_send_exception(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		goto fail;
 	}
 
-	/* for peer based metadata check if peer is valid */
-	if (tx_exc_metadata->peer_id != CDP_INVALID_PEER) {
-		struct dp_peer *peer = NULL;
-
-		 peer = dp_peer_get_ref_by_id(vdev->pdev->soc,
-					      tx_exc_metadata->peer_id,
-					      DP_MOD_ID_TX_EXCEPTION);
-		if (qdf_unlikely(!peer)) {
-			DP_STATS_INC(vdev,
-				     tx_i.dropped.invalid_peer_id_in_exc_path,
-				     1);
-			goto fail;
-		}
-		dp_peer_unref_delete(peer, DP_MOD_ID_TX_EXCEPTION);
-	}
 	/* Basic sanity checks for unsupported packets */
 
 	/* MESH mode */
@@ -3218,36 +2826,20 @@ dp_tx_send_exception(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	 */
 	dp_tx_get_queue(vdev, nbuf, &msdu_info.tx_queue);
 
-	if (qdf_likely(tx_exc_metadata->is_intrabss_fwd)) {
-		if (qdf_unlikely(vdev->nawds_enabled)) {
-			/*
-			 * This is a multicast packet
-			 */
-			dp_tx_nawds_handler(soc, vdev, &msdu_info, nbuf,
-					    tx_exc_metadata->peer_id);
-			DP_STATS_INC_PKT(vdev, tx_i.nawds_mcast,
-					 1, qdf_nbuf_len(nbuf));
-		}
+	/*
+	 * Check exception descriptors
+	 */
+	if (dp_tx_exception_limit_check(vdev))
+		goto fail;
 
-		nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info,
-					      DP_INVALID_PEER, NULL);
-	} else {
-		/*
-		 * Check exception descriptors
-		 */
-		if (dp_tx_exception_limit_check(vdev))
-			goto fail;
-
-		/*  Single linear frame */
-		/*
-		 * If nbuf is a simple linear frame, use send_single function to
-		 * prepare direct-buffer type TCL descriptor and enqueue to TCL
-		 * SRNG. There is no need to setup a MSDU extension descriptor.
-		 */
-		nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info,
-					      tx_exc_metadata->peer_id,
-					      tx_exc_metadata);
-	}
+	/*  Single linear frame */
+	/*
+	 * If nbuf is a simple linear frame, use send_single function to
+	 * prepare direct-buffer type TCL descriptor and enqueue to TCL
+	 * SRNG. There is no need to setup a MSDU extension descriptor.
+	 */
+	nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info,
+			tx_exc_metadata->peer_id, tx_exc_metadata);
 
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_TX_EXCEPTION);
 	return nbuf;
@@ -3294,7 +2886,7 @@ dp_tx_send_exception_vdev_id_check(struct cdp_soc_t *soc_hdl,
 		goto fail;
 	}
 
-	/* Unref count as it will again be taken inside dp_tx_exception */
+	/* Unref count as it will agin be taken inside dp_tx_exception */
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_TX_EXCEPTION);
 
 	return dp_tx_send_exception(soc_hdl, vdev_id, nbuf, tx_exc_metadata);
@@ -3398,69 +2990,86 @@ qdf_nbuf_t dp_tx_send_mesh(struct cdp_soc_t *soc, uint8_t vdev_id,
 
 #endif
 
-#ifdef QCA_DP_TX_NBUF_AND_NBUF_DATA_PREFETCH
+/**
+ * dp_tx_nawds_handler() - NAWDS handler
+ *
+ * @soc: DP soc handle
+ * @vdev_id: id of DP vdev handle
+ * @msdu_info: msdu_info required to create HTT metadata
+ * @nbuf: skb
+ *
+ * This API transfers the multicast frames with the peer id
+ * on NAWDS enabled peer.
+
+ * Return: none
+ */
+
 static inline
-void dp_tx_prefetch_nbuf_data(qdf_nbuf_t nbuf)
+void dp_tx_nawds_handler(struct dp_soc *soc, struct dp_vdev *vdev,
+			 struct dp_tx_msdu_info_s *msdu_info, qdf_nbuf_t nbuf)
 {
-	if (nbuf) {
-		qdf_prefetch(&nbuf->len);
-		qdf_prefetch(&nbuf->data);
+	struct dp_peer *peer = NULL;
+	qdf_nbuf_t nbuf_clone = NULL;
+	uint16_t peer_id = DP_INVALID_PEER;
+	uint16_t sa_peer_id = DP_INVALID_PEER;
+	struct dp_ast_entry *ast_entry = NULL;
+	qdf_ether_header_t *eh = (qdf_ether_header_t *)qdf_nbuf_data(nbuf);
+
+	if (!soc->ast_offload_support) {
+		qdf_spin_lock_bh(&soc->ast_lock);
+		ast_entry = dp_peer_ast_hash_find_by_pdevid
+					(soc,
+					(uint8_t *)(eh->ether_shost),
+					vdev->pdev->pdev_id);
+		if (ast_entry)
+			sa_peer_id = ast_entry->peer_id;
+		qdf_spin_unlock_bh(&soc->ast_lock);
 	}
+
+	qdf_spin_lock_bh(&vdev->peer_list_lock);
+	TAILQ_FOREACH(peer, &vdev->peer_list, peer_list_elem) {
+		if (!peer->bss_peer && peer->nawds_enabled) {
+			peer_id = peer->peer_id;
+			/* Multicast packets needs to be
+			 * dropped in case of intra bss forwarding
+			 */
+			if (!soc->ast_offload_support) {
+				if (sa_peer_id == peer->peer_id) {
+					dp_tx_debug("multicast packet");
+					DP_STATS_INC(peer, tx.nawds_mcast_drop,
+						     1);
+					continue;
+				}
+			}
+
+			nbuf_clone = qdf_nbuf_clone(nbuf);
+
+			if (!nbuf_clone) {
+				QDF_TRACE(QDF_MODULE_ID_DP,
+					  QDF_TRACE_LEVEL_ERROR,
+					  FL("nbuf clone failed"));
+				break;
+			}
+
+			nbuf_clone = dp_tx_send_msdu_single(vdev, nbuf_clone,
+							    msdu_info, peer_id,
+							    NULL);
+
+			if (nbuf_clone) {
+				dp_tx_debug("pkt send failed");
+				qdf_nbuf_free(nbuf_clone);
+			} else {
+				if (peer_id != DP_INVALID_PEER)
+					DP_STATS_INC_PKT(peer, tx.nawds_mcast,
+							 1, qdf_nbuf_len(nbuf));
+			}
+		}
+	}
+
+	qdf_spin_unlock_bh(&vdev->peer_list_lock);
 }
-#else
-static inline
-void dp_tx_prefetch_nbuf_data(qdf_nbuf_t nbuf)
-{
-}
-#endif
 
-#ifdef DP_UMAC_HW_RESET_SUPPORT
-/*
- * dp_tx_drop() - Drop the frame on a given VAP
- * @soc: DP soc handle
- * @vdev_id: id of DP vdev handle
- * @nbuf: skb
- *
- * Drop all the incoming packets
- *
- * Return: nbuf
- *
- */
-qdf_nbuf_t dp_tx_drop(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-		      qdf_nbuf_t nbuf)
-{
-	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
-	struct dp_vdev *vdev = NULL;
-
-	vdev = soc->vdev_id_map[vdev_id];
-	if (qdf_unlikely(!vdev))
-		return nbuf;
-
-	DP_STATS_INC(vdev, tx_i.dropped.drop_ingress, 1);
-	return nbuf;
-}
-
-/*
- * dp_tx_exc_drop() - Drop the frame on a given VAP
- * @soc: DP soc handle
- * @vdev_id: id of DP vdev handle
- * @nbuf: skb
- * @tx_exc_metadata: Handle that holds exception path meta data
- *
- * Drop all the incoming packets
- *
- * Return: nbuf
- *
- */
-qdf_nbuf_t dp_tx_exc_drop(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-			  qdf_nbuf_t nbuf,
-			  struct cdp_tx_exception_metadata *tx_exc_metadata)
-{
-	return dp_tx_drop(soc_hdl, vdev_id, nbuf);
-}
-#endif
-
-/*
+/**
  * dp_tx_send() - Transmit a frame on a given VAP
  * @soc: DP soc handle
  * @vdev_id: id of DP vdev handle
@@ -3484,7 +3093,6 @@ qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	 */
 	struct dp_tx_msdu_info_s msdu_info = {0};
 	struct dp_vdev *vdev = NULL;
-	qdf_nbuf_t end_nbuf = NULL;
 
 	if (qdf_unlikely(vdev_id >= MAX_VDEV_CNT))
 		return nbuf;
@@ -3500,12 +3108,15 @@ qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	if (qdf_unlikely(!vdev))
 		return nbuf;
 
+	dp_verbose_debug("skb "QDF_MAC_ADDR_FMT,
+			 QDF_MAC_ADDR_REF(nbuf->data));
+
 	/*
 	 * Set Default Host TID value to invalid TID
 	 * (TID override disabled)
 	 */
 	msdu_info.tid = HTT_TX_EXT_TID_INVALID;
-	DP_STATS_INC_PKT(vdev, tx_i.rcvd, 1, qdf_nbuf_headlen(nbuf));
+	DP_STATS_INC_PKT(vdev, tx_i.rcvd, 1, qdf_nbuf_len(nbuf));
 
 	if (qdf_unlikely(vdev->mesh_vdev)) {
 		qdf_nbuf_t nbuf_mesh = dp_tx_extract_mesh_meta_data(vdev, nbuf,
@@ -3526,8 +3137,6 @@ qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	 *  to minimize lock contention for these resources.
 	 */
 	dp_tx_get_queue(vdev, nbuf, &msdu_info.tx_queue);
-	DP_STATS_INC(vdev, tx_i.rcvd_per_core[msdu_info.tx_queue.desc_pool_id],
-		     1);
 
 	/*
 	 * TCL H/W supports 2 DSCP-TID mapping tables.
@@ -3564,24 +3173,18 @@ qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 
 	/* SG */
 	if (qdf_unlikely(qdf_nbuf_is_nonlinear(nbuf))) {
-		if (qdf_nbuf_get_nr_frags(nbuf) > DP_TX_MAX_NUM_FRAGS - 1) {
-			if (qdf_unlikely(qdf_nbuf_linearize(nbuf)))
-				return nbuf;
-		} else {
-			struct dp_tx_seg_info_s seg_info = {0};
+		struct dp_tx_seg_info_s seg_info = {0};
 
-			nbuf = dp_tx_prepare_sg(vdev, nbuf, &seg_info,
-						&msdu_info);
-			if (!nbuf)
-				return NULL;
+		nbuf = dp_tx_prepare_sg(vdev, nbuf, &seg_info, &msdu_info);
+		if (!nbuf)
+			return NULL;
 
-			dp_verbose_debug("non-TSO SG frame %pK", vdev);
+		dp_verbose_debug("non-TSO SG frame %pK", vdev);
 
-			DP_STATS_INC_PKT(vdev, tx_i.sg.sg_pkt, 1,
-					 qdf_nbuf_len(nbuf));
+		DP_STATS_INC_PKT(vdev, tx_i.sg.sg_pkt, 1,
+				qdf_nbuf_len(nbuf));
 
-			goto send_multiple;
-		}
+		goto send_multiple;
 	}
 
 	if (qdf_unlikely(!dp_tx_mcast_enhance(vdev, nbuf)))
@@ -3604,25 +3207,9 @@ qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	if (qdf_unlikely(vdev->nawds_enabled)) {
 		qdf_ether_header_t *eh = (qdf_ether_header_t *)
 					  qdf_nbuf_data(nbuf);
-		if (DP_FRAME_IS_MULTICAST((eh)->ether_dhost)) {
-			uint16_t sa_peer_id = DP_INVALID_PEER;
+		if (DP_FRAME_IS_MULTICAST((eh)->ether_dhost))
+			dp_tx_nawds_handler(soc, vdev, &msdu_info, nbuf);
 
-			if (!soc->ast_offload_support) {
-				struct dp_ast_entry *ast_entry = NULL;
-
-				qdf_spin_lock_bh(&soc->ast_lock);
-				ast_entry = dp_peer_ast_hash_find_by_pdevid
-					(soc,
-					 (uint8_t *)(eh->ether_shost),
-					 vdev->pdev->pdev_id);
-				if (ast_entry)
-					sa_peer_id = ast_entry->peer_id;
-				qdf_spin_unlock_bh(&soc->ast_lock);
-			}
-
-			dp_tx_nawds_handler(soc, vdev, &msdu_info, nbuf,
-					    sa_peer_id);
-		}
 		peer_id = DP_INVALID_PEER;
 		DP_STATS_INC_PKT(vdev, tx_i.nawds_mcast,
 				 1, qdf_nbuf_len(nbuf));
@@ -3634,10 +3221,8 @@ qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	 * prepare direct-buffer type TCL descriptor and enqueue to TCL
 	 * SRNG. There is no need to setup a MSDU extension descriptor.
 	 */
-	dp_tx_prefetch_nbuf_data(nbuf);
+	nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info, peer_id, NULL);
 
-	nbuf = dp_tx_send_msdu_single_wrapper(vdev, nbuf, &msdu_info,
-					      peer_id, end_nbuf);
 	return nbuf;
 
 send_multiple:
@@ -3733,52 +3318,12 @@ int dp_tx_proxy_arp(struct dp_vdev *vdev, qdf_nbuf_t nbuf)
 }
 #endif
 
-#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
-#ifdef WLAN_MCAST_MLO
-static bool
-dp_tx_reinject_mlo_hdl(struct dp_soc *soc, struct dp_vdev *vdev,
-		       struct dp_tx_desc_s *tx_desc,
-		       qdf_nbuf_t nbuf,
-		       uint8_t reinject_reason)
-{
-	if (reinject_reason == HTT_TX_FW2WBM_REINJECT_REASON_MLO_MCAST) {
-		if (soc->arch_ops.dp_tx_mcast_handler)
-			soc->arch_ops.dp_tx_mcast_handler(soc, vdev, nbuf);
-
-		dp_tx_desc_release(tx_desc, tx_desc->pool_id);
-		return true;
-	}
-
-	return false;
-}
-#else /* WLAN_MCAST_MLO */
-static inline bool
-dp_tx_reinject_mlo_hdl(struct dp_soc *soc, struct dp_vdev *vdev,
-		       struct dp_tx_desc_s *tx_desc,
-		       qdf_nbuf_t nbuf,
-		       uint8_t reinject_reason)
-{
-	return false;
-}
-#endif /* WLAN_MCAST_MLO */
-#else
-static inline bool
-dp_tx_reinject_mlo_hdl(struct dp_soc *soc, struct dp_vdev *vdev,
-		       struct dp_tx_desc_s *tx_desc,
-		       qdf_nbuf_t nbuf,
-		       uint8_t reinject_reason)
-{
-	return false;
-}
-#endif
-
 /**
  * dp_tx_reinject_handler() - Tx Reinject Handler
  * @soc: datapath soc handle
  * @vdev: datapath vdev handle
  * @tx_desc: software descriptor head pointer
  * @status : Tx completion status from HTT descriptor
- * @reinject_reason : reinject reason from HTT descriptor
  *
  * This function reinjects frames back to Target.
  * Todo - Host queue needs to be added
@@ -3788,8 +3333,7 @@ dp_tx_reinject_mlo_hdl(struct dp_soc *soc, struct dp_vdev *vdev,
 void dp_tx_reinject_handler(struct dp_soc *soc,
 			    struct dp_vdev *vdev,
 			    struct dp_tx_desc_s *tx_desc,
-			    uint8_t *status,
-			    uint8_t reinject_reason)
+			    uint8_t *status)
 {
 	struct dp_peer *peer = NULL;
 	uint32_t peer_id = HTT_INVALID_PEER;
@@ -3802,17 +3346,17 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 	qdf_ether_header_t *eth_hdr = (qdf_ether_header_t *)(qdf_nbuf_data(nbuf));
 	struct ieee80211_frame_addr4 *wh = (struct ieee80211_frame_addr4 *)(qdf_nbuf_data(nbuf));
 #endif
-	struct dp_txrx_peer *txrx_peer;
 
 	qdf_assert(vdev);
+
+	qdf_mem_zero(&msdu_info, sizeof(msdu_info));
+
+	dp_tx_get_queue(vdev, nbuf, &msdu_info.tx_queue);
 
 	dp_tx_debug("Tx reinject path");
 
 	DP_STATS_INC_PKT(vdev, tx_i.reinject_pkts, 1,
 			qdf_nbuf_len(tx_desc->nbuf));
-
-	if (dp_tx_reinject_mlo_hdl(soc, vdev, tx_desc, nbuf, reinject_reason))
-		return;
 
 #ifdef WDS_VENDOR_EXTENSION
 	if (qdf_unlikely(vdev->tx_encap_type != htt_cmn_pkt_type_raw)) {
@@ -3824,9 +3368,7 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 
 	qdf_spin_lock_bh(&vdev->peer_list_lock);
 	TAILQ_FOREACH(peer, &vdev->peer_list, peer_list_elem) {
-		txrx_peer = dp_get_txrx_peer(peer);
-
-		if (!txrx_peer || txrx_peer->bss_peer)
+		if (peer->bss_peer)
 			continue;
 
 		/* Detect wds peers that use 3-addr framing for mcast.
@@ -3835,8 +3377,7 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 		 * peers that use 4-addr framing for mcast frames will
 		 * be duplicated and sent as 4-addr frames below.
 		 */
-		if (!txrx_peer->wds_enabled ||
-		    !txrx_peer->wds_ecm.wds_tx_mcast_4addr) {
+		if (!peer->wds_enabled || !peer->wds_ecm.wds_tx_mcast_4addr) {
 			num_peers_3addr = 1;
 			break;
 		}
@@ -3849,11 +3390,7 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 	} else {
 		qdf_spin_lock_bh(&vdev->peer_list_lock);
 		TAILQ_FOREACH(peer, &vdev->peer_list, peer_list_elem) {
-			txrx_peer = dp_get_txrx_peer(peer);
-			if (!txrx_peer)
-				continue;
-
-			if ((txrx_peer->peer_id != HTT_INVALID_PEER) &&
+			if ((peer->peer_id != HTT_INVALID_PEER) &&
 #ifdef WDS_VENDOR_EXTENSION
 			/*
 			 * . if 3-addr STA, then send on BSS Peer
@@ -3862,13 +3399,12 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 			 * . if Peer WDS enabled and accept 4-addr ucast,
 			 * send ucast on that peer only
 			 */
-			((txrx_peer->bss_peer && num_peers_3addr && is_mcast) ||
-			 (txrx_peer->wds_enabled &&
-			 ((is_mcast && txrx_peer->wds_ecm.wds_tx_mcast_4addr) ||
-			 (is_ucast &&
-			 txrx_peer->wds_ecm.wds_tx_ucast_4addr))))) {
+			((peer->bss_peer && num_peers_3addr && is_mcast) ||
+			 (peer->wds_enabled &&
+				  ((is_mcast && peer->wds_ecm.wds_tx_mcast_4addr) ||
+				   (is_ucast && peer->wds_ecm.wds_tx_ucast_4addr))))) {
 #else
-			(txrx_peer->bss_peer &&
+			(peer->bss_peer &&
 			 (dp_tx_proxy_arp(vdev, nbuf) == QDF_STATUS_SUCCESS))) {
 #endif
 				peer_id = DP_INVALID_PEER;
@@ -3879,9 +3415,6 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 					dp_tx_debug("nbuf copy failed");
 					break;
 				}
-				qdf_mem_zero(&msdu_info, sizeof(msdu_info));
-				dp_tx_get_queue(vdev, nbuf,
-						&msdu_info.tx_queue);
 
 				nbuf_copy = dp_tx_send_msdu_single(vdev,
 						nbuf_copy,
@@ -3896,11 +3429,9 @@ void dp_tx_reinject_handler(struct dp_soc *soc,
 			}
 		}
 		qdf_spin_unlock_bh(&vdev->peer_list_lock);
-
-		qdf_nbuf_unmap_nbytes_single(vdev->osdev, nbuf,
-					     QDF_DMA_TO_DEVICE, nbuf->len);
-		qdf_nbuf_free(nbuf);
 	}
+
+	qdf_nbuf_free(nbuf);
 
 	dp_tx_desc_release(tx_desc, tx_desc->pool_id);
 }
@@ -3967,83 +3498,11 @@ void dp_tx_comp_fill_tx_completion_stats(struct dp_tx_desc_s *tx_desc,
 
 #endif
 
-#ifdef CONFIG_SAWF
-static void dp_tx_update_peer_sawf_stats(struct dp_soc *soc,
-					 struct dp_vdev *vdev,
-					 struct dp_txrx_peer *txrx_peer,
-					 struct dp_tx_desc_s *tx_desc,
-					 struct hal_tx_completion_status *ts,
-					 uint8_t tid)
-{
-	dp_sawf_tx_compl_update_peer_stats(soc, vdev, txrx_peer, tx_desc,
-					   ts, tid);
-}
-
-static void dp_tx_compute_delay_avg(struct cdp_delay_tx_stats  *tx_delay,
-				    uint32_t nw_delay,
-				    uint32_t sw_delay,
-				    uint32_t hw_delay)
-{
-	dp_peer_tid_delay_avg(tx_delay,
-			      nw_delay,
-			      sw_delay,
-			      hw_delay);
-}
-#else
-static void dp_tx_update_peer_sawf_stats(struct dp_soc *soc,
-					 struct dp_vdev *vdev,
-					 struct dp_txrx_peer *txrx_peer,
-					 struct dp_tx_desc_s *tx_desc,
-					 struct hal_tx_completion_status *ts,
-					 uint8_t tid)
-{
-}
-
-static inline void
-dp_tx_compute_delay_avg(struct cdp_delay_tx_stats *tx_delay,
-			uint32_t nw_delay, uint32_t sw_delay,
-			uint32_t hw_delay)
-{
-}
-#endif
-
 #ifdef QCA_PEER_EXT_STATS
-#ifdef WLAN_CONFIG_TX_DELAY
-static void dp_tx_compute_tid_delay(struct cdp_delay_tid_stats *stats,
-				    struct dp_tx_desc_s *tx_desc,
-				    struct hal_tx_completion_status *ts,
-				    struct dp_vdev *vdev)
-{
-	struct dp_soc *soc = vdev->pdev->soc;
-	struct cdp_delay_tx_stats  *tx_delay = &stats->tx_delay;
-	int64_t timestamp_ingress, timestamp_hw_enqueue;
-	uint32_t sw_enqueue_delay, fwhw_transmit_delay = 0;
-
-	if (!ts->valid)
-		return;
-
-	timestamp_ingress = qdf_nbuf_get_timestamp_us(tx_desc->nbuf);
-	timestamp_hw_enqueue = qdf_ktime_to_us(tx_desc->timestamp);
-
-	sw_enqueue_delay = (uint32_t)(timestamp_hw_enqueue - timestamp_ingress);
-	dp_hist_update_stats(&tx_delay->tx_swq_delay, sw_enqueue_delay);
-
-	if (soc->arch_ops.dp_tx_compute_hw_delay)
-		if (!soc->arch_ops.dp_tx_compute_hw_delay(soc, vdev, ts,
-							  &fwhw_transmit_delay))
-			dp_hist_update_stats(&tx_delay->hwtx_delay,
-					     fwhw_transmit_delay);
-
-	dp_tx_compute_delay_avg(tx_delay, 0, sw_enqueue_delay,
-				fwhw_transmit_delay);
-}
-#else
 /*
  * dp_tx_compute_tid_delay() - Compute per TID delay
  * @stats: Per TID delay stats
  * @tx_desc: Software Tx descriptor
- * @ts: Tx completion status
- * @vdev: vdev
  *
  * Compute the software enqueue and hw enqueue delays and
  * update the respective histograms
@@ -4051,9 +3510,7 @@ static void dp_tx_compute_tid_delay(struct cdp_delay_tid_stats *stats,
  * Return: void
  */
 static void dp_tx_compute_tid_delay(struct cdp_delay_tid_stats *stats,
-				    struct dp_tx_desc_s *tx_desc,
-				    struct hal_tx_completion_status *ts,
-				    struct dp_vdev *vdev)
+				    struct dp_tx_desc_s *tx_desc)
 {
 	struct cdp_delay_tx_stats  *tx_delay = &stats->tx_delay;
 	int64_t current_timestamp, timestamp_ingress, timestamp_hw_enqueue;
@@ -4061,7 +3518,7 @@ static void dp_tx_compute_tid_delay(struct cdp_delay_tid_stats *stats,
 
 	current_timestamp = qdf_ktime_to_ms(qdf_ktime_real_get());
 	timestamp_ingress = qdf_nbuf_get_timestamp(tx_desc->nbuf);
-	timestamp_hw_enqueue = qdf_ktime_to_ms(tx_desc->timestamp);
+	timestamp_hw_enqueue = tx_desc->timestamp;
 	sw_enqueue_delay = (uint32_t)(timestamp_hw_enqueue - timestamp_ingress);
 	fwhw_transmit_delay = (uint32_t)(current_timestamp -
 					 timestamp_hw_enqueue);
@@ -4072,11 +3529,10 @@ static void dp_tx_compute_tid_delay(struct cdp_delay_tid_stats *stats,
 	dp_hist_update_stats(&tx_delay->tx_swq_delay, sw_enqueue_delay);
 	dp_hist_update_stats(&tx_delay->hwtx_delay, fwhw_transmit_delay);
 }
-#endif
 
 /*
- * dp_tx_update_peer_delay_stats() - Update the peer delay stats
- * @txrx_peer: DP peer context
+ * dp_tx_update_peer_ext_stats() - Update the peer extended stats
+ * @peer: DP peer context
  * @tx_desc: Tx software descriptor
  * @tid: Transmission ID
  * @ring_id: Rx CPU context ID/CPU_ID
@@ -4086,24 +3542,21 @@ static void dp_tx_compute_tid_delay(struct cdp_delay_tid_stats *stats,
  *
  * Return: void
  */
-static void dp_tx_update_peer_delay_stats(struct dp_txrx_peer *txrx_peer,
-					  struct dp_tx_desc_s *tx_desc,
-					  struct hal_tx_completion_status *ts,
-					  uint8_t ring_id)
+static void dp_tx_update_peer_ext_stats(struct dp_peer *peer,
+					struct dp_tx_desc_s *tx_desc,
+					uint8_t tid, uint8_t ring_id)
 {
-	struct dp_pdev *pdev = txrx_peer->vdev->pdev;
+	struct dp_pdev *pdev = peer->vdev->pdev;
 	struct dp_soc *soc = NULL;
-	struct dp_peer_delay_stats *delay_stats = NULL;
-	uint8_t tid;
+	struct cdp_peer_ext_stats *pext_stats = NULL;
 
 	soc = pdev->soc;
 	if (qdf_likely(!wlan_cfg_is_peer_ext_stats_enabled(soc->wlan_cfg_ctx)))
 		return;
 
-	tid = ts->tid;
-	delay_stats = txrx_peer->delay_stats;
+	pext_stats = peer->pext_stats;
 
-	qdf_assert(delay_stats);
+	qdf_assert(pext_stats);
 	qdf_assert(ring < CDP_MAX_TXRX_CTX);
 
 	/*
@@ -4112,233 +3565,36 @@ static void dp_tx_update_peer_delay_stats(struct dp_txrx_peer *txrx_peer,
 	if (qdf_unlikely(tid >= CDP_MAX_DATA_TIDS))
 		tid = CDP_MAX_DATA_TIDS - 1;
 
-	dp_tx_compute_tid_delay(&delay_stats->delay_tid_stats[tid][ring_id],
-				tx_desc, ts, txrx_peer->vdev);
+	dp_tx_compute_tid_delay(&pext_stats->delay_stats[tid][ring_id],
+				tx_desc);
 }
 #else
-static inline
-void dp_tx_update_peer_delay_stats(struct dp_txrx_peer *txrx_peer,
-				   struct dp_tx_desc_s *tx_desc,
-				   struct hal_tx_completion_status *ts,
-				   uint8_t ring_id)
-{
-}
-#endif
-
-#ifdef WLAN_PEER_JITTER
-/*
- * dp_tx_jitter_get_avg_jitter() - compute the average jitter
- * @curr_delay: Current delay
- * @prev_Delay: Previous delay
- * @avg_jitter: Average Jitter
- * Return: Newly Computed Average Jitter
- */
-static uint32_t dp_tx_jitter_get_avg_jitter(uint32_t curr_delay,
-					    uint32_t prev_delay,
-					    uint32_t avg_jitter)
-{
-	uint32_t curr_jitter;
-	int32_t jitter_diff;
-
-	curr_jitter = qdf_abs(curr_delay - prev_delay);
-	if (!avg_jitter)
-		return curr_jitter;
-
-	jitter_diff = curr_jitter - avg_jitter;
-	if (jitter_diff < 0)
-		avg_jitter = avg_jitter -
-			(qdf_abs(jitter_diff) >> DP_AVG_JITTER_WEIGHT_DENOM);
-	else
-		avg_jitter = avg_jitter +
-			(qdf_abs(jitter_diff) >> DP_AVG_JITTER_WEIGHT_DENOM);
-
-	return avg_jitter;
-}
-
-/*
- * dp_tx_jitter_get_avg_delay() - compute the average delay
- * @curr_delay: Current delay
- * @avg_Delay: Average delay
- * Return: Newly Computed Average Delay
- */
-static uint32_t dp_tx_jitter_get_avg_delay(uint32_t curr_delay,
-					   uint32_t avg_delay)
-{
-	int32_t delay_diff;
-
-	if (!avg_delay)
-		return curr_delay;
-
-	delay_diff = curr_delay - avg_delay;
-	if (delay_diff < 0)
-		avg_delay = avg_delay - (qdf_abs(delay_diff) >>
-					DP_AVG_DELAY_WEIGHT_DENOM);
-	else
-		avg_delay = avg_delay + (qdf_abs(delay_diff) >>
-					DP_AVG_DELAY_WEIGHT_DENOM);
-
-	return avg_delay;
-}
-
-#ifdef WLAN_CONFIG_TX_DELAY
-/*
- * dp_tx_compute_cur_delay() - get the current delay
- * @soc: soc handle
- * @vdev: vdev structure for data path state
- * @ts: Tx completion status
- * @curr_delay: current delay
- * @tx_desc: tx descriptor
- * Return: void
- */
-static
-QDF_STATUS dp_tx_compute_cur_delay(struct dp_soc *soc,
-				   struct dp_vdev *vdev,
-				   struct hal_tx_completion_status *ts,
-				   uint32_t *curr_delay,
-				   struct dp_tx_desc_s *tx_desc)
-{
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-
-	if (soc->arch_ops.dp_tx_compute_hw_delay)
-		status = soc->arch_ops.dp_tx_compute_hw_delay(soc, vdev, ts,
-							      curr_delay);
-	return status;
-}
-#else
-static
-QDF_STATUS dp_tx_compute_cur_delay(struct dp_soc *soc,
-				   struct dp_vdev *vdev,
-				   struct hal_tx_completion_status *ts,
-				   uint32_t *curr_delay,
-				   struct dp_tx_desc_s *tx_desc)
-{
-	int64_t current_timestamp, timestamp_hw_enqueue;
-
-	current_timestamp = qdf_ktime_to_us(qdf_ktime_real_get());
-	timestamp_hw_enqueue = qdf_ktime_to_us(tx_desc->timestamp);
-	*curr_delay = (uint32_t)(current_timestamp - timestamp_hw_enqueue);
-
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
-/* dp_tx_compute_tid_jitter() - compute per tid per ring jitter
- * @jiiter - per tid per ring jitter stats
- * @ts: Tx completion status
- * @vdev - vdev structure for data path state
- * @tx_desc - tx descriptor
- * Return: void
- */
-static void dp_tx_compute_tid_jitter(struct cdp_peer_tid_stats *jitter,
-				     struct hal_tx_completion_status *ts,
-				     struct dp_vdev *vdev,
-				     struct dp_tx_desc_s *tx_desc)
-{
-	uint32_t curr_delay, avg_delay, avg_jitter, prev_delay;
-	struct dp_soc *soc = vdev->pdev->soc;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-
-	if (ts->status !=  HAL_TX_TQM_RR_FRAME_ACKED) {
-		jitter->tx_drop += 1;
-		return;
-	}
-
-	status = dp_tx_compute_cur_delay(soc, vdev, ts, &curr_delay,
-					 tx_desc);
-
-	if (QDF_IS_STATUS_SUCCESS(status)) {
-		avg_delay = jitter->tx_avg_delay;
-		avg_jitter = jitter->tx_avg_jitter;
-		prev_delay = jitter->tx_prev_delay;
-		avg_jitter = dp_tx_jitter_get_avg_jitter(curr_delay,
-							 prev_delay,
-							 avg_jitter);
-		avg_delay = dp_tx_jitter_get_avg_delay(curr_delay, avg_delay);
-		jitter->tx_avg_delay = avg_delay;
-		jitter->tx_avg_jitter = avg_jitter;
-		jitter->tx_prev_delay = curr_delay;
-		jitter->tx_total_success += 1;
-	} else if (status == QDF_STATUS_E_FAILURE) {
-		jitter->tx_avg_err += 1;
-	}
-}
-
-/* dp_tx_update_peer_jitter_stats() - Update the peer jitter stats
- * @txrx_peer: DP peer context
- * @tx_desc: Tx software descriptor
- * @ts: Tx completion status
- * @ring_id: Rx CPU context ID/CPU_ID
- * Return: void
- */
-static void dp_tx_update_peer_jitter_stats(struct dp_txrx_peer *txrx_peer,
-					   struct dp_tx_desc_s *tx_desc,
-					   struct hal_tx_completion_status *ts,
-					   uint8_t ring_id)
-{
-	struct dp_pdev *pdev = txrx_peer->vdev->pdev;
-	struct dp_soc *soc = pdev->soc;
-	struct cdp_peer_tid_stats *jitter_stats = NULL;
-	uint8_t tid;
-	struct cdp_peer_tid_stats *rx_tid = NULL;
-
-	if (qdf_likely(!wlan_cfg_is_peer_jitter_stats_enabled(soc->wlan_cfg_ctx)))
-		return;
-
-	tid = ts->tid;
-	jitter_stats = txrx_peer->jitter_stats;
-	qdf_assert_always(jitter_stats);
-	qdf_assert(ring < CDP_MAX_TXRX_CTX);
-	/*
-	 * For non-TID packets use the TID 9
-	 */
-	if (qdf_unlikely(tid >= CDP_MAX_DATA_TIDS))
-		tid = CDP_MAX_DATA_TIDS - 1;
-
-	rx_tid = &jitter_stats[tid * CDP_MAX_TXRX_CTX + ring_id];
-	dp_tx_compute_tid_jitter(rx_tid,
-				 ts, txrx_peer->vdev, tx_desc);
-}
-#else
-static void dp_tx_update_peer_jitter_stats(struct dp_txrx_peer *txrx_peer,
-					   struct dp_tx_desc_s *tx_desc,
-					   struct hal_tx_completion_status *ts,
-					   uint8_t ring_id)
+static inline void dp_tx_update_peer_ext_stats(struct dp_peer *peer,
+					       struct dp_tx_desc_s *tx_desc,
+					       uint8_t tid, uint8_t ring_id)
 {
 }
 #endif
 
 #ifdef HW_TX_DELAY_STATS_ENABLE
-/**
- * dp_update_tx_delay_stats() - update the delay stats
- * @vdev: vdev handle
- * @delay: delay in ms or us based on the flag delay_in_us
- * @tid: tid value
- * @mode: type of tx delay mode
- * @ring id: ring number
- * @delay_in_us: flag to indicate whether the delay is in ms or us
- *
- * Return: none
- */
 static inline
 void dp_update_tx_delay_stats(struct dp_vdev *vdev, uint32_t delay, uint8_t tid,
-			      uint8_t mode, uint8_t ring_id, bool delay_in_us)
+			      uint8_t mode, uint8_t ring_id)
 {
 	struct cdp_tid_tx_stats *tstats =
 		&vdev->stats.tid_tx_stats[ring_id][tid];
 
-	dp_update_delay_stats(tstats, NULL, delay, tid, mode, ring_id,
-			      delay_in_us);
+	dp_update_delay_stats(tstats, NULL, delay, tid, mode, ring_id);
 }
 #else
 static inline
 void dp_update_tx_delay_stats(struct dp_vdev *vdev, uint32_t delay, uint8_t tid,
-			      uint8_t mode, uint8_t ring_id, bool delay_in_us)
+			      uint8_t mode, uint8_t ring_id)
 {
 	struct cdp_tid_tx_stats *tstats =
 		&vdev->pdev->stats.tid_stats.tid_tx_stats[ring_id][tid];
 
-	dp_update_delay_stats(tstats, NULL, delay, tid, mode, ring_id,
-			      delay_in_us);
+	dp_update_delay_stats(tstats, NULL, delay, tid, mode, ring_id);
 }
 #endif
 
@@ -4357,41 +3613,28 @@ void dp_tx_compute_delay(struct dp_vdev *vdev, struct dp_tx_desc_s *tx_desc,
 {
 	int64_t current_timestamp, timestamp_ingress, timestamp_hw_enqueue;
 	uint32_t sw_enqueue_delay, fwhw_transmit_delay, interframe_delay;
-	uint32_t fwhw_transmit_delay_us;
 
 	if (qdf_likely(!vdev->pdev->delay_stats_flag) &&
 	    qdf_likely(!dp_is_vdev_tx_delay_stats_enabled(vdev)))
 		return;
 
-	if (dp_is_vdev_tx_delay_stats_enabled(vdev)) {
-		fwhw_transmit_delay_us =
-			qdf_ktime_to_us(qdf_ktime_real_get()) -
-			qdf_ktime_to_us(tx_desc->timestamp);
-
-		/*
-		 * Delay between packet enqueued to HW and Tx completion in us
-		 */
-		dp_update_tx_delay_stats(vdev, fwhw_transmit_delay_us, tid,
-					 CDP_DELAY_STATS_FW_HW_TRANSMIT,
-					 ring_id, true);
-		/*
-		 * For MCL, only enqueue to completion delay is required
-		 * so return if the vdev flag is enabled.
-		 */
-		return;
-	}
-
 	current_timestamp = qdf_ktime_to_ms(qdf_ktime_real_get());
-	timestamp_hw_enqueue = qdf_ktime_to_ms(tx_desc->timestamp);
+	timestamp_hw_enqueue = tx_desc->timestamp;
 	fwhw_transmit_delay = (uint32_t)(current_timestamp -
 					 timestamp_hw_enqueue);
 
 	/*
-	 * Delay between packet enqueued to HW and Tx completion in ms
+	 * Delay between packet enqueued to HW and Tx completion
 	 */
 	dp_update_tx_delay_stats(vdev, fwhw_transmit_delay, tid,
-				 CDP_DELAY_STATS_FW_HW_TRANSMIT, ring_id,
-				 false);
+				 CDP_DELAY_STATS_FW_HW_TRANSMIT, ring_id);
+
+	/*
+	 * For MCL, only enqueue to completion delay is required
+	 * so return if the vdev flag is enabled.
+	 */
+	if (dp_is_vdev_tx_delay_stats_enabled(vdev))
+		return;
 
 	timestamp_ingress = qdf_nbuf_get_timestamp(tx_desc->nbuf);
 	sw_enqueue_delay = (uint32_t)(timestamp_hw_enqueue - timestamp_ingress);
@@ -4402,8 +3645,7 @@ void dp_tx_compute_delay(struct dp_vdev *vdev, struct dp_tx_desc_s *tx_desc,
 	 * Delay in software enqueue
 	 */
 	dp_update_tx_delay_stats(vdev, sw_enqueue_delay, tid,
-				 CDP_DELAY_STATS_SW_ENQ, ring_id,
-				 false);
+				 CDP_DELAY_STATS_SW_ENQ, ring_id);
 
 	/*
 	 * Update interframe delay stats calculated at hardstart receive point.
@@ -4413,99 +3655,129 @@ void dp_tx_compute_delay(struct dp_vdev *vdev, struct dp_tx_desc_s *tx_desc,
 	 * of !vdev->prev_tx_enq_tstamp.
 	 */
 	dp_update_tx_delay_stats(vdev, interframe_delay, tid,
-				 CDP_DELAY_STATS_TX_INTERFRAME, ring_id,
-				 false);
+				 CDP_DELAY_STATS_TX_INTERFRAME, ring_id);
 	vdev->prev_tx_enq_tstamp = timestamp_ingress;
 }
 
 #ifdef DISABLE_DP_STATS
 static
-inline void dp_update_no_ack_stats(qdf_nbuf_t nbuf,
-				   struct dp_txrx_peer *txrx_peer)
+inline void dp_update_no_ack_stats(qdf_nbuf_t nbuf, struct dp_peer *peer,
+				   struct hal_tx_completion_status *ts)
 {
 }
 #else
-static inline void
-dp_update_no_ack_stats(qdf_nbuf_t nbuf, struct dp_txrx_peer *txrx_peer)
+static
+inline void dp_update_no_ack_stats(qdf_nbuf_t nbuf, struct dp_peer *peer,
+				   struct hal_tx_completion_status *ts)
 {
 	enum qdf_proto_subtype subtype = QDF_PROTO_INVALID;
 
 	DPTRACE(qdf_dp_track_noack_check(nbuf, &subtype));
 	if (subtype != QDF_PROTO_INVALID)
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.no_ack_count[subtype],
-					  1);
+		DP_STATS_INC(peer, tx.no_ack_count[subtype], 1);
+
+	switch (ts->status) {
+	case HAL_TX_TQM_RR_REM_CMD_AGED:
+		DP_STATS_INC(peer, tx.dropped.age_out, 1);
+		break;
+	case HAL_TX_TQM_RR_REM_CMD_REM:
+		DP_STATS_INC_PKT(peer, tx.dropped.fw_rem, 1,
+				 qdf_nbuf_len(nbuf));
+		break;
+	case HAL_TX_TQM_RR_REM_CMD_NOTX:
+		DP_STATS_INC(peer, tx.dropped.fw_rem_tx, 1);
+		break;
+	case HAL_TX_TQM_RR_FW_REASON1:
+		DP_STATS_INC(peer, tx.dropped.fw_reason1, 1);
+		break;
+	case HAL_TX_TQM_RR_FW_REASON2:
+		DP_STATS_INC(peer, tx.dropped.fw_reason2, 1);
+		break;
+	case HAL_TX_TQM_RR_FW_REASON3:
+		DP_STATS_INC(peer, tx.dropped.fw_reason3, 1);
+		break;
+	case HAL_TX_TQM_RR_REM_CMD_DISABLE_QUEUE:
+		DP_STATS_INC(peer, tx.dropped.fw_rem_queue_disable, 1);
+		break;
+	case HAL_TX_TQM_RR_REM_CMD_TILL_NONMATCHING:
+		DP_STATS_INC(peer, tx.dropped.fw_rem_no_match, 1);
+		break;
+	case HAL_TX_TQM_RR_DROP_THRESHOLD:
+		DP_STATS_INC(peer, tx.dropped.drop_threshold, 1);
+		break;
+	case HAL_TX_TQM_RR_LINK_DESC_UNAVAILABLE:
+		DP_STATS_INC(peer, tx.dropped.drop_link_desc_na, 1);
+		break;
+	case HAL_TX_TQM_RR_DROP_OR_INVALID_MSDU:
+		DP_STATS_INC(peer, tx.dropped.invalid_drop, 1);
+		break;
+	case HAL_TX_TQM_RR_MULTICAST_DROP:
+		DP_STATS_INC(peer, tx.dropped.mcast_vdev_drop, 1);
+		break;
+	default:
+		DP_STATS_INC(peer, tx.dropped.invalid_rr, 1);
+		break;
+	}
+
+	/*
+	 * tx_failed is ideally supposed to be updated from HTT ppdu completion
+	 * stats. But in IPQ807X/IPQ6018 chipsets owing to hw limitation there
+	 * are no completions for failed cases. Hence updating tx_failed from
+	 * data path. Please note that if tx_failed is fixed to be from ppdu,
+	 * then this has to be removed
+	 */
+	DP_STATS_INC(peer, tx.tx_failed, 1);
 }
 #endif
 
-#ifndef QCA_ENHANCED_STATS_SUPPORT
-#ifdef DP_PEER_EXTENDED_API
-static inline uint8_t
-dp_tx_get_mpdu_retry_threshold(struct dp_txrx_peer *txrx_peer)
-{
-	return txrx_peer->mpdu_retry_threshold;
-}
-#else
-static inline uint8_t
-dp_tx_get_mpdu_retry_threshold(struct dp_txrx_peer *txrx_peer)
-{
-	return 0;
-}
-#endif
-
-/**
- * dp_tx_update_peer_extd_stats()- Update Tx extended path stats for peer
- *
- * @ts: Tx compltion status
- * @txrx_peer: datapath txrx_peer handle
- *
- * Return: void
- */
 static inline void
-dp_tx_update_peer_extd_stats(struct hal_tx_completion_status *ts,
-			     struct dp_txrx_peer *txrx_peer)
+dp_tx_update_acked_rate_stats(struct dp_peer *peer,
+			      struct hal_tx_completion_status *ts)
 {
-	uint8_t mcs, pkt_type, dst_mcs_idx;
-	uint8_t retry_threshold = dp_tx_get_mpdu_retry_threshold(txrx_peer);
+	uint8_t mcs, pkt_type;
+	uint8_t retry_threshold = peer->mpdu_retry_threshold;
 
 	mcs = ts->mcs;
 	pkt_type = ts->pkt_type;
-	/* do HW to SW pkt type conversion */
-	pkt_type = (pkt_type >= HAL_DOT11_MAX ? DOT11_MAX :
-		    hal_2_dp_pkt_type_map[pkt_type]);
 
-	dst_mcs_idx = dp_get_mcs_array_index_by_pkt_type_mcs(pkt_type, mcs);
-	if (MCS_INVALID_ARRAY_INDEX != dst_mcs_idx)
-		DP_PEER_EXTD_STATS_INC(txrx_peer,
-				       tx.pkt_type[pkt_type].mcs_count[dst_mcs_idx],
-				       1);
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[MAX_MCS - 1], 1,
+		      ((mcs >= MAX_MCS_11A) && (pkt_type == DOT11_A)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[mcs], 1,
+		      ((mcs < (MAX_MCS_11A)) && (pkt_type == DOT11_A)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[MAX_MCS - 1], 1,
+		      ((mcs >= MAX_MCS_11B) && (pkt_type == DOT11_B)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[mcs], 1,
+		      ((mcs < MAX_MCS_11B) && (pkt_type == DOT11_B)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[MAX_MCS - 1], 1,
+		      ((mcs >= MAX_MCS_11A) && (pkt_type == DOT11_N)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[mcs], 1,
+		      ((mcs < MAX_MCS_11A) && (pkt_type == DOT11_N)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[MAX_MCS - 1], 1,
+		      ((mcs >= MAX_MCS_11AC) && (pkt_type == DOT11_AC)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[mcs], 1,
+		      ((mcs < MAX_MCS_11AC) && (pkt_type == DOT11_AC)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[MAX_MCS - 1], 1,
+		      ((mcs >= (MAX_MCS - 1)) && (pkt_type == DOT11_AX)));
+	DP_STATS_INCC(peer, tx.pkt_type[pkt_type].mcs_count[mcs], 1,
+		      ((mcs < (MAX_MCS - 1)) && (pkt_type == DOT11_AX)));
 
-	DP_PEER_EXTD_STATS_INC(txrx_peer, tx.sgi_count[ts->sgi], 1);
-	DP_PEER_EXTD_STATS_INC(txrx_peer, tx.bw[ts->bw], 1);
-	DP_PEER_EXTD_STATS_UPD(txrx_peer, tx.last_ack_rssi, ts->ack_frame_rssi);
-	DP_PEER_EXTD_STATS_INC(txrx_peer,
-			       tx.wme_ac_type[TID_TO_WME_AC(ts->tid)], 1);
-	DP_PEER_EXTD_STATS_INCC(txrx_peer, tx.stbc, 1, ts->stbc);
-	DP_PEER_EXTD_STATS_INCC(txrx_peer, tx.ldpc, 1, ts->ldpc);
-	DP_PEER_EXTD_STATS_INCC(txrx_peer, tx.retries, 1, ts->transmit_cnt > 1);
+	DP_STATS_INC(peer, tx.sgi_count[ts->sgi], 1);
+	DP_STATS_INC(peer, tx.bw[ts->bw], 1);
+	DP_STATS_UPD(peer, tx.last_ack_rssi, ts->ack_frame_rssi);
+	DP_STATS_INC(peer, tx.wme_ac_type[TID_TO_WME_AC(ts->tid)], 1);
+	DP_STATS_INCC(peer, tx.stbc, 1, ts->stbc);
+	DP_STATS_INCC(peer, tx.ldpc, 1, ts->ldpc);
+	DP_STATS_INCC(peer, tx.retries, 1, ts->transmit_cnt > 1);
 	if (ts->first_msdu) {
-		DP_PEER_EXTD_STATS_INCC(txrx_peer, tx.retries_mpdu, 1,
-					ts->transmit_cnt > 1);
-
-		if (!retry_threshold)
-			return;
-		DP_PEER_EXTD_STATS_INCC(txrx_peer, tx.mpdu_success_with_retries,
-					qdf_do_div(ts->transmit_cnt,
-						   retry_threshold),
-					ts->transmit_cnt > retry_threshold);
+		DP_STATS_INCC(peer, tx.retries_mpdu, 1, ts->transmit_cnt > 1);
+		if (retry_threshold)
+			DP_STATS_INCC(peer, tx.mpdu_success_with_retries,
+				      qdf_do_div(ts->transmit_cnt,
+						 retry_threshold),
+				      ts->transmit_cnt > retry_threshold);
 	}
+	peer->stats.tx.last_tx_ts = qdf_system_ticks();
 }
-#else
-static inline void
-dp_tx_update_peer_extd_stats(struct hal_tx_completion_status *ts,
-			     struct dp_txrx_peer *txrx_peer)
-{
-}
-#endif
 
 /**
  * dp_tx_update_peer_stats() - Update peer stats from Tx completion indications
@@ -4521,9 +3793,10 @@ dp_tx_update_peer_extd_stats(struct hal_tx_completion_status *ts,
 static inline void
 dp_tx_update_peer_stats(struct dp_tx_desc_s *tx_desc,
 			struct hal_tx_completion_status *ts,
-			struct dp_txrx_peer *txrx_peer, uint8_t ring_id)
+			struct dp_peer *peer, uint8_t ring_id)
 {
-	struct dp_pdev *pdev = txrx_peer->vdev->pdev;
+	struct dp_pdev *pdev = peer->vdev->pdev;
+	struct dp_soc *soc = NULL;
 	uint8_t tid = ts->tid;
 	uint32_t length;
 	struct cdp_tid_tx_stats *tid_stats;
@@ -4535,95 +3808,43 @@ dp_tx_update_peer_stats(struct dp_tx_desc_s *tx_desc,
 		tid = CDP_MAX_DATA_TIDS - 1;
 
 	tid_stats = &pdev->stats.tid_stats.tid_tx_stats[ring_id][tid];
+	soc = pdev->soc;
 
 	if (ts->release_src != HAL_TX_COMP_RELEASE_SOURCE_TQM) {
-		dp_err_rl("Release source:%d is not from TQM", ts->release_src);
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.release_src_not_tqm, 1);
+		dp_err("Release source is not from TQM");
 		return;
 	}
 
 	length = qdf_nbuf_len(tx_desc->nbuf);
-	DP_PEER_STATS_FLAT_INC_PKT(txrx_peer, comp_pkt, 1, length);
+	DP_STATS_INC_PKT(peer, tx.comp_pkt, 1, length);
 
 	if (qdf_unlikely(pdev->delay_stats_flag) ||
-	    qdf_unlikely(dp_is_vdev_tx_delay_stats_enabled(txrx_peer->vdev)))
-		dp_tx_compute_delay(txrx_peer->vdev, tx_desc, tid, ring_id);
+	    qdf_unlikely(dp_is_vdev_tx_delay_stats_enabled(peer->vdev)))
+		dp_tx_compute_delay(peer->vdev, tx_desc, tid, ring_id);
 
 	if (ts->status < CDP_MAX_TX_TQM_STATUS) {
 		tid_stats->tqm_status_cnt[ts->status]++;
 	}
 
 	if (qdf_likely(ts->status == HAL_TX_TQM_RR_FRAME_ACKED)) {
-		DP_PEER_PER_PKT_STATS_INCC(txrx_peer, tx.retry_count, 1,
-					   ts->transmit_cnt > 1);
+		DP_STATS_INCC(peer, tx.retry_count, 1,
+			      ts->transmit_cnt > 1);
+		DP_STATS_INCC(peer, tx.multiple_retry_count, 1,
+			      ts->transmit_cnt > 2);
+		DP_STATS_INCC(peer, tx.ofdma, 1, ts->ofdma);
+		DP_STATS_INCC(peer, tx.amsdu_cnt, 1, ts->msdu_part_of_amsdu);
+		DP_STATS_INCC(peer, tx.non_amsdu_cnt, 1,
+			      !ts->msdu_part_of_amsdu);
 
-		DP_PEER_PER_PKT_STATS_INCC(txrx_peer, tx.multiple_retry_count,
-					   1, ts->transmit_cnt > 2);
+		/*
+		 * Following Rate Statistics are updated from HTT PPDU events
+		 * from FW. Return from here if HTT PPDU events are enabled.
+		 */
+		if (soc->process_tx_status)
+			dp_tx_update_acked_rate_stats(peer, ts);
 
-		DP_PEER_PER_PKT_STATS_INCC(txrx_peer, tx.ofdma, 1, ts->ofdma);
-
-		DP_PEER_PER_PKT_STATS_INCC(txrx_peer, tx.amsdu_cnt, 1,
-					   ts->msdu_part_of_amsdu);
-		DP_PEER_PER_PKT_STATS_INCC(txrx_peer, tx.non_amsdu_cnt, 1,
-					   !ts->msdu_part_of_amsdu);
-
-		txrx_peer->stats.per_pkt_stats.tx.last_tx_ts =
-							qdf_system_ticks();
-
-		dp_tx_update_peer_extd_stats(ts, txrx_peer);
-
-		return;
-	}
-
-	/*
-	 * tx_failed is ideally supposed to be updated from HTT ppdu
-	 * completion stats. But in IPQ807X/IPQ6018 chipsets owing to
-	 * hw limitation there are no completions for failed cases.
-	 * Hence updating tx_failed from data path. Please note that
-	 * if tx_failed is fixed to be from ppdu, then this has to be
-	 * removed
-	 */
-	DP_PEER_STATS_FLAT_INC(txrx_peer, tx_failed, 1);
-
-	DP_PEER_PER_PKT_STATS_INCC(txrx_peer, tx.failed_retry_count, 1,
-				   ts->transmit_cnt > DP_RETRY_COUNT);
-	dp_update_no_ack_stats(tx_desc->nbuf, txrx_peer);
-
-	if (ts->status == HAL_TX_TQM_RR_REM_CMD_AGED) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.age_out, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_REM_CMD_REM) {
-		DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, tx.dropped.fw_rem, 1,
-					      length);
-	} else if (ts->status == HAL_TX_TQM_RR_REM_CMD_NOTX) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.fw_rem_notx, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_REM_CMD_TX) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.fw_rem_tx, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_FW_REASON1) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.fw_reason1, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_FW_REASON2) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.fw_reason2, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_FW_REASON3) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.fw_reason3, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_REM_CMD_DISABLE_QUEUE) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-					  tx.dropped.fw_rem_queue_disable, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_REM_CMD_TILL_NONMATCHING) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-					  tx.dropped.fw_rem_no_match, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_DROP_THRESHOLD) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-					  tx.dropped.drop_threshold, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_LINK_DESC_UNAVAILABLE) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-					  tx.dropped.drop_link_desc_na, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_DROP_OR_INVALID_MSDU) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-					  tx.dropped.invalid_drop, 1);
-	} else if (ts->status == HAL_TX_TQM_RR_MULTICAST_DROP) {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer,
-					  tx.dropped.mcast_vdev_drop, 1);
 	} else {
-		DP_PEER_PER_PKT_STATS_INC(txrx_peer, tx.dropped.invalid_rr, 1);
+		dp_update_no_ack_stats(tx_desc->nbuf, peer, ts);
 	}
 }
 
@@ -4726,15 +3947,13 @@ static inline void dp_tx_notify_completion(struct dp_soc *soc,
  */
 #ifdef FEATURE_PERPKT_INFO
 static inline void dp_tx_sojourn_stats_process(struct dp_pdev *pdev,
-					       struct dp_txrx_peer *txrx_peer,
+					       struct dp_peer *peer,
 					       uint8_t tid,
 					       uint64_t txdesc_ts,
 					       uint32_t ppdu_id)
 {
 	uint64_t delta_ms;
 	struct cdp_tx_sojourn_stats *sojourn_stats;
-	struct dp_peer *primary_link_peer = NULL;
-	struct dp_soc *link_peer_soc = NULL;
 
 	if (qdf_unlikely(!pdev->enhanced_stats_en))
 		return;
@@ -4746,41 +3965,29 @@ static inline void dp_tx_sojourn_stats_process(struct dp_pdev *pdev,
 	if (qdf_unlikely(!pdev->sojourn_buf))
 		return;
 
-	primary_link_peer = dp_get_primary_link_peer_by_id(pdev->soc,
-							   txrx_peer->peer_id,
-							   DP_MOD_ID_TX_COMP);
-
-	if (qdf_unlikely(!primary_link_peer))
-		return;
-
 	sojourn_stats = (struct cdp_tx_sojourn_stats *)
 		qdf_nbuf_data(pdev->sojourn_buf);
 
-	link_peer_soc = primary_link_peer->vdev->pdev->soc;
-	sojourn_stats->cookie = (void *)
-			dp_monitor_peer_get_peerstats_ctx(link_peer_soc,
-							  primary_link_peer);
+	sojourn_stats->cookie = (void *)peer->rdkstats_ctx;
 
-	delta_ms = qdf_ktime_to_ms(qdf_ktime_real_get()) -
+	delta_ms = qdf_ktime_to_ms(qdf_ktime_get()) -
 				txdesc_ts;
-	qdf_ewma_tx_lag_add(&txrx_peer->stats.per_pkt_stats.tx.avg_sojourn_msdu[tid],
+	qdf_ewma_tx_lag_add(&peer->avg_sojourn_msdu[tid],
 			    delta_ms);
 	sojourn_stats->sum_sojourn_msdu[tid] = delta_ms;
 	sojourn_stats->num_msdus[tid] = 1;
 	sojourn_stats->avg_sojourn_msdu[tid].internal =
-		txrx_peer->stats.per_pkt_stats.tx.avg_sojourn_msdu[tid].internal;
+		peer->avg_sojourn_msdu[tid].internal;
 	dp_wdi_event_handler(WDI_EVENT_TX_SOJOURN_STAT, pdev->soc,
 			     pdev->sojourn_buf, HTT_INVALID_PEER,
 			     WDI_NO_VAL, pdev->pdev_id);
 	sojourn_stats->sum_sojourn_msdu[tid] = 0;
 	sojourn_stats->num_msdus[tid] = 0;
 	sojourn_stats->avg_sojourn_msdu[tid].internal = 0;
-
-	dp_peer_unref_delete(primary_link_peer, DP_MOD_ID_TX_COMP);
 }
 #else
 static inline void dp_tx_sojourn_stats_process(struct dp_pdev *pdev,
-					       struct dp_txrx_peer *txrx_peer,
+					       struct dp_peer *peer,
 					       uint8_t tid,
 					       uint64_t txdesc_ts,
 					       uint32_t ppdu_id)
@@ -4819,10 +4026,9 @@ void
 dp_tx_comp_process_desc(struct dp_soc *soc,
 			struct dp_tx_desc_s *desc,
 			struct hal_tx_completion_status *ts,
-			struct dp_txrx_peer *txrx_peer)
+			struct dp_peer *peer)
 {
 	uint64_t time_latency = 0;
-	uint16_t peer_id = DP_INVALID_PEER_ID;
 
 	/*
 	 * m_copy/tx_capture modes are not supported for
@@ -4830,7 +4036,7 @@ dp_tx_comp_process_desc(struct dp_soc *soc,
 	 */
 	if (qdf_unlikely(!!desc->pdev->latency_capture_enable)) {
 		time_latency = (qdf_ktime_to_ms(qdf_ktime_real_get()) -
-				qdf_ktime_to_ms(desc->timestamp));
+				desc->timestamp);
 	}
 
 	dp_send_completion_to_pkt_capture(soc, desc, ts);
@@ -4839,22 +4045,20 @@ dp_tx_comp_process_desc(struct dp_soc *soc,
 		qdf_trace_dp_packet(desc->nbuf, QDF_TX,
 				    desc->msdu_ext_desc ?
 				    desc->msdu_ext_desc->tso_desc : NULL,
-				    qdf_ktime_to_ms(desc->timestamp));
+				    desc->timestamp);
 
 	if (!(desc->msdu_ext_desc)) {
 		dp_tx_enh_unmap(soc, desc);
-		if (txrx_peer)
-			peer_id = txrx_peer->peer_id;
 
 		if (QDF_STATUS_SUCCESS ==
-		    dp_monitor_tx_add_to_comp_queue(soc, desc, ts, peer_id)) {
+		    dp_monitor_tx_add_to_comp_queue(soc, desc, ts, peer)) {
 			return;
 		}
 
 		if (QDF_STATUS_SUCCESS ==
 		    dp_get_completion_indication_for_stack(soc,
 							   desc->pdev,
-							   txrx_peer, ts,
+							   peer, ts,
 							   desc->nbuf,
 							   time_latency)) {
 			dp_send_completion_to_stack(soc,
@@ -4867,7 +4071,7 @@ dp_tx_comp_process_desc(struct dp_soc *soc,
 	}
 
 	desc->flags |= DP_TX_DESC_FLAG_COMPLETED_TX;
-	dp_tx_comp_free_buf(soc, desc, false);
+	dp_tx_comp_free_buf(soc, desc);
 }
 
 #ifdef DISABLE_DP_STATS
@@ -4914,73 +4118,7 @@ void dp_tx_update_connectivity_stats(struct dp_soc *soc,
 }
 #endif
 
-#if defined(WLAN_FEATURE_TSF_UPLINK_DELAY) || defined(WLAN_CONFIG_TX_DELAY)
-QDF_STATUS
-dp_tx_compute_hw_delay_us(struct hal_tx_completion_status *ts,
-			  uint32_t delta_tsf,
-			  uint32_t *delay_us)
-{
-	uint32_t buffer_ts;
-	uint32_t delay;
-
-	if (!delay_us)
-		return QDF_STATUS_E_INVAL;
-
-	/* Tx_rate_stats_info_valid is 0 and tsf is invalid then */
-	if (!ts->valid)
-		return QDF_STATUS_E_INVAL;
-
-	/* buffer_timestamp is in units of 1024 us and is [31:13] of
-	 * WBM_RELEASE_RING_4. After left shift 10 bits, it's
-	 * valid up to 29 bits.
-	 */
-	buffer_ts = ts->buffer_timestamp << 10;
-
-	delay = ts->tsf - buffer_ts - delta_tsf;
-
-	if (qdf_unlikely(delay & 0x80000000)) {
-		dp_err_rl("delay = 0x%x (-ve)\n"
-			  "release_src = %d\n"
-			  "ppdu_id = 0x%x\n"
-			  "peer_id = 0x%x\n"
-			  "tid = 0x%x\n"
-			  "release_reason = %d\n"
-			  "tsf = %u (0x%x)\n"
-			  "buffer_timestamp = %u (0x%x)\n"
-			  "delta_tsf = %u (0x%x)\n",
-			  delay, ts->release_src, ts->ppdu_id, ts->peer_id,
-			  ts->tid, ts->status, ts->tsf, ts->tsf,
-			  ts->buffer_timestamp, ts->buffer_timestamp,
-			  delta_tsf, delta_tsf);
-
-		delay = 0;
-		goto end;
-	}
-
-	delay &= 0x1FFFFFFF; /* mask 29 BITS */
-	if (delay > 0x1000000) {
-		dp_info_rl("----------------------\n"
-			   "Tx completion status:\n"
-			   "----------------------\n"
-			   "release_src = %d\n"
-			   "ppdu_id = 0x%x\n"
-			   "release_reason = %d\n"
-			   "tsf = %u (0x%x)\n"
-			   "buffer_timestamp = %u (0x%x)\n"
-			   "delta_tsf = %u (0x%x)\n",
-			   ts->release_src, ts->ppdu_id, ts->status,
-			   ts->tsf, ts->tsf, ts->buffer_timestamp,
-			   ts->buffer_timestamp, delta_tsf, delta_tsf);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-
-end:
-	*delay_us = delay;
-
-	return QDF_STATUS_SUCCESS;
-}
-
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
 void dp_set_delta_tsf(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		      uint32_t delta_tsf)
 {
@@ -4998,8 +4136,7 @@ void dp_set_delta_tsf(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 }
-#endif
-#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+
 QDF_STATUS dp_set_tsf_ul_delay_report(struct cdp_soc_t *soc_hdl,
 				      uint8_t vdev_id, bool enable)
 {
@@ -5058,20 +4195,47 @@ QDF_STATUS dp_get_uplink_delay(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 static void dp_tx_update_uplink_delay(struct dp_soc *soc, struct dp_vdev *vdev,
 				      struct hal_tx_completion_status *ts)
 {
+	uint32_t buffer_ts;
+	uint32_t delta_tsf;
 	uint32_t ul_delay;
 
+	/* Tx_rate_stats_info_valid is 0 and tsf is invalid then */
+	if (!ts->valid)
+		return;
+
 	if (qdf_unlikely(!vdev)) {
-		dp_info_rl("vdev is null or delete in progress");
+		dp_info_rl("vdev is null or delete in progrss");
 		return;
 	}
 
 	if (!qdf_atomic_read(&vdev->ul_delay_report))
 		return;
 
-	if (QDF_IS_STATUS_ERROR(dp_tx_compute_hw_delay_us(ts,
-							  vdev->delta_tsf,
-							  &ul_delay)))
+	delta_tsf = vdev->delta_tsf;
+
+	/* buffer_timestamp is in units of 1024 us and is [31:13] of
+	 * WBM_RELEASE_RING_4. After left shift 10 bits, it's
+	 * valid up to 29 bits.
+	 */
+	buffer_ts = ts->buffer_timestamp << 10;
+
+	ul_delay = ts->tsf - buffer_ts - delta_tsf;
+	ul_delay &= 0x1FFFFFFF; /* mask 29 BITS */
+	if (ul_delay > 0x1000000) {
+		dp_info_rl("----------------------\n"
+			   "Tx completion status:\n"
+			   "----------------------\n"
+			   "release_src = %d\n"
+			   "ppdu_id = 0x%x\n"
+			   "release_reason = %d\n"
+			   "tsf = %u (0x%x)\n"
+			   "buffer_timestamp = %u (0x%x)\n"
+			   "delta_tsf = %u (0x%x)\n",
+			   ts->release_src, ts->ppdu_id, ts->status,
+			   ts->tsf, ts->tsf, ts->buffer_timestamp,
+			   ts->buffer_timestamp, delta_tsf, delta_tsf);
 		return;
+	}
 
 	ul_delay /= 1000; /* in unit of ms */
 
@@ -5091,7 +4255,7 @@ void dp_tx_update_uplink_delay(struct dp_soc *soc, struct dp_vdev *vdev,
  * @soc: DP soc handle
  * @tx_desc: software descriptor head pointer
  * @ts: Tx completion status
- * @txrx_peer: txrx peer handle
+ * @peer: peer handle
  * @ring_id: ring number
  *
  * Return: none
@@ -5099,8 +4263,7 @@ void dp_tx_update_uplink_delay(struct dp_soc *soc, struct dp_vdev *vdev,
 void dp_tx_comp_process_tx_status(struct dp_soc *soc,
 				  struct dp_tx_desc_s *tx_desc,
 				  struct hal_tx_completion_status *ts,
-				  struct dp_txrx_peer *txrx_peer,
-				  uint8_t ring_id)
+				  struct dp_peer *peer, uint8_t ring_id)
 {
 	uint32_t length;
 	qdf_ether_header_t *eh;
@@ -5158,12 +4321,12 @@ void dp_tx_comp_process_tx_status(struct dp_soc *soc,
 	DP_STATS_INCC(soc, tx.dropped_fw_removed, 1,
 			(ts->status == HAL_TX_TQM_RR_REM_CMD_REM));
 
-	if (!txrx_peer) {
+	if (!peer) {
 		dp_info_rl("peer is null or deletion in progress");
 		DP_STATS_INC_PKT(soc, tx.tx_invalid_peer, 1, length);
 		goto out;
 	}
-	vdev = txrx_peer->vdev;
+	vdev = peer->vdev;
 
 	dp_tx_update_connectivity_stats(soc, vdev, tx_desc, ts->status);
 	dp_tx_update_uplink_delay(soc, vdev, ts);
@@ -5179,44 +4342,36 @@ void dp_tx_comp_process_tx_status(struct dp_soc *soc,
 		dp_tx_comp_fill_tx_completion_stats(tx_desc, ts);
 
 	/* Update peer level stats */
-	if (qdf_unlikely(txrx_peer->bss_peer &&
-			 vdev->opmode == wlan_op_mode_ap)) {
+	if (qdf_unlikely(peer->bss_peer && vdev->opmode == wlan_op_mode_ap)) {
 		if (ts->status != HAL_TX_TQM_RR_REM_CMD_REM) {
-			DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, tx.mcast, 1,
-						      length);
-
-			if (txrx_peer->vdev->tx_encap_type ==
-				htt_cmn_pkt_type_ethernet &&
+			DP_STATS_INC_PKT(peer, tx.mcast, 1, length);
+			DP_STATS_INC_PKT(peer, tx.tx_success, 1, length);
+			if ((peer->vdev->tx_encap_type ==
+				htt_cmn_pkt_type_ethernet) &&
 				QDF_IS_ADDR_BROADCAST(eh->ether_dhost)) {
-				DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer,
-							      tx.bcast, 1,
-							      length);
+				DP_STATS_INC_PKT(peer, tx.bcast, 1, length);
 			}
 		}
 	} else {
-		DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, tx.ucast, 1, length);
 		if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED) {
-			DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, tx.tx_success,
-						      1, length);
-			if (qdf_unlikely(txrx_peer->in_twt)) {
-				DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer,
-							      tx.tx_success_twt,
-							      1, length);
+			DP_STATS_INC_PKT(peer, tx.ucast, 1, length);
+			DP_STATS_INC_PKT(peer, tx.tx_success, 1, length);
+			if (qdf_unlikely(peer->in_twt)) {
+				DP_STATS_INC_PKT(peer,
+						 tx.tx_success_twt,
+						 1, length);
 			}
 		}
 	}
 
-	dp_tx_update_peer_stats(tx_desc, ts, txrx_peer, ring_id);
-	dp_tx_update_peer_delay_stats(txrx_peer, tx_desc, ts, ring_id);
-	dp_tx_update_peer_jitter_stats(txrx_peer, tx_desc, ts, ring_id);
-	dp_tx_update_peer_sawf_stats(soc, vdev, txrx_peer, tx_desc,
-				     ts, ts->tid);
+	dp_tx_update_peer_stats(tx_desc, ts, peer, ring_id);
+	dp_tx_update_peer_ext_stats(peer, tx_desc, ts->tid, ring_id);
 	dp_tx_send_pktlog(soc, vdev->pdev, tx_desc, nbuf, dp_status);
 
 #ifdef QCA_SUPPORT_RDK_STATS
-	if (soc->peerstats_enabled)
-		dp_tx_sojourn_stats_process(vdev->pdev, txrx_peer, ts->tid,
-					    qdf_ktime_to_ms(tx_desc->timestamp),
+	if (soc->rdkstats_enabled)
+		dp_tx_sojourn_stats_process(vdev->pdev, peer, ts->tid,
+					    tx_desc->timestamp,
 					    ts->ppdu_id);
 #endif
 
@@ -5228,120 +4383,40 @@ out:
 	defined(QCA_ENHANCED_STATS_SUPPORT)
 /*
  * dp_tx_update_peer_basic_stats(): Update peer basic stats
- * @txrx_peer: Datapath txrx_peer handle
+ * @peer: Datapath peer handle
  * @length: Length of the packet
  * @tx_status: Tx status from TQM/FW
  * @update: enhanced flag value present in dp_pdev
  *
  * Return: none
  */
-void dp_tx_update_peer_basic_stats(struct dp_txrx_peer *txrx_peer,
-				   uint32_t length, uint8_t tx_status,
-				   bool update)
+void dp_tx_update_peer_basic_stats(struct dp_peer *peer, uint32_t length,
+				   uint8_t tx_status, bool update)
 {
-	if (update || (!txrx_peer->hw_txrx_stats_en)) {
-		DP_PEER_STATS_FLAT_INC_PKT(txrx_peer, comp_pkt, 1, length);
-
-		if (tx_status != HAL_TX_TQM_RR_FRAME_ACKED)
-			DP_PEER_STATS_FLAT_INC(txrx_peer, tx_failed, 1);
+	if ((!peer->hw_txrx_stats_en) || update) {
+		DP_STATS_INC_PKT(peer, tx.comp_pkt, 1, length);
+		DP_STATS_INCC(peer, tx.tx_failed, 1,
+			      tx_status != HAL_TX_TQM_RR_FRAME_ACKED);
 	}
 }
 #elif defined(QCA_VDEV_STATS_HW_OFFLOAD_SUPPORT)
-void dp_tx_update_peer_basic_stats(struct dp_txrx_peer *txrx_peer,
-				   uint32_t length, uint8_t tx_status,
-				   bool update)
+void dp_tx_update_peer_basic_stats(struct dp_peer *peer, uint32_t length,
+				   uint8_t tx_status, bool update)
 {
-	if (!txrx_peer->hw_txrx_stats_en) {
-		DP_PEER_STATS_FLAT_INC_PKT(txrx_peer, comp_pkt, 1, length);
-
-		if (tx_status != HAL_TX_TQM_RR_FRAME_ACKED)
-			DP_PEER_STATS_FLAT_INC(txrx_peer, tx_failed, 1);
+	if (!peer->hw_txrx_stats_en) {
+		DP_STATS_INC_PKT(peer, tx.comp_pkt, 1, length);
+		DP_STATS_INCC(peer, tx.tx_failed, 1,
+			      tx_status != HAL_TX_TQM_RR_FRAME_ACKED);
 	}
 }
 
 #else
-void dp_tx_update_peer_basic_stats(struct dp_txrx_peer *txrx_peer,
-				   uint32_t length, uint8_t tx_status,
-				   bool update)
+void dp_tx_update_peer_basic_stats(struct dp_peer *peer, uint32_t length,
+				   uint8_t tx_status, bool update)
 {
-	DP_PEER_STATS_FLAT_INC_PKT(txrx_peer, comp_pkt, 1, length);
-
-	if (tx_status != HAL_TX_TQM_RR_FRAME_ACKED)
-		DP_PEER_STATS_FLAT_INC(txrx_peer, tx_failed, 1);
-}
-#endif
-
-/*
- * dp_tx_prefetch_next_nbuf_data(): Prefetch nbuf and nbuf data
- * @nbuf: skb buffer
- *
- * Return: none
- */
-#ifdef QCA_DP_RX_NBUF_AND_NBUF_DATA_PREFETCH
-static inline
-void dp_tx_prefetch_next_nbuf_data(struct dp_tx_desc_s *next)
-{
-	qdf_nbuf_t nbuf = NULL;
-
-	if (next)
-		nbuf = next->nbuf;
-	if (nbuf) {
-		/* prefetch skb->next and first few bytes of skb->cb */
-		qdf_prefetch(next->shinfo_addr);
-		qdf_prefetch(nbuf);
-		/* prefetch skb fields present in different cachelines */
-		qdf_prefetch(&nbuf->len);
-		qdf_prefetch(&nbuf->users);
-	}
-}
-#else
-static inline
-void dp_tx_prefetch_next_nbuf_data(struct dp_tx_desc_s *next)
-{
-}
-#endif
-
-/**
- * dp_tx_mcast_reinject_handler() - Tx reinjected multicast packets handler
- * @soc: core txrx main context
- * @desc: software descriptor
- *
- * Return: true when packet is reinjected
- */
-#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP) && \
-	defined(WLAN_MCAST_MLO)
-static inline bool
-dp_tx_mcast_reinject_handler(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-	struct dp_vdev *vdev = NULL;
-
-	if (desc->tx_status == HAL_TX_TQM_RR_MULTICAST_DROP) {
-		if (!soc->arch_ops.dp_tx_mcast_handler)
-			return false;
-
-		vdev = dp_vdev_get_ref_by_id(soc, desc->vdev_id,
-					     DP_MOD_ID_REINJECT);
-
-		if (qdf_unlikely(!vdev)) {
-			dp_tx_comp_info_rl("Unable to get vdev ref  %d",
-					   desc->id);
-			return false;
-		}
-		DP_STATS_INC_PKT(vdev, tx_i.reinject_pkts, 1,
-				 qdf_nbuf_len(desc->nbuf));
-		soc->arch_ops.dp_tx_mcast_handler(soc, vdev, desc->nbuf);
-		dp_tx_desc_release(desc, desc->pool_id);
-		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_REINJECT);
-		return true;
-	}
-
-	return false;
-}
-#else
-static inline bool
-dp_tx_mcast_reinject_handler(struct dp_soc *soc, struct dp_tx_desc_s *desc)
-{
-	return false;
+	DP_STATS_INC_PKT(peer, tx.comp_pkt, 1, length);
+	DP_STATS_INCC(peer, tx.tx_failed, 1,
+		      tx_status != HAL_TX_TQM_RR_FRAME_ACKED);
 }
 #endif
 
@@ -5363,49 +4438,26 @@ dp_tx_comp_process_desc_list(struct dp_soc *soc,
 	struct dp_tx_desc_s *desc;
 	struct dp_tx_desc_s *next;
 	struct hal_tx_completion_status ts;
-	struct dp_txrx_peer *txrx_peer = NULL;
+	struct dp_peer *peer = NULL;
 	uint16_t peer_id = DP_INVALID_PEER;
-	dp_txrx_ref_handle txrx_ref_handle = NULL;
 
 	desc = comp_head;
 
 	while (desc) {
-		next = desc->next;
-		dp_tx_prefetch_next_nbuf_data(next);
-
 		if (peer_id != desc->peer_id) {
-			if (txrx_peer)
-				dp_txrx_peer_unref_delete(txrx_ref_handle,
-							  DP_MOD_ID_TX_COMP);
+			if (peer)
+				dp_peer_unref_delete(peer,
+						     DP_MOD_ID_TX_COMP);
 			peer_id = desc->peer_id;
-			txrx_peer =
-				dp_txrx_peer_get_ref_by_id(soc, peer_id,
-							   &txrx_ref_handle,
-							   DP_MOD_ID_TX_COMP);
-		}
-
-		if (dp_tx_mcast_reinject_handler(soc, desc)) {
-			desc = next;
-			continue;
-		}
-
-		if (desc->flags & DP_TX_DESC_FLAG_PPEDS) {
-			if (qdf_likely(txrx_peer))
-				dp_tx_update_peer_basic_stats(txrx_peer,
-							      desc->length,
-							      desc->tx_status,
-							      false);
-			qdf_nbuf_free(desc->nbuf);
-			dp_ppeds_tx_desc_free(soc, desc);
-			desc = next;
-			continue;
+			peer = dp_peer_get_ref_by_id(soc, peer_id,
+						     DP_MOD_ID_TX_COMP);
 		}
 
 		if (qdf_likely(desc->flags & DP_TX_DESC_FLAG_SIMPLE)) {
 			struct dp_pdev *pdev = desc->pdev;
 
-			if (qdf_likely(txrx_peer))
-				dp_tx_update_peer_basic_stats(txrx_peer,
+			if (qdf_likely(peer))
+				dp_tx_update_peer_basic_stats(peer,
 							      desc->length,
 							      desc->tx_status,
 							      false);
@@ -5413,30 +4465,35 @@ dp_tx_comp_process_desc_list(struct dp_soc *soc,
 			dp_tx_outstanding_dec(pdev);
 
 			/*
-			 * Calling a QDF WRAPPER here is creating significant
+			 * Calling a QDF WRAPPER here is creating signifcant
 			 * performance impact so avoided the wrapper call here
 			 */
+			next = desc->next;
 			dp_tx_desc_history_add(soc, desc->dma_addr, desc->nbuf,
 					       desc->id, DP_TX_COMP_UNMAP);
-			dp_tx_nbuf_unmap(soc, desc);
-			qdf_nbuf_free_simple(desc->nbuf);
+			qdf_nbuf_unmap_nbytes_single_paddr(soc->osdev,
+							   desc->nbuf,
+							   desc->dma_addr,
+							   QDF_DMA_TO_DEVICE,
+							   desc->length);
+			qdf_nbuf_free(desc->nbuf);
 			dp_tx_desc_free(soc, desc, desc->pool_id);
 			desc = next;
 			continue;
 		}
-
 		hal_tx_comp_get_status(&desc->comp, &ts, soc->hal_soc);
 
-		dp_tx_comp_process_tx_status(soc, desc, &ts, txrx_peer,
-					     ring_id);
+		dp_tx_comp_process_tx_status(soc, desc, &ts, peer, ring_id);
 
-		dp_tx_comp_process_desc(soc, desc, &ts, txrx_peer);
+		dp_tx_comp_process_desc(soc, desc, &ts, peer);
+
+		next = desc->next;
 
 		dp_tx_desc_release(desc, desc->pool_id);
 		desc = next;
 	}
-	if (txrx_peer)
-		dp_txrx_peer_unref_delete(txrx_ref_handle, DP_MOD_ID_TX_COMP);
+	if (peer)
+		dp_peer_unref_delete(peer, DP_MOD_ID_TX_COMP);
 }
 
 #ifdef WLAN_FEATURE_RX_SOFTIRQ_TIME_LIMIT
@@ -5518,9 +4575,6 @@ uint32_t dp_tx_comp_handler(struct dp_intr *int_ctx, struct dp_soc *soc,
 			    uint32_t quota)
 {
 	void *tx_comp_hal_desc;
-	void *last_prefetched_hw_desc = NULL;
-	struct dp_tx_desc_s *last_prefetched_sw_desc = NULL;
-	hal_soc_handle_t hal_soc;
 	uint8_t buffer_src;
 	struct dp_tx_desc_s *tx_desc = NULL;
 	struct dp_tx_desc_s *head_desc = NULL;
@@ -5531,12 +4585,13 @@ uint32_t dp_tx_comp_handler(struct dp_intr *int_ctx, struct dp_soc *soc,
 	bool force_break = false;
 	struct dp_srng *tx_comp_ring = &soc->tx_comp_ring[ring_id];
 	int max_reap_limit, ring_near_full;
+	uint32_t num_entries;
 
 	DP_HIST_INIT();
 
-more_data:
+	num_entries = hal_srng_get_num_entries(soc->hal_soc, hal_ring_hdl);
 
-	hal_soc = soc->hal_soc;
+more_data:
 	/* Re-initialize local variables to be re-used */
 	head_desc = NULL;
 	tail_desc = NULL;
@@ -5551,15 +4606,14 @@ more_data:
 		return 0;
 	}
 
-	num_avail_for_reap = hal_srng_dst_num_valid(hal_soc, hal_ring_hdl, 0);
+	if (!num_avail_for_reap)
+		num_avail_for_reap = hal_srng_dst_num_valid(soc->hal_soc,
+							    hal_ring_hdl, 0);
 
 	if (num_avail_for_reap >= quota)
 		num_avail_for_reap = quota;
 
 	dp_srng_dst_inv_cached_descs(soc, hal_ring_hdl, num_avail_for_reap);
-	last_prefetched_hw_desc = dp_srng_dst_prefetch_32_byte_desc(hal_soc,
-							    hal_ring_hdl,
-							    num_avail_for_reap);
 
 	/* Find head descriptor from completion ring */
 	while (qdf_likely(num_avail_for_reap--)) {
@@ -5567,7 +4621,7 @@ more_data:
 		tx_comp_hal_desc =  dp_srng_dst_get_next(soc, hal_ring_hdl);
 		if (qdf_unlikely(!tx_comp_hal_desc))
 			break;
-		buffer_src = hal_tx_comp_get_buffer_source(hal_soc,
+		buffer_src = hal_tx_comp_get_buffer_source(soc->hal_soc,
 							   tx_comp_hal_desc);
 
 		/* If this buffer was not released by TQM or FW, then it is not
@@ -5593,7 +4647,7 @@ more_data:
 			 * Tx completions, and should just be ignored
 			 */
 			wbm_internal_error = hal_get_wbm_internal_error(
-							hal_soc,
+							soc->hal_soc,
 							tx_comp_hal_desc);
 
 			if (wbm_internal_error) {
@@ -5619,14 +4673,11 @@ more_data:
 							       tx_comp_hal_desc,
 							       &tx_desc);
 		if (!tx_desc) {
-			dp_err_rl("invalid tx comp cookie, dropping entry");
+			dp_err("unable to retrieve tx_desc!");
+			QDF_BUG(0);
 			continue;
 		}
 		tx_desc->buffer_src = buffer_src;
-
-		if (tx_desc->flags & DP_TX_DESC_FLAG_PPEDS)
-			goto add_to_pool2;
-
 		/*
 		 * If the release source is FW, process the HTT status
 		 */
@@ -5674,7 +4725,7 @@ more_data:
 				dp_tx_comp_info_rl("pdev in down state %d",
 						   tx_desc->id);
 				tx_desc->flags |= DP_TX_DESC_FLAG_TX_COMP_ERR;
-				dp_tx_comp_free_buf(soc, tx_desc, false);
+				dp_tx_comp_free_buf(soc, tx_desc);
 				dp_tx_desc_release(tx_desc, tx_desc->pool_id);
 				goto next_desc;
 			}
@@ -5692,7 +4743,6 @@ more_data:
 add_to_pool:
 			DP_HIST_PACKET_COUNT_INC(tx_desc->pdev->pdev_id);
 
-add_to_pool2:
 			/* First ring descriptor on the cycle */
 			if (!head_desc) {
 				head_desc = tx_desc;
@@ -5713,12 +4763,6 @@ next_desc:
 
 		count++;
 
-		dp_tx_prefetch_hw_sw_nbuf_desc(soc, hal_soc,
-					       num_avail_for_reap,
-					       hal_ring_hdl,
-					       &last_prefetched_hw_desc,
-					       &last_prefetched_sw_desc);
-
 		if (dp_tx_comp_loop_pkt_limit_hit(soc, count, max_reap_limit))
 			break;
 	}
@@ -5737,7 +4781,7 @@ next_desc:
 	 * 2) Ring entries are still near high threshold
 	 * 3) Ring entries are below the safe level
 	 *
-	 * One more loop will move the state to normal processing and yield
+	 * One more loop will move te state to normal processing and yield
 	 */
 	if (ring_near_full)
 		goto more_data;
@@ -5751,9 +4795,21 @@ next_desc:
 		    hal_srng_dst_peek_sync_locked(soc->hal_soc,
 						  hal_ring_hdl)) {
 			DP_STATS_INC(soc, tx.hp_oos2, 1);
+
 			if (!hif_exec_should_yield(soc->hif_handle,
 						   int_ctx->dp_intr_id))
 				goto more_data;
+
+			num_avail_for_reap =
+				hal_srng_dst_num_valid_locked(soc->hal_soc,
+							      hal_ring_hdl,
+							      true);
+			if (qdf_unlikely(num_entries &&
+					 (num_avail_for_reap >=
+					  num_entries >> 1))) {
+				DP_STATS_INC(soc, tx.near_full, 1);
+				goto more_data;
+			}
 		}
 	}
 	DP_TX_HIST_STATS_PER_PDEV();
@@ -5795,21 +4851,21 @@ QDF_STATUS dp_tx_vdev_attach(struct dp_vdev *vdev)
 	/*
 	 * Fill HTT TCL Metadata with Vdev ID and MAC ID
 	 */
-	DP_TX_TCL_METADATA_TYPE_SET(vdev->htt_tcl_metadata,
-				    DP_TCL_METADATA_TYPE_VDEV_BASED);
+	HTT_TX_TCL_METADATA_TYPE_SET(vdev->htt_tcl_metadata,
+				     HTT_TCL_METADATA_TYPE_VDEV_BASED);
 
-	DP_TX_TCL_METADATA_VDEV_ID_SET(vdev->htt_tcl_metadata,
-				       vdev->vdev_id);
+	HTT_TX_TCL_METADATA_VDEV_ID_SET(vdev->htt_tcl_metadata,
+					vdev->vdev_id);
 
 	pdev_id =
 		dp_get_target_pdev_id_for_host_pdev_id(vdev->pdev->soc,
 						       vdev->pdev->pdev_id);
-	DP_TX_TCL_METADATA_PDEV_ID_SET(vdev->htt_tcl_metadata, pdev_id);
+	HTT_TX_TCL_METADATA_PDEV_ID_SET(vdev->htt_tcl_metadata, pdev_id);
 
 	/*
 	 * Set HTT Extension Valid bit to 0 by default
 	 */
-	DP_TX_TCL_METADATA_VALID_HTT_SET(vdev->htt_tcl_metadata, 0);
+	HTT_TX_TCL_METADATA_VALID_HTT_SET(vdev->htt_tcl_metadata, 0);
 
 	dp_tx_vdev_update_search_flags(vdev);
 
@@ -5952,8 +5008,7 @@ void dp_tx_desc_flush(struct dp_pdev *pdev, struct dp_vdev *vdev,
 				 */
 				if (force_free) {
 					tx_desc->flags |= DP_TX_DESC_FLAG_FLUSH;
-					dp_tx_comp_free_buf(soc, tx_desc,
-							    false);
+					dp_tx_comp_free_buf(soc, tx_desc);
 					dp_tx_desc_release(tx_desc, i);
 				} else {
 					tx_desc->vdev_id = DP_INVALID_VDEV_ID;
@@ -6017,8 +5072,7 @@ void dp_tx_desc_flush(struct dp_pdev *pdev, struct dp_vdev *vdev,
 			if (dp_is_tx_desc_flush_match(pdev, vdev, tx_desc)) {
 				if (force_free) {
 					tx_desc->flags |= DP_TX_DESC_FLAG_FLUSH;
-					dp_tx_comp_free_buf(soc, tx_desc,
-							    false);
+					dp_tx_comp_free_buf(soc, tx_desc);
 					dp_tx_desc_release(tx_desc, i);
 				} else {
 					dp_tx_desc_reset_vdev(soc, tx_desc,
@@ -6063,7 +5117,7 @@ static QDF_STATUS dp_tx_alloc_static_pools(struct dp_soc *soc, int num_pool,
 }
 
 static QDF_STATUS dp_tx_init_static_pools(struct dp_soc *soc, int num_pool,
-					  uint32_t num_desc)
+					  int num_desc)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -6081,7 +5135,7 @@ static void dp_tx_delete_static_pools(struct dp_soc *soc, int num_pool)
 }
 #else /* QCA_LL_TX_FLOW_CONTROL_V2! */
 static QDF_STATUS dp_tx_alloc_static_pools(struct dp_soc *soc, int num_pool,
-					   uint32_t num_desc)
+					   int num_desc)
 {
 	uint8_t i, count;
 
@@ -6104,7 +5158,7 @@ fail:
 }
 
 static QDF_STATUS dp_tx_init_static_pools(struct dp_soc *soc, int num_pool,
-					  uint32_t num_desc)
+					  int num_desc)
 {
 	uint8_t i;
 	for (i = 0; i < num_pool; i++) {
@@ -6214,7 +5268,7 @@ void dp_soc_tx_desc_sw_pools_deinit(struct dp_soc *soc)
  */
 QDF_STATUS dp_tx_tso_cmn_desc_pool_alloc(struct dp_soc *soc,
 					 uint8_t num_pool,
-					 uint32_t num_desc)
+					 uint16_t num_desc)
 {
 	if (dp_tx_tso_desc_pool_alloc(soc, num_pool, num_desc)) {
 		dp_err("TSO Desc Pool alloc %d failed %pK", num_pool, soc);
@@ -6243,7 +5297,7 @@ QDF_STATUS dp_tx_tso_cmn_desc_pool_alloc(struct dp_soc *soc,
 
 QDF_STATUS dp_tx_tso_cmn_desc_pool_init(struct dp_soc *soc,
 					uint8_t num_pool,
-					uint32_t num_desc)
+					uint16_t num_desc)
 {
 	if (dp_tx_tso_desc_pool_init(soc, num_pool, num_desc)) {
 		dp_err("TSO Desc Pool alloc %d failed %pK", num_pool, soc);
@@ -6399,26 +5453,4 @@ QDF_STATUS dp_tso_soc_detach(struct cdp_soc_t *txrx_soc)
 
 	return QDF_STATUS_SUCCESS;
 }
-
-#ifdef CONFIG_DP_PKT_ADD_TIMESTAMP
-void dp_pkt_add_timestamp(struct dp_vdev *vdev,
-			  enum qdf_pkt_timestamp_index index, uint64_t time,
-			  qdf_nbuf_t nbuf)
-{
-	if (qdf_unlikely(qdf_is_dp_pkt_timestamp_enabled())) {
-		uint64_t tsf_time;
-
-		if (vdev->get_tsf_time) {
-			vdev->get_tsf_time(vdev->osif_vdev, time, &tsf_time);
-			qdf_add_dp_pkt_timestamp(nbuf, index, tsf_time);
-		}
-	}
-}
-
-void dp_pkt_get_timestamp(uint64_t *time)
-{
-	if (qdf_unlikely(qdf_is_dp_pkt_timestamp_enabled()))
-		*time = qdf_get_log_timestamp();
-}
-#endif
 

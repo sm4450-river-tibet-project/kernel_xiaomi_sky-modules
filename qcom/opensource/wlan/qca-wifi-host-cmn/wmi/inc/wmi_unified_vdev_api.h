@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -26,19 +25,6 @@
 #define _WMI_UNIFIED_VDEV_API_H_
 
 #include <wmi_unified_api.h>
-
-/**
- *  wmi_unified_peer_filter_set_tx_cmd_send() - WMI set tx peer filter function
- *  @param wmi_handle: handle to WMI.
- *  @param macaddr: MAC address
- *  @param param: pointer to hold peer filter parameter
- *
- *  @return QDF_STATUS_SUCCESS on success and QDF_STATUS_E_FAILURE for failure
- */
-QDF_STATUS
-wmi_unified_peer_filter_set_tx_cmd_send(struct wmi_unified *wmi_handle,
-					uint8_t macaddr[],
-					struct set_tx_peer_filter *param);
 
 /**
  *  wmi_unified_vdev_set_neighbour_rx_cmd_send() - WMI set neighbour rx function
@@ -200,24 +186,4 @@ QDF_STATUS wmi_extract_multi_vdev_restart_resp_event(
 QDF_STATUS
 wmi_unified_multisoc_tbtt_sync_cmd(wmi_unified_t wmi_handle,
 				   struct rnr_tbtt_multisoc_sync_param *param);
-
-#ifdef WLAN_FEATURE_SR
-/**
- * wmi_unified_vdev_param_sr_prohibit_send() - send vdev SR prohibit command
- * @wmi: wmi handle
- * @srp_param: SR Prohibit parameters
- *
- * Return: QDF_STATUS_SUCCESS for success or error code
- */
-QDF_STATUS
-wmi_unified_vdev_param_sr_prohibit_send(wmi_unified_t wmi_hdl,
-					struct sr_prohibit_param *srp_param);
-#else
-static inline QDF_STATUS
-wmi_unified_vdev_param_sr_prohibit_send(wmi_unified_t wmi_hdl,
-					struct sr_prohibit_param *srp_param)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
 #endif

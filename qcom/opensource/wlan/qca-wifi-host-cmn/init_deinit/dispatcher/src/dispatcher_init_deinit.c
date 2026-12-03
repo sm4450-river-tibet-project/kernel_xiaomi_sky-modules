@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -100,52 +100,6 @@
  */
 
 struct dispatcher_spectral_ops ops_spectral;
-
-#ifdef WLAN_WIFI_RADAR_ENABLE
-static QDF_STATUS dispatcher_init_wifi_radar(void)
-{
-	return wlan_wifi_radar_init();
-}
-
-static QDF_STATUS dispatcher_deinit_wifi_radar(void)
-{
-	return wlan_wifi_radar_deinit();
-}
-
-static QDF_STATUS dispatcher_wifi_radar_pdev_open
-		(struct wlan_objmgr_pdev *pdev)
-{
-	return wlan_wifi_radar_pdev_open(pdev);
-}
-
-static QDF_STATUS dispatcher_wifi_radar_pdev_close
-		(struct wlan_objmgr_pdev *pdev)
-{
-	return wlan_wifi_radar_pdev_close(pdev);
-}
-#else
-static QDF_STATUS dispatcher_init_wifi_radar(void)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS dispatcher_deinit_wifi_radar(void)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS dispatcher_wifi_radar_pdev_open
-			(struct wlan_objmgr_pdev *pdev)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS dispatcher_wifi_radar_pdev_close
-			(struct wlan_objmgr_pdev *pdev)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
 
 #ifdef WLAN_CFR_ENABLE
 static QDF_STATUS dispatcher_init_cfr(void)
@@ -1011,28 +965,6 @@ dispatcher_coex_psoc_close(struct wlan_objmgr_psoc *psoc)
 }
 #endif /* FEATURE_COEX */
 
-#ifdef WLAN_FEATURE_DBAM_CONFIG
-static QDF_STATUS dbam_psoc_enable(struct wlan_objmgr_psoc *psoc)
-{
-	return wlan_dbam_psoc_enable(psoc);
-}
-
-static QDF_STATUS dbam_psoc_disable(struct wlan_objmgr_psoc *psoc)
-{
-	return wlan_dbam_psoc_disable(psoc);
-}
-#else
-static QDF_STATUS dbam_psoc_enable(struct wlan_objmgr_psoc *psoc)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS dbam_psoc_disable(struct wlan_objmgr_psoc *psoc)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif /* WLAN_FEATURE_DBAM_CONFIG */
-
 #ifdef WLAN_FEATURE_11BE_MLO
 static QDF_STATUS mlo_mgr_psoc_enable(struct wlan_objmgr_psoc *psoc)
 {
@@ -1168,9 +1100,6 @@ QDF_STATUS dispatcher_init(void)
 	if (QDF_STATUS_SUCCESS != dispatcher_init_cfr())
 		goto cfr_init_fail;
 
-	if (QDF_STATUS_SUCCESS != dispatcher_init_wifi_radar())
-		goto wifi_radar_init_fail;
-
 	if (QDF_STATUS_SUCCESS != dispatcher_coex_init())
 		goto coex_init_fail;
 
@@ -1207,8 +1136,6 @@ gpio_init_fail:
 ifmgr_init_fail:
 	dispatcher_coex_deinit();
 coex_init_fail:
-	dispatcher_deinit_wifi_radar();
-wifi_radar_init_fail:
 	dispatcher_deinit_cfr();
 cfr_init_fail:
 	wlan_cmn_mlme_deinit();
@@ -1275,8 +1202,6 @@ QDF_STATUS dispatcher_deinit(void)
 	QDF_BUG(QDF_STATUS_SUCCESS == dispatcher_if_mgr_deinit());
 
 	QDF_BUG(QDF_STATUS_SUCCESS == dispatcher_coex_deinit());
-
-	QDF_BUG(QDF_STATUS_SUCCESS == dispatcher_deinit_wifi_radar());
 
 	QDF_BUG(QDF_STATUS_SUCCESS == dispatcher_deinit_cfr());
 
@@ -1498,17 +1423,12 @@ QDF_STATUS dispatcher_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	if (QDF_STATUS_SUCCESS != dispatcher_twt_psoc_enable(psoc))
 		goto twt_psoc_enable_fail;
 
-	if (QDF_STATUS_SUCCESS != dbam_psoc_enable(psoc))
-		goto dbam_psoc_enable_fail;
-
 	if (QDF_STATUS_SUCCESS != coap_psoc_enable(psoc))
 		goto coap_psoc_enable_fail;
 
 	return QDF_STATUS_SUCCESS;
 
 coap_psoc_enable_fail:
-	dbam_psoc_disable(psoc);
-dbam_psoc_enable_fail:
 	dispatcher_twt_psoc_disable(psoc);
 twt_psoc_enable_fail:
 	mlo_mgr_psoc_disable(psoc);
@@ -1550,8 +1470,6 @@ QDF_STATUS dispatcher_psoc_disable(struct wlan_objmgr_psoc *psoc)
 	QDF_STATUS status;
 
 	QDF_BUG(QDF_STATUS_SUCCESS == coap_psoc_disable(psoc));
-
-	QDF_BUG(QDF_STATUS_SUCCESS == dbam_psoc_disable(psoc));
 
 	QDF_BUG(QDF_STATUS_SUCCESS == dispatcher_twt_psoc_disable(psoc));
 
@@ -1604,10 +1522,6 @@ QDF_STATUS dispatcher_pdev_open(struct wlan_objmgr_pdev *pdev)
 	if (status != QDF_STATUS_SUCCESS && status != QDF_STATUS_COMP_DISABLED)
 		goto cfr_pdev_open_fail;
 
-	status = dispatcher_wifi_radar_pdev_open(pdev);
-	if (status != QDF_STATUS_SUCCESS && status != QDF_STATUS_COMP_DISABLED)
-		goto wifi_radar_pdev_open_fail;
-
 	if (QDF_STATUS_SUCCESS != wlan_mgmt_txrx_pdev_open(pdev))
 		goto mgmt_txrx_pdev_open_fail;
 
@@ -1619,8 +1533,6 @@ QDF_STATUS dispatcher_pdev_open(struct wlan_objmgr_pdev *pdev)
 green_ap_pdev_open_fail:
 	wlan_mgmt_txrx_pdev_close(pdev);
 mgmt_txrx_pdev_open_fail:
-	dispatcher_wifi_radar_pdev_close(pdev);
-wifi_radar_pdev_open_fail:
 	dispatcher_cfr_pdev_close(pdev);
 cfr_pdev_open_fail:
 	dispatcher_spectral_pdev_close(pdev);
@@ -1639,10 +1551,6 @@ QDF_STATUS dispatcher_pdev_close(struct wlan_objmgr_pdev *pdev)
 	QDF_BUG(QDF_STATUS_SUCCESS == dispatcher_green_ap_pdev_close(pdev));
 
 	QDF_BUG(QDF_STATUS_SUCCESS == wlan_mgmt_txrx_pdev_close(pdev));
-
-	status = dispatcher_wifi_radar_pdev_close(pdev);
-	QDF_BUG((QDF_STATUS_SUCCESS == status) ||
-		(QDF_STATUS_COMP_DISABLED == status));
 
 	status = dispatcher_cfr_pdev_close(pdev);
 	QDF_BUG((QDF_STATUS_SUCCESS == status) ||

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -28,18 +28,6 @@
 #include <wlan_objmgr_pdev_obj.h>
 #include <wlan_objmgr_vdev_obj.h>
 #include "../../core/src/wlan_scan_main.h"
-
-#ifdef FEATURE_SET
-/**
- * wlan_scan_get_feature_info() - Get scan feature set info
- * @psoc: pointer to psoc object
- * @scan_feature_set: feature set info which needs to be filled
- *
- * Return: none
- */
-void wlan_scan_get_feature_info(struct wlan_objmgr_psoc *psoc,
-				struct wlan_scan_features *scan_feature_set);
-#endif
 
 /**
  * wlan_scan_cfg_set_active_2g_dwelltime() - API to set scan active 2g dwelltime
@@ -170,26 +158,6 @@ void wlan_scan_cfg_get_passive_dwelltime(struct wlan_objmgr_psoc *psoc,
 void wlan_scan_update_pno_dwell_time(struct wlan_objmgr_vdev *vdev,
 				     struct pno_scan_req_params *req,
 				     struct scan_default_params *scan_def);
-
-/*
- * wlan_scan_update_low_latency_profile_chnlist() - Low latency SAP + scan
- * concurrencies
- * @vdev: vdev object pointer
- * @req: scan request
- *
- * Return: void
- */
-void wlan_scan_update_low_latency_profile_chnlist(
-				struct wlan_objmgr_vdev *vdev,
-				struct scan_start_request *req);
-#else
-static inline
-void wlan_scan_update_low_latency_profile_chnlist(
-				struct wlan_objmgr_vdev *vdev,
-				struct scan_start_request *req)
-{
-}
-
 #endif
 
 /**

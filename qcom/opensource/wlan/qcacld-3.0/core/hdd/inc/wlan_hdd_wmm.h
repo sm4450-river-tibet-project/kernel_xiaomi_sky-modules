@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2011-2012,2016-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -105,12 +104,12 @@ enum hdd_wmm_linuxac {
  * struct hdd_wmm_qos_context - HDD WMM QoS Context
  *
  * This structure holds the context for a single flow which has either
- * been configured explicitly from userspace or implicitly via the
+ * been confgured explicitly from userspace or implicitly via the
  * Implicit QoS feature.
  *
  * @node: list node which can be used to put the context into a list
  *	of contexts
- * @handle: identifier which uniquely identifies this context to userspace
+ * @handle: identifer which uniquely identifies this context to userspace
  * @flow_id: identifier which uniquely identifies this flow to SME
  * @adapter: adapter upon which this flow was configured
  * @ac_type: access category for this flow
@@ -141,7 +140,7 @@ struct hdd_wmm_qos_context {
  * @has_access_failed - has implicit QoS negotiation already failed?
  * @was_access_granted - has implicit QoS negotiation already succeeded?
  * @is_access_allowed - is access to this AC allowed, either because we
- *	are not doing WMM, we are not doing implicit QoS, implicit QoS has
+ *	are not doing WMM, we are not doing implicit QoS, implict QoS has
  *	completed, or explicit QoS has completed?
  * @is_tspec_valid - is the tspec valid?
  * @is_uapsd_info_valid - are the UAPSD-related fields valid?
@@ -221,7 +220,7 @@ QDF_STATUS hdd_send_dscp_up_map_to_fw(struct hdd_adapter *adapter);
  * hdd_wmm_dscp_initial_state() - initialize the WMM DSCP configuration
  * @adapter : [in]  pointer to Adapter context
  *
- * This function will initialize the WMM DSCP configuration of an
+ * This function will initialize the WMM DSCP configuation of an
  * adapter to an initial state.  The configuration can later be
  * overwritten via application APIs or via QoS Map sent OTA.
  *
@@ -233,7 +232,7 @@ QDF_STATUS hdd_wmm_dscp_initial_state(struct hdd_adapter *adapter);
  * hdd_wmm_adapter_init() - initialize the WMM configuration of an adapter
  * @adapter: [in]  pointer to Adapter context
  *
- * This function will initialize the WMM configuration and status of an
+ * This function will initialize the WMM configuation and status of an
  * adapter to an initial state.  The configuration can later be
  * overwritten via application APIs
  *
@@ -278,18 +277,6 @@ uint16_t hdd_select_queue(struct net_device *dev, struct sk_buff *skb,
 #else
 uint16_t hdd_select_queue(struct net_device *dev, struct sk_buff *skb);
 #endif
-
-/**
- * hdd_wmm_select_queue() - Function which will classify the packet
- *       according to linux qdisc expectation.
- *
- * @dev: [in] pointer to net_device structure
- * @skb: [in] pointer to os packet
- *
- * Return: Qdisc queue index
- */
-uint16_t hdd_wmm_select_queue(struct net_device *dev,
-			      struct sk_buff *skb);
 
 /**
  * hdd_wmm_acquire_access_required() - Function which will determine
@@ -430,28 +417,6 @@ config_tspec_policy[QCA_WLAN_VENDOR_ATTR_CONFIG_TSPEC_MAX + 1];
 int wlan_hdd_cfg80211_config_tspec(struct wiphy *wiphy,
 				   struct wireless_dev *wdev,
 				   const void *data, int data_len);
-#ifdef QCA_SUPPORT_TX_MIN_RATES_FOR_SPECIAL_FRAMES
-/**
- * hdd_wmm_classify_pkt_cb() - Call back to identify critical packets
- * @adapter: adapter for which callback is called
- * @nbuf: skb for which callback is called
- *
- * Callback used by intrabss forwarding path to identify critical packets.
- * QDF_NBUF_CB_TX_EXTRA_IS_CRITICAL is marked 1 for such packets.
- * The function also populates sb->priority for these packets.
- * skb->priority is used as TID for these frames during TX.
-
- * Return: None
- */
-void hdd_wmm_classify_pkt_cb(void *adapter,
-			     qdf_nbuf_t nbuf);
-#else
-static inline
-void hdd_wmm_classify_pkt_cb(void *adapter,
-			     qdf_nbuf_t nbuf)
-{
-}
-#endif
 
 #define FEATURE_WMM_COMMANDS						\
 {									\

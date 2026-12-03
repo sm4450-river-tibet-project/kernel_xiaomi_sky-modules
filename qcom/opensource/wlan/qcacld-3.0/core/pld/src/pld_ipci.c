@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023, 2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -485,7 +485,7 @@ static int pld_ipci_set_thermal_state(struct device *dev,
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 static struct device_info pld_ipci_dev_info[] = {
 	{ "wcn6750", WCN6750_DEVICE_ID },
-	{ { 0 } }
+	{ 0 }
 };
 #endif
 
@@ -638,6 +638,8 @@ int pld_ipci_get_soc_info(struct device *dev, struct pld_soc_info *info)
 	info->fw_version = icnss_info.fw_version;
 	strscpy(info->fw_build_timestamp, icnss_info.fw_build_timestamp,
 		sizeof(info->fw_build_timestamp));
+	strscpy(info->fw_build_id, icnss_info.fw_build_id,
+		sizeof(info->fw_build_id));
 
 	return 0;
 }

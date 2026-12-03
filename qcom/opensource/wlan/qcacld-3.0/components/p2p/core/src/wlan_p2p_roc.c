@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -23,7 +22,7 @@
 
 #include <wlan_mgmt_txrx_utils_api.h>
 #include <wlan_scan_public_structs.h>
-#include <wlan_scan_api.h>
+#include <wlan_scan_ucfg_api.h>
 #include <wlan_objmgr_psoc_obj.h>
 #include <wlan_objmgr_global_obj.h>
 #include <wlan_objmgr_pdev_obj.h>
@@ -101,7 +100,7 @@ static QDF_STATUS p2p_scan_start(struct p2p_roc_context *roc_ctx)
 		goto fail;
 	}
 
-	wlan_scan_init_default_params(vdev, req);
+	ucfg_scan_init_default_params(vdev, req);
 
 	if (!roc_ctx->duration) {
 		roc_ctx->duration = P2P_ROC_DEFAULT_DURATION;
@@ -110,7 +109,7 @@ static QDF_STATUS p2p_scan_start(struct p2p_roc_context *roc_ctx)
 	}
 
 	pdev = wlan_vdev_get_pdev(vdev);
-	roc_ctx->scan_id = wlan_scan_get_scan_id(p2p_soc_obj->soc);
+	roc_ctx->scan_id = ucfg_scan_get_scan_id(p2p_soc_obj->soc);
 	req->vdev = vdev;
 	req->scan_req.scan_id = roc_ctx->scan_id;
 	req->scan_req.scan_type = SCAN_TYPE_P2P_LISTEN;
@@ -186,7 +185,7 @@ static QDF_STATUS p2p_scan_start(struct p2p_roc_context *roc_ctx)
 	p2p_debug("FW requested roc duration is:%d",
 		  req->scan_req.dwell_time_passive);
 
-	status = wlan_scan_start(req);
+	status = ucfg_scan_start(req);
 
 	p2p_debug("start scan, scan req id:%d, scan id:%d, status:%d",
 		p2p_soc_obj->scan_req_id, roc_ctx->scan_id, status);
@@ -334,7 +333,7 @@ static QDF_STATUS p2p_destroy_roc_ctx(struct p2p_roc_context *roc_ctx,
  * @roc_ctx: remain on channel request
  *
  * This function stop roc timer, abort scan and unregister mgmt rx
- * callback.
+ * callbak.
  *
  * Return: QDF_STATUS_SUCCESS - in case of success
  */
@@ -412,7 +411,7 @@ static void p2p_roc_timeout(void *pdata)
  * @roc_ctx: remain on channel request
  *
  * This function init roc timer, start scan and register mgmt rx
- * callback.
+ * callbak.
  *
  * Return: QDF_STATUS_SUCCESS - in case of success
  */
@@ -744,9 +743,9 @@ QDF_STATUS p2p_restart_roc_timer(struct p2p_roc_context *roc_ctx)
 	return status;
 }
 
-QDF_STATUS p2p_cleanup_roc(struct p2p_soc_priv_obj *p2p_soc_obj,
-			   struct wlan_objmgr_vdev *vdev,
-			   bool sync)
+QDF_STATUS p2p_cleanup_roc_sync(
+	struct p2p_soc_priv_obj *p2p_soc_obj,
+	struct wlan_objmgr_vdev *vdev)
 {
 	struct scheduler_msg msg = {0};
 	struct p2p_cleanup_param *param;
@@ -758,8 +757,7 @@ QDF_STATUS p2p_cleanup_roc(struct p2p_soc_priv_obj *p2p_soc_obj,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	p2p_debug("p2p_soc_obj:%pK, vdev:%pK, sync:%d", p2p_soc_obj, vdev,
-		  sync);
+	p2p_debug("p2p_soc_obj:%pK, vdev:%pK", p2p_soc_obj, vdev);
 	param = qdf_mem_malloc(sizeof(*param));
 	if (!param)
 		return QDF_STATUS_E_NOMEM;
@@ -781,9 +779,6 @@ QDF_STATUS p2p_cleanup_roc(struct p2p_soc_priv_obj *p2p_soc_obj,
 		qdf_mem_free(param);
 		return status;
 	}
-
-	if (!sync)
-		return status;
 
 	status = qdf_wait_single_event(
 			&p2p_soc_obj->cleanup_roc_done,

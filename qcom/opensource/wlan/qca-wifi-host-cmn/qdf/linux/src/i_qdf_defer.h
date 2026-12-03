@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -73,7 +73,7 @@ void __qdf_defer_func(struct work_struct *work);
  * __qdf_bh_func() - bottom half handler
  * @arg: Pointer to bottom half abstraction
  *
- * This function services all Linux-specific bottom halves
+ * This function services all Linux-specific bottom halfs
  * and dispatches them to the correct handler using the
  * abstracted functional interface.
  *
@@ -113,7 +113,7 @@ __qdf_queue_work(__qdf_workqueue_t *wqueue, __qdf_work_t *work)
 /**
  * __qdf_sched_work - Schedule a deferred task on non-interrupt context
  * @work: pointer to work
- * Return: none
+ * Retrun: none
  */
 static inline QDF_STATUS __qdf_sched_work(__qdf_work_t *work)
 {

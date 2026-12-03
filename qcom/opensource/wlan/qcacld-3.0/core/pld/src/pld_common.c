@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -144,6 +144,39 @@ int pld_set_mode(u8 mode)
 	pld_ctx->mode = mode;
 	return 0;
 }
+
+#ifdef FEATURE_WLAN_FULL_POWER_DOWN_SUPPORT
+int pld_set_suspend_mode(enum pld_suspend_mode mode)
+{
+	struct pld_context *pld_context;
+	int ret;
+
+	pld_context = pld_get_global_context();
+	if (!pld_context)
+		return -ENOMEM;
+
+	pld_context->suspend_mode = mode;
+
+	ret = pld_pcie_set_suspend_mode(mode);
+
+	return ret;
+}
+
+bool pld_is_full_power_down_enable(void)
+{
+	struct pld_context *pld_context;
+
+	pld_context = pld_get_global_context();
+	if (!pld_context)
+		goto out;
+
+	if (pld_context->suspend_mode == PLD_FULL_POWER_DOWN)
+		return true;
+
+out:
+	return false;
+}
+#endif
 
 /**
  * pld_get_global_context() - Get global context of PLD
@@ -509,21 +542,6 @@ int pld_wlan_disable(struct device *dev, enum pld_driver_mode mode)
 	}
 
 	return ret;
-}
-
-/**
- * pld_wlan_hw_enable() - Enable WLAN HW
- *
- * This function enables WLAN HW. If WLAN is secured disabled at boot all wlan
- * boot time activities are deferred. This is used to run deferred activities
- * after wlan is enabled.
- *
- * Return: 0 for success
- *         Non zero failure code for errors
- */
-int pld_wlan_hw_enable(void)
-{
-	return pld_pcie_wlan_hw_enable();
 }
 
 /**
@@ -1822,7 +1840,7 @@ int pld_power_on(struct device *dev)
 	switch (pld_get_bus_type(dev)) {
 	case PLD_BUS_TYPE_PCIE:
 		/* cnss platform driver handles PCIe SoC
-		 * power on/off sequence so let CNSS driver
+		 * power on/off seqeunce so let CNSS driver
 		 * handle the power on sequence for PCIe SoC
 		 */
 		break;
@@ -1858,7 +1876,7 @@ int pld_power_off(struct device *dev)
 	switch (pld_get_bus_type(dev)) {
 	case PLD_BUS_TYPE_PCIE:
 		/* cnss platform driver handles PCIe SoC
-		 * power on/off sequence so let CNSS driver
+		 * power on/off seqeunce so let CNSS driver
 		 * handle the power off sequence for PCIe SoC
 		 */
 		break;
@@ -2044,17 +2062,6 @@ void *pld_smmu_get_mapping(struct device *dev)
 	}
 
 	return ptr;
-}
-#endif
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-struct kobject *pld_get_wifi_kobj(struct device *dev)
-{
-	struct kobject *wifi_kobj = NULL;
-
-	wifi_kobj = pld_pcie_get_wifi_kobj(dev);
-
-	return wifi_kobj;
 }
 #endif
 
@@ -3222,6 +3229,31 @@ void pld_thermal_unregister(struct device *dev, int mon_id)
 	}
 }
 
+int pld_set_wfc_mode(struct device *dev, enum pld_wfc_mode wfc_mode)
+{
+	int errno = -ENOTSUPP;
+	enum pld_bus_type type;
+
+	type = pld_get_bus_type(dev);
+	switch (type) {
+	case PLD_BUS_TYPE_SDIO:
+	case PLD_BUS_TYPE_USB:
+	case PLD_BUS_TYPE_SNOC:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+		break;
+	case PLD_BUS_TYPE_PCIE:
+		errno = pld_pcie_set_wfc_mode(dev, wfc_mode);
+		break;
+	default:
+		pr_err("Invalid device type %d\n", type);
+		break;
+	}
+
+	return errno;
+}
 const char *pld_bus_width_type_to_str(enum pld_bus_width_type level)
 {
 	switch (level) {
@@ -3281,38 +3313,6 @@ int pld_get_thermal_state(struct device *dev, unsigned long *thermal_state,
 	return errno;
 }
 
-#ifdef CNSS_UTILS_VENDOR_UNSAFE_CHAN_API_SUPPORT
-int pld_get_wlan_unsafe_channel_sap(
-	struct device *dev, struct pld_ch_avoid_ind_type *ch_avoid_ranges)
-{
-	struct cnss_ch_avoid_ind_type cnss_ch_avoid;
-	int ret;
-	int i;
-
-	if (!ch_avoid_ranges)
-		return -EINVAL;
-	cnss_ch_avoid.ch_avoid_range_cnt = 0;
-	ret = cnss_utils_get_wlan_unsafe_channel_sap(dev, &cnss_ch_avoid);
-	if (ret)
-		return ret;
-
-	for (i = 0;
-	     i < PLD_CH_AVOID_MAX_RANGE &&
-	     i < cnss_ch_avoid.ch_avoid_range_cnt; i++) {
-		ch_avoid_ranges->avoid_freq_range[i].start_freq =
-			cnss_ch_avoid.avoid_freq_range[i].start_freq;
-		ch_avoid_ranges->avoid_freq_range[i].end_freq =
-			cnss_ch_avoid.avoid_freq_range[i].end_freq;
-	}
-	ch_avoid_ranges->ch_avoid_range_cnt = i;
-	if (i < cnss_ch_avoid.ch_avoid_range_cnt)
-		pr_err("unexpected cnss ch_avoid_range_cnt %d",
-		       cnss_ch_avoid.ch_avoid_range_cnt);
-
-	return 0;
-}
-#endif
-
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0))
 /**
  * pld_is_ipa_offload_disabled() - Check if IPA offload is disabled or not
@@ -3349,6 +3349,38 @@ int pld_is_ipa_offload_disabled(struct device *dev)
 	}
 
 	return test_bit(PLD_IPA_DISABLED, &dev_cfg);
+}
+#endif
+
+#ifdef CNSS_UTILS_VENDOR_UNSAFE_CHAN_API_SUPPORT
+int pld_get_wlan_unsafe_channel_sap(
+	struct device *dev, struct pld_ch_avoid_ind_type *ch_avoid_ranges)
+{
+	struct cnss_ch_avoid_ind_type cnss_ch_avoid;
+	int ret;
+	int i;
+
+	if (!ch_avoid_ranges)
+		return -EINVAL;
+	cnss_ch_avoid.ch_avoid_range_cnt = 0;
+	ret = cnss_utils_get_wlan_unsafe_channel_sap(dev, &cnss_ch_avoid);
+	if (ret)
+		return ret;
+
+	for (i = 0;
+	     i < PLD_CH_AVOID_MAX_RANGE &&
+	     i < cnss_ch_avoid.ch_avoid_range_cnt; i++) {
+		ch_avoid_ranges->avoid_freq_range[i].start_freq =
+			cnss_ch_avoid.avoid_freq_range[i].start_freq;
+		ch_avoid_ranges->avoid_freq_range[i].end_freq =
+			cnss_ch_avoid.avoid_freq_range[i].end_freq;
+	}
+	ch_avoid_ranges->ch_avoid_range_cnt = i;
+	if (i < cnss_ch_avoid.ch_avoid_range_cnt)
+		pr_err("unexpected cnss ch_avoid_range_cnt %d",
+		       cnss_ch_avoid.ch_avoid_range_cnt);
+
+	return 0;
 }
 #endif
 

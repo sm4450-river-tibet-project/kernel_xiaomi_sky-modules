@@ -190,20 +190,6 @@ mlo_send_link_disconnect(struct wlan_mlo_dev_context *mlo_dev_ctx,
 	return QDF_STATUS_SUCCESS;
 }
 
-static void mlo_free_copied_conn_req(struct wlan_mlo_sta *sta_ctx)
-{
-	if (sta_ctx) {
-		mlo_debug("enter");
-		copied_conn_req_lock_acquire(sta_ctx);
-		if (sta_ctx->copied_conn_req) {
-			mlo_free_connect_ies(sta_ctx->copied_conn_req);
-			qdf_mem_free(sta_ctx->copied_conn_req);
-			sta_ctx->copied_conn_req = NULL;
-		}
-		copied_conn_req_lock_release(sta_ctx);
-	}
-}
-
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 static QDF_STATUS
 mlo_validate_connect_req(struct wlan_objmgr_vdev *vdev,
@@ -211,15 +197,6 @@ mlo_validate_connect_req(struct wlan_objmgr_vdev *vdev,
 			 struct wlan_cm_connect_req *req)
 {
 /* check back to back connect handling */
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS
-mlo_validate_disconn_req(struct wlan_objmgr_vdev *vdev,
-			 enum wlan_cm_source source,
-			 enum wlan_reason_code reason_code,
-			 struct qdf_mac_addr *bssid)
-{
 	return QDF_STATUS_SUCCESS;
 }
 #else
@@ -268,8 +245,9 @@ void mlo_mld_clear_mlo_cap(struct wlan_objmgr_vdev *vdev)
 	for (i =  0; i < WLAN_UMAC_MLO_MAX_VDEVS; i++) {
 		if (!mlo_dev_ctx->wlan_vdev_list[i])
 			continue;
-		wlan_vdev_mlme_clear_mlo_vdev(mlo_dev_ctx->wlan_vdev_list[i]);
-		wlan_vdev_mlme_clear_mlo_link_vdev(mlo_dev_ctx->wlan_vdev_list[i]);
+		wlan_vdev_mlme_feat_ext2_cap_clear(
+				mlo_dev_ctx->wlan_vdev_list[i],
+				WLAN_VDEV_FEXT2_MLO);
 	}
 }
 
@@ -304,73 +282,6 @@ mlo_cm_handle_connect_in_disconnection_state(struct wlan_objmgr_vdev *vdev,
 	}
 }
 
-static QDF_STATUS
-mlo_validate_disconn_req(struct wlan_objmgr_vdev *vdev,
-			 enum wlan_cm_source source,
-			 enum wlan_reason_code reason_code,
-			 struct qdf_mac_addr *bssid)
-{
-	struct wlan_mlo_dev_context *mlo_dev = vdev->mlo_dev_ctx;
-	struct wlan_mlo_sta *sta_ctx = mlo_dev->sta_ctx;
-	uint8_t i = 0;
-
-	for (i = 0; i < WLAN_UMAC_MLO_MAX_VDEVS; i++) {
-		if (!mlo_dev->wlan_vdev_list[i])
-			continue;
-
-		if (wlan_cm_is_vdev_connecting(mlo_dev->wlan_vdev_list[i])) {
-			if (!wlan_vdev_mlme_is_mlo_link_vdev(
-						mlo_dev->wlan_vdev_list[i]))
-				return QDF_STATUS_SUCCESS;
-
-			if (!sta_ctx->disconn_req)
-				sta_ctx->disconn_req =
-					qdf_mem_malloc(
-					sizeof(struct wlan_cm_disconnect_req));
-
-			if (!sta_ctx->disconn_req)
-				return QDF_STATUS_SUCCESS;
-
-			sta_ctx->disconn_req->vdev_id =
-						wlan_vdev_get_id(vdev);
-			sta_ctx->disconn_req->source = source;
-			sta_ctx->disconn_req->reason_code = reason_code;
-			if (bssid)
-				qdf_copy_macaddr(&sta_ctx->disconn_req->bssid,
-						 bssid);
-			return QDF_STATUS_E_BUSY;
-		} else if (wlan_cm_is_vdev_connected(mlo_dev->wlan_vdev_list[i]) &&
-			   !wlan_vdev_mlme_is_mlo_link_vdev(
-				mlo_dev->wlan_vdev_list[i])) {
-				/* If the vdev is moved to connected state but
-				 * MLO mgr is not yet notified, defer disconnect
-				 * as it can cause race between connect complete
-				 * and disconnect initiation
-				 */
-			if (!qdf_test_bit(i, sta_ctx->wlan_connected_links)) {
-				if (!sta_ctx->disconn_req)
-					sta_ctx->disconn_req =
-						qdf_mem_malloc(
-						sizeof(struct wlan_cm_disconnect_req));
-
-				if (!sta_ctx->disconn_req)
-					return QDF_STATUS_SUCCESS;
-
-				sta_ctx->disconn_req->vdev_id =
-					wlan_vdev_get_id(vdev);
-				sta_ctx->disconn_req->source = source;
-				sta_ctx->disconn_req->reason_code = reason_code;
-				if (bssid)
-					qdf_copy_macaddr(&sta_ctx->disconn_req->bssid,
-							 bssid);
-
-				return QDF_STATUS_E_BUSY;
-			}
-		}
-	}
-	return QDF_STATUS_SUCCESS;
-}
-
 static QDF_STATUS mlo_disconnect_no_lock(struct wlan_objmgr_vdev *vdev,
 					 enum wlan_cm_source source,
 					 enum wlan_reason_code reason_code,
@@ -383,7 +294,13 @@ static QDF_STATUS mlo_disconnect_no_lock(struct wlan_objmgr_vdev *vdev,
 	if (mlo_dev_ctx)
 		sta_ctx = mlo_dev_ctx->sta_ctx;
 	if (sta_ctx) {
-		mlo_free_copied_conn_req(sta_ctx);
+		copied_conn_req_lock_acquire(sta_ctx);
+		if (sta_ctx->copied_conn_req) {
+			mlo_free_connect_ies(sta_ctx->copied_conn_req);
+			qdf_mem_free(sta_ctx->copied_conn_req);
+			sta_ctx->copied_conn_req = NULL;
+		}
+		copied_conn_req_lock_release(sta_ctx);
 	} else {
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -399,14 +316,6 @@ static QDF_STATUS mlo_disconnect_no_lock(struct wlan_objmgr_vdev *vdev,
 			sta_ctx->connect_req = NULL;
 		}
 
-		status = mlo_validate_disconn_req(vdev, source,
-						  reason_code, bssid);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			mlo_debug("Connect in progress, deferring disconnect");
-			mlo_dev_lock_release(mlo_dev_ctx);
-			return status;
-		}
-
 		status = mlo_send_link_disconnect(mlo_dev_ctx, source,
 						  reason_code, bssid);
 	}
@@ -418,7 +327,7 @@ static void
 mlo_cm_handle_connect_in_connection_state(struct wlan_objmgr_vdev *vdev,
 					  struct wlan_cm_connect_req *req)
 {
-	mlo_disconnect_no_lock(vdev, CM_INTERNAL_DISCONNECT,
+	mlo_disconnect_no_lock(vdev, CM_OSIF_CFG_DISCONNECT,
 			       REASON_UNSPEC_FAILURE, NULL);
 	mlo_cm_handle_connect_in_disconnection_state(vdev, req);
 }
@@ -501,7 +410,6 @@ QDF_STATUS mlo_connect(struct wlan_objmgr_vdev *vdev,
 		} else {
 			mlo_err("Failed to allocate orig connect req");
 			copied_conn_req_lock_release(sta_ctx);
-			mlo_dev_lock_release(mlo_dev_ctx);
 			return QDF_STATUS_E_NOMEM;
 		}
 
@@ -517,12 +425,18 @@ QDF_STATUS mlo_connect(struct wlan_objmgr_vdev *vdev,
 	return wlan_cm_start_connect(vdev, req);
 }
 
+#ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+static inline void
+mlo_update_connect_req_chan_info(struct wlan_cm_connect_req *req)
+{ }
+#else
 static inline void
 mlo_update_connect_req_chan_info(struct wlan_cm_connect_req *req)
 {
 	req->chan_freq = 0;
 	req->chan_freq_hint = 0;
 }
+#endif
 
 /**
  * mlo_prepare_and_send_connect- Prepare and send the connect req
@@ -552,10 +466,8 @@ mlo_prepare_and_send_connect(struct wlan_objmgr_vdev *vdev,
 
 	sta_ctx = mlo_dev_ctx->sta_ctx;
 
-	mlo_debug("Partner link connect mac:" QDF_MAC_ADDR_FMT
-		  " bssid:" QDF_MAC_ADDR_FMT " vdev_id:%d",
+	mlo_debug("Partner link connect mac:" QDF_MAC_ADDR_FMT " vdev_id:%d",
 		  QDF_MAC_ADDR_REF(wlan_vdev_mlme_get_macaddr(vdev)),
-		  QDF_MAC_ADDR_REF(link_info.link_addr.bytes),
 		  wlan_vdev_get_id(vdev));
 
 	qdf_mem_copy(&req, sta_ctx->copied_conn_req,
@@ -617,7 +529,7 @@ mlo_send_link_connect(struct wlan_objmgr_vdev *vdev,
 			&ssid.length);
 
 	if (!ml_parnter_info->num_partner_links) {
-		mlo_err("No partner info in connect resp");
+		mlo_err("No patner info in connect resp");
 		return;
 	}
 
@@ -628,8 +540,10 @@ mlo_send_link_connect(struct wlan_objmgr_vdev *vdev,
 		if (!mlo_dev_ctx->wlan_vdev_list[i] ||
 		    (mlo_dev_ctx->wlan_vdev_list[i] == vdev))
 			continue;
-		wlan_vdev_mlme_set_mlo_vdev(mlo_dev_ctx->wlan_vdev_list[i]);
-		wlan_vdev_mlme_set_mlo_link_vdev(mlo_dev_ctx->wlan_vdev_list[i]);
+		wlan_vdev_mlme_feat_ext2_cap_set(mlo_dev_ctx->wlan_vdev_list[i],
+						 WLAN_VDEV_FEXT2_MLO);
+		wlan_vdev_mlme_feat_ext2_cap_set(mlo_dev_ctx->wlan_vdev_list[i],
+						 WLAN_VDEV_FEXT2_MLO_STA_LINK);
 		wlan_vdev_set_link_id(
 		      mlo_dev_ctx->wlan_vdev_list[i],
 		      ml_parnter_info->partner_link_info[partner_idx].link_id);
@@ -656,7 +570,7 @@ mlo_send_link_connect(struct wlan_objmgr_vdev *vdev,
 	uint8_t j = 0;
 
 	if (!ml_parnter_info->num_partner_links) {
-		mlo_err("No partner info in connect resp");
+		mlo_err("No patner info in connect resp");
 		return;
 	}
 
@@ -722,26 +636,6 @@ mlo_update_connected_links_bmap(struct wlan_mlo_dev_context *mlo_dev_ctx,
 	}
 }
 
-void mlo_clear_connected_links_bmap(struct wlan_objmgr_vdev *vdev)
-{
-	struct wlan_mlo_dev_context *mlo_dev_ctx = NULL;
-	struct wlan_mlo_sta *sta_ctx = NULL;
-
-	if (!vdev)
-		return;
-
-	mlo_dev_ctx = vdev->mlo_dev_ctx;
-	if (!mlo_dev_ctx)
-		return;
-
-	sta_ctx = mlo_dev_ctx->sta_ctx;
-	if (!sta_ctx)
-		return;
-
-	qdf_mem_zero(sta_ctx->wlan_connected_links,
-		     sizeof(sta_ctx->wlan_connected_links));
-}
-
 static QDF_STATUS ml_activate_disconnect_req_sched_cb(struct scheduler_msg *msg)
 {
 	struct wlan_objmgr_vdev *vdev = msg->bodyptr;
@@ -771,51 +665,14 @@ static QDF_STATUS ml_activate_disconnect_req_flush_cb(struct scheduler_msg *msg)
 	return QDF_STATUS_SUCCESS;
 }
 
-static QDF_STATUS ml_activate_pend_disconn_req_cb(struct scheduler_msg *msg)
-{
-	struct wlan_objmgr_vdev *vdev = msg->bodyptr;
-	struct wlan_mlo_dev_context *mlo_dev_ctx = NULL;
-	struct wlan_mlo_sta *sta_ctx = NULL;
-
-	if (!vdev) {
-		mlme_err("Null input vdev");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	mlo_dev_ctx = vdev->mlo_dev_ctx;
-	sta_ctx = mlo_dev_ctx->sta_ctx;
-	mlo_disconnect(vdev, sta_ctx->disconn_req->source,
-		       sta_ctx->disconn_req->reason_code,
-		       &sta_ctx->disconn_req->bssid);
-
-	qdf_mem_free(sta_ctx->disconn_req);
-	sta_ctx->disconn_req = NULL;
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS ml_activate_pend_disconn_req_flush_cb(
-					struct scheduler_msg *msg)
-{
-	struct wlan_objmgr_vdev *vdev = msg->bodyptr;
-
-	if (!vdev) {
-		mlme_err("Null input vdev");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
-	return QDF_STATUS_SUCCESS;
-}
-
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 static inline
 QDF_STATUS mlo_post_disconnect_msg(struct scheduler_msg *msg)
 {
 	return scheduler_post_message(
-			QDF_MODULE_ID_OS_IF,
-			QDF_MODULE_ID_SCAN,
-			QDF_MODULE_ID_OS_IF,
+			QDF_MODULE_ID_SYS,
+			QDF_MODULE_ID_SYS,
+			QDF_MODULE_ID_SYS,
 			msg);
 }
 #else
@@ -837,42 +694,35 @@ void mlo_handle_sta_link_connect_failure(struct wlan_objmgr_vdev *vdev,
 	struct wlan_mlo_dev_context *mlo_dev_ctx = vdev->mlo_dev_ctx;
 	struct scheduler_msg msg = {0};
 	QDF_STATUS ret;
-	struct wlan_objmgr_vdev *assoc_vdev;
 
 	if (!mlo_dev_ctx) {
 		mlo_err("ML dev ctx is NULL");
 		return;
 	}
 
-	assoc_vdev = mlo_get_assoc_link_vdev(mlo_dev_ctx);
-	if (!assoc_vdev) {
-		mlo_err("Assoc Vdev is NULL");
-		return;
-	}
-
-	if (vdev != assoc_vdev) {
+	if (vdev != mlo_get_assoc_link_vdev(mlo_dev_ctx)) {
 		mlo_update_connected_links(vdev, 0);
 		if (rsp->reason == CM_NO_CANDIDATE_FOUND ||
 		    rsp->reason == CM_HW_MODE_FAILURE ||
 		    rsp->reason == CM_SER_FAILURE) {
 			ret = wlan_objmgr_vdev_try_get_ref(
-					assoc_vdev, WLAN_MLO_MGR_ID);
+					vdev, WLAN_MLO_MGR_ID);
 			if (QDF_IS_STATUS_ERROR(ret)) {
 				mlo_err("Failed to get ref vdev_id %d",
-					wlan_vdev_get_id(assoc_vdev));
+					wlan_vdev_get_id(vdev));
 				return;
 			}
 			/* Since these failures happen in same context. use
 			 * scheduler to avoid deadlock by deferring context
 			 */
-			msg.bodyptr = assoc_vdev;
+			msg.bodyptr = vdev;
 			msg.callback = ml_activate_disconnect_req_sched_cb;
 			msg.flush_callback =
 				ml_activate_disconnect_req_flush_cb;
 			mlo_post_disconnect_msg(&msg);
 			if (QDF_IS_STATUS_ERROR(ret)) {
 				wlan_objmgr_vdev_release_ref(
-						assoc_vdev,
+						vdev,
 						WLAN_MLO_MGR_ID);
 				return;
 			}
@@ -880,35 +730,6 @@ void mlo_handle_sta_link_connect_failure(struct wlan_objmgr_vdev *vdev,
 			mlo_disconnect(vdev, CM_OSIF_DISCONNECT,
 				       REASON_UNSPEC_FAILURE, NULL);
 		}
-	}
-}
-
-static inline
-void mlo_handle_pending_disconnect(struct wlan_objmgr_vdev *vdev)
-{
-	struct scheduler_msg msg = {0};
-	QDF_STATUS ret;
-
-	ret = wlan_objmgr_vdev_try_get_ref(
-			vdev, WLAN_MLO_MGR_ID);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		mlo_err("Failed to get ref vdev_id %d",
-			wlan_vdev_get_id(vdev));
-		return;
-	}
-
-	msg.bodyptr = vdev;
-	msg.callback = ml_activate_pend_disconn_req_cb;
-	msg.flush_callback =
-		ml_activate_pend_disconn_req_flush_cb;
-	ret = mlo_post_disconnect_msg(&msg);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		mlo_err("Failed to post scheduler msg");
-		wlan_objmgr_vdev_release_ref(
-				vdev,
-				WLAN_MLO_MGR_ID);
-		QDF_BUG(0);
-		return;
 	}
 }
 
@@ -925,15 +746,17 @@ void mlo_sta_link_connect_notify(struct wlan_objmgr_vdev *vdev,
 		return;
 	}
 
-	if (sta_ctx && sta_ctx->disconn_req) {
-		mlo_debug("Handle pending disocnnect for vdev %d",
-			  wlan_vdev_get_id(vdev));
-		mlo_handle_pending_disconnect(vdev);
-		return;
+	if (wlan_cm_is_vdev_disconnected(vdev)) {
+		if (sta_ctx) {
+			copied_conn_req_lock_acquire(sta_ctx);
+			if (sta_ctx->copied_conn_req) {
+				mlo_free_connect_ies(sta_ctx->copied_conn_req);
+				qdf_mem_free(sta_ctx->copied_conn_req);
+				sta_ctx->copied_conn_req = NULL;
+			}
+			copied_conn_req_lock_release(sta_ctx);
+		}
 	}
-
-	if (wlan_cm_is_vdev_disconnected(vdev))
-		mlo_free_copied_conn_req(sta_ctx);
 
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev)) {
 		mlo_debug("Vdev: %d", wlan_vdev_get_id(vdev));
@@ -1030,37 +853,31 @@ QDF_STATUS mlo_disconnect(struct wlan_objmgr_vdev *vdev,
 	mlo_dev_ctx = vdev->mlo_dev_ctx;
 	if (mlo_dev_ctx)
 		sta_ctx = mlo_dev_ctx->sta_ctx;
+	if (sta_ctx) {
+		copied_conn_req_lock_acquire(sta_ctx);
+		if (sta_ctx->copied_conn_req) {
+			mlo_free_connect_ies(sta_ctx->copied_conn_req);
+			qdf_mem_free(sta_ctx->copied_conn_req);
+			sta_ctx->copied_conn_req = NULL;
+		}
+		copied_conn_req_lock_release(sta_ctx);
+	}
+
 	if (mlo_dev_ctx && wlan_vdev_mlme_is_mlo_vdev(vdev)) {
 		mlo_dev_lock_acquire(mlo_dev_ctx);
-		if (sta_ctx && sta_ctx->connect_req &&
-		    source != CM_INTERNAL_DISCONNECT) {
+		if (sta_ctx && sta_ctx->connect_req) {
 			mlo_free_connect_ies(sta_ctx->connect_req);
 			qdf_mem_free(sta_ctx->connect_req);
 			sta_ctx->connect_req = NULL;
 		}
 
-		status = mlo_validate_disconn_req(vdev, source,
-						  reason_code, bssid);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			mlo_debug("Connect in progress, deferring disconnect");
-			mlo_dev_lock_release(mlo_dev_ctx);
-			return status;
-		}
-
 		status = mlo_send_link_disconnect(mlo_dev_ctx, source,
 						  reason_code, bssid);
 		mlo_dev_lock_release(mlo_dev_ctx);
-		if (QDF_IS_STATUS_SUCCESS(status))
-			mlo_free_copied_conn_req(sta_ctx);
-
 		return status;
 	}
-	status = wlan_cm_disconnect(vdev, source,
-				    reason_code, NULL);
-	if (QDF_IS_STATUS_SUCCESS(status))
-		mlo_free_copied_conn_req(sta_ctx);
-
-	return status;
+	return wlan_cm_disconnect(vdev, source,
+				  reason_code, NULL);
 }
 
 QDF_STATUS mlo_sync_disconnect(struct wlan_objmgr_vdev *vdev,
@@ -1078,6 +895,16 @@ QDF_STATUS mlo_sync_disconnect(struct wlan_objmgr_vdev *vdev,
 	mlo_dev_ctx = vdev->mlo_dev_ctx;
 	if (mlo_dev_ctx)
 		sta_ctx = mlo_dev_ctx->sta_ctx;
+	if (sta_ctx) {
+		copied_conn_req_lock_acquire(sta_ctx);
+		if (sta_ctx->copied_conn_req) {
+			mlo_free_connect_ies(sta_ctx->copied_conn_req);
+			qdf_mem_free(sta_ctx->copied_conn_req);
+			sta_ctx->copied_conn_req = NULL;
+		}
+		copied_conn_req_lock_release(sta_ctx);
+	}
+
 	if (mlo_dev_ctx && wlan_vdev_mlme_is_mlo_vdev(vdev)) {
 		if (sta_ctx && sta_ctx->connect_req) {
 			mlo_free_connect_ies(sta_ctx->connect_req);
@@ -1087,17 +914,11 @@ QDF_STATUS mlo_sync_disconnect(struct wlan_objmgr_vdev *vdev,
 
 		status = mlo_send_link_disconnect_sync(mlo_dev_ctx, source,
 						       reason_code, bssid);
-		if (QDF_IS_STATUS_SUCCESS(status))
-			mlo_free_copied_conn_req(sta_ctx);
 
 		return status;
 	}
-	status = wlan_cm_disconnect_sync(vdev, source,
-					 reason_code);
-	if (QDF_IS_STATUS_SUCCESS(status))
-		mlo_free_copied_conn_req(sta_ctx);
-
-	return status;
+	return wlan_cm_disconnect_sync(vdev, source,
+				       reason_code);
 }
 
 /**
@@ -1239,8 +1060,7 @@ void mlo_sta_link_handle_pending_connect(struct wlan_objmgr_vdev *vdev)
 
 	if (sta_ctx->connect_req->ml_parnter_info.num_partner_links) {
 		partner_info = sta_ctx->connect_req->ml_parnter_info;
-		wlan_vdev_mlme_set_mlo_vdev(vdev);
-		wlan_vdev_mlme_clear_mlo_link_vdev(vdev);
+		wlan_vdev_mlme_feat_ext2_cap_set(vdev, WLAN_VDEV_FEXT2_MLO);
 		mlo_clear_connect_req_links_bmap(vdev);
 		mlo_update_connect_req_links(vdev, 1);
 		for (i = 0; i < partner_info.num_partner_links; i++) {
@@ -1250,8 +1070,11 @@ void mlo_sta_link_handle_pending_connect(struct wlan_objmgr_vdev *vdev)
 					&partner_link_info.link_addr);
 			if (tmp_vdev) {
 				mlo_update_connect_req_links(tmp_vdev, 1);
-				wlan_vdev_mlme_set_mlo_vdev(tmp_vdev);
-				wlan_vdev_mlme_set_mlo_link_vdev(tmp_vdev);
+				wlan_vdev_mlme_feat_ext2_cap_set(
+						tmp_vdev, WLAN_VDEV_FEXT2_MLO);
+				wlan_vdev_mlme_feat_ext2_cap_set(
+						tmp_vdev,
+						WLAN_VDEV_FEXT2_MLO_STA_LINK);
 				wlan_vdev_set_link_id(
 					tmp_vdev,
 					partner_link_info.link_id);
@@ -1282,8 +1105,6 @@ void mlo_sta_link_disconn_notify(struct wlan_objmgr_vdev *vdev,
 	if (mlo_is_mld_disconnected(vdev)) {
 		if (sta_ctx->connect_req) {
 			assoc_vdev = mlo_get_assoc_link_vdev(mlo_dev_ctx);
-			if (!assoc_vdev)
-				return;
 			mlo_sta_link_handle_pending_connect(assoc_vdev);
 		}
 	}
@@ -1761,7 +1582,13 @@ void mlo_internal_disconnect_links(struct wlan_objmgr_vdev *vdev)
 	}
 
 	if (sta_ctx) {
-		mlo_free_copied_conn_req(sta_ctx);
+		copied_conn_req_lock_acquire(sta_ctx);
+		if (sta_ctx->copied_conn_req) {
+			mlo_free_connect_ies(sta_ctx->copied_conn_req);
+			qdf_mem_free(sta_ctx->copied_conn_req);
+			sta_ctx->copied_conn_req = NULL;
+		}
+		copied_conn_req_lock_release(sta_ctx);
 	} else {
 		mlo_err("Invalid sta_ctx");
 		return;
@@ -1789,76 +1616,5 @@ void mlo_internal_disconnect_links(struct wlan_objmgr_vdev *vdev)
 	}
 
 	mlo_dev_lock_release(mlo_dev_ctx);
-}
-
-void mlo_sta_get_vdev_list(struct wlan_objmgr_vdev *vdev, uint16_t *vdev_count,
-			   struct wlan_objmgr_vdev **wlan_vdev_list)
-{
-	struct wlan_mlo_dev_context *dev_ctx;
-	int i;
-	QDF_STATUS status;
-
-	*vdev_count = 0;
-
-	if (!vdev || !vdev->mlo_dev_ctx) {
-		mlo_err("Invalid input");
-		return;
-	}
-
-	dev_ctx = vdev->mlo_dev_ctx;
-
-	mlo_dev_lock_acquire(dev_ctx);
-	*vdev_count = 0;
-	for (i = 0; i < QDF_ARRAY_SIZE(dev_ctx->wlan_vdev_list); i++) {
-		if (dev_ctx->wlan_vdev_list[i]) {
-			status =
-			wlan_objmgr_vdev_try_get_ref(dev_ctx->wlan_vdev_list[i],
-						     WLAN_MLO_MGR_ID);
-			if (QDF_IS_STATUS_ERROR(status))
-				break;
-			wlan_vdev_list[*vdev_count] =
-				dev_ctx->wlan_vdev_list[i];
-			(*vdev_count) += 1;
-		}
-	}
-	mlo_dev_lock_release(dev_ctx);
-}
-
-void mlo_set_keys_saved(struct wlan_objmgr_vdev *vdev,
-			struct qdf_mac_addr *mac_address, bool value)
-{
-	struct wlan_mlo_sta *sta_ctx;
-
-	if (!vdev || !vdev->mlo_dev_ctx)
-		return;
-
-	sta_ctx = vdev->mlo_dev_ctx->sta_ctx;
-	if (!sta_ctx)
-		return;
-
-	sta_ctx->key_mgmt[0].vdev_id = wlan_vdev_get_id(vdev);
-	sta_ctx->key_mgmt[0].keys_saved = value;
-	qdf_copy_macaddr(&sta_ctx->key_mgmt[0].link_mac_address,
-			 mac_address);
-}
-
-bool mlo_get_keys_saved(struct wlan_objmgr_vdev *vdev,
-			uint8_t *mac_address)
-{
-	struct wlan_mlo_sta *sta_ctx;
-
-	if (!vdev || !vdev->mlo_dev_ctx)
-		return false;
-
-	sta_ctx = vdev->mlo_dev_ctx->sta_ctx;
-	if (!sta_ctx)
-		return false;
-
-	if ((qdf_is_macaddr_equal(&sta_ctx->key_mgmt[0].link_mac_address,
-				  (struct qdf_mac_addr *)mac_address)) &&
-	     (wlan_vdev_get_id(vdev) == sta_ctx->key_mgmt[0].vdev_id))
-		return sta_ctx->key_mgmt[0].keys_saved;
-
-	return false;
 }
 #endif

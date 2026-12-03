@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -199,7 +198,7 @@ void ce_sendlist_init(struct ce_sendlist *sendlist);
  * ce_sendlist_buf_add() - Append a simple buffer (address/length) to a sendlist
  * @sendlist: Sendlist
  * @buffer: buffer
- * @nbytes: number of bytes to append
+ * @nbytes: numer of bytes to append
  * @flags: flags
  * @user_flags: user flags
  *
@@ -419,7 +418,7 @@ void ce_disable_any_copy_compl_intr_nolock(struct hif_softc *scn);
 void ce_enable_any_copy_compl_intr_nolock(struct hif_softc *scn);
 
 /* API to check if any of the copy engine pipes has
- * pending frames for processing
+ * pending frames for prcoessing
  */
 bool ce_get_rx_pending(struct hif_softc *scn);
 
@@ -501,7 +500,7 @@ void ce_ipa_get_resource(struct CE_handle *ce,
  * Micro controller needs
  *  - Copy engine source descriptor base address
  *  - Copy engine source descriptor size
- *  - PCI BAR address to access copy engine register
+ *  - PCI BAR address to access copy engine regiser
  *
  * Return: None
  */
@@ -592,11 +591,6 @@ struct ce_ops {
 			    int *num_shadow_registers_configured);
 	int (*ce_get_index_info)(struct hif_softc *scn, void *ce_state,
 				 struct ce_index *info);
-#ifdef CONFIG_SHADOW_V3
-	void (*ce_prepare_shadow_register_v3_cfg)(struct hif_softc *scn,
-			    struct pld_shadow_reg_v3_cfg **shadow_config,
-			    int *num_shadow_registers_configured);
-#endif
 };
 
 int hif_ce_bus_early_suspend(struct hif_softc *scn);

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -333,7 +333,7 @@ QDF_STATUS policy_mgr_update_connection_info(struct wlan_objmgr_psoc *psoc,
 					uint32_t vdev_id)
 {
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-	uint32_t conn_index = 0, ch_freq;
+	uint32_t conn_index = 0, ch_freq, cur_freq;
 	bool found = false;
 	struct policy_mgr_vdev_entry_info conn_table_entry;
 	enum policy_mgr_chain_mode chain_mask = POLICY_MGR_ONE_ONE;
@@ -363,7 +363,7 @@ QDF_STATUS policy_mgr_update_connection_info(struct wlan_objmgr_psoc *psoc,
 		/* err msg */
 		policy_mgr_err("can't find vdev_id %d in pm_conc_connection_list",
 			vdev_id);
-		return QDF_STATUS_NOT_INITIALIZED;
+		return status;
 	}
 	if (pm_ctx->wma_cbacks.wma_get_connection_info) {
 		status = pm_ctx->wma_cbacks.wma_get_connection_info(
@@ -379,6 +379,8 @@ QDF_STATUS policy_mgr_update_connection_info(struct wlan_objmgr_psoc *psoc,
 		policy_mgr_err("wma_get_connection_info is NULL");
 		return QDF_STATUS_E_FAILURE;
 	}
+
+	cur_freq = pm_conc_connection_list[conn_index].freq;
 
 	mode = policy_mgr_get_mode(conn_table_entry.type,
 					conn_table_entry.sub_type);
@@ -403,13 +405,16 @@ QDF_STATUS policy_mgr_update_connection_info(struct wlan_objmgr_psoc *psoc,
 			policy_mgr_get_bw(conn_table_entry.chan_width),
 			conn_table_entry.mac_id, chain_mask,
 			nss, vdev_id, true, true, conn_table_entry.ch_flagext);
-	policy_mgr_dump_current_concurrency(psoc);
 	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
-
 	/* do we need to change the HW mode */
 	policy_mgr_check_n_start_opportunistic_timer(psoc);
-	policy_mgr_handle_ml_sta_links_on_vdev_up_csa(psoc,
-				policy_mgr_get_qdf_mode_from_pm(mode), vdev_id);
+
+	if (policy_mgr_is_conc_sap_present_on_sta_freq(psoc, mode, cur_freq))
+		policy_mgr_update_indoor_concurrency(psoc, vdev_id, 0,
+						     SWITCH_WITH_CONCURRENCY);
+	else
+		policy_mgr_update_indoor_concurrency(psoc, vdev_id, cur_freq,
+						     SWITCH_WITHOUT_CONCURRENCY);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1332,7 +1337,7 @@ QDF_STATUS policy_mgr_next_actions(
 	case PM_DOWNGRADE:
 		/*
 		 * check if we have a beaconing entity that advertised 2x2
-		 * initially. If yes, update the beacon template & notify FW.
+		 * intially. If yes, update the beacon template & notify FW.
 		 */
 		status = policy_mgr_nss_update(psoc, POLICY_MGR_RX_NSS_1,
 					PM_NOP, POLICY_MGR_ANY, reason,
@@ -1341,7 +1346,7 @@ QDF_STATUS policy_mgr_next_actions(
 	case PM_UPGRADE:
 		/*
 		 * check if we have a beaconing entity that advertised 2x2
-		 * initially. If yes, update the beacon template & notify FW.
+		 * intially. If yes, update the beacon template & notify FW.
 		 */
 		status = policy_mgr_nss_update(psoc, POLICY_MGR_RX_NSS_2,
 					PM_NOP, POLICY_MGR_ANY, reason,
@@ -1449,11 +1454,6 @@ policy_mgr_handle_conc_multiport(struct wlan_objmgr_psoc *psoc,
 				 uint32_t request_id)
 {
 	QDF_STATUS status;
-	uint8_t num_cxn_del = 0;
-	struct policy_mgr_conc_connection_info info = {0};
-
-	policy_mgr_store_and_del_conn_info_by_vdev_id(psoc, session_id,
-						      &info, &num_cxn_del);
 
 	if (!policy_mgr_check_for_session_conc(psoc, session_id, ch_freq)) {
 		policy_mgr_err("Conc not allowed for the session %d",
@@ -1468,12 +1468,10 @@ policy_mgr_handle_conc_multiport(struct wlan_objmgr_psoc *psoc,
 	status = policy_mgr_current_connections_update(psoc, session_id,
 						       ch_freq, reason,
 						       request_id);
-	if (QDF_STATUS_E_FAILURE == status)
+	if (QDF_STATUS_E_FAILURE == status) {
 		policy_mgr_err("connections update failed");
-
-	if (num_cxn_del > 0)
-		policy_mgr_restore_deleted_conn_info(psoc, &info,
-						     num_cxn_del);
+		return status;
+	}
 
 	return status;
 }
@@ -1989,7 +1987,6 @@ void policy_mgr_nan_sap_post_enable_conc_check(struct wlan_objmgr_psoc *psoc)
 	struct policy_mgr_conc_connection_info *sap_info = NULL;
 	uint8_t i;
 	qdf_freq_t nan_freq_2g, nan_freq_5g;
-	QDF_STATUS status;
 
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx) {
@@ -1997,6 +1994,7 @@ void policy_mgr_nan_sap_post_enable_conc_check(struct wlan_objmgr_psoc *psoc)
 		return;
 	}
 
+	qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
 	for (i = 0; i < MAX_NUMBER_OF_CONC_CONNECTIONS; i++) {
 		if (pm_conc_connection_list[i].mode == PM_SAP_MODE &&
 		    pm_conc_connection_list[i].in_use) {
@@ -2004,6 +2002,8 @@ void policy_mgr_nan_sap_post_enable_conc_check(struct wlan_objmgr_psoc *psoc)
 			break;
 		}
 	}
+	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+
 	if (!sap_info)
 		return;
 	if (sap_info->freq == 0)
@@ -2020,12 +2020,8 @@ void policy_mgr_nan_sap_post_enable_conc_check(struct wlan_objmgr_psoc *psoc)
 
 	if (pm_ctx->hdd_cbacks.hdd_is_chan_switch_in_progress &&
 	    pm_ctx->hdd_cbacks.hdd_is_chan_switch_in_progress()) {
-		policy_mgr_debug("wait as channel switch is already in progress");
-		status = qdf_wait_single_event(
-					&pm_ctx->channel_switch_complete_evt,
-					CHANNEL_SWITCH_COMPLETE_TIMEOUT);
-		if (QDF_IS_STATUS_ERROR(status))
-			policy_mgr_err("wait for event failed, still continue with channel switch");
+		policy_mgr_debug("channel switch is already in progress");
+		return;
 	}
 
 	if (pm_ctx->hdd_cbacks.wlan_hdd_set_sap_csa_reason)
@@ -2124,12 +2120,8 @@ void policy_mgr_check_sap_restart(struct wlan_objmgr_psoc *psoc,
 
 	if (pm_ctx->hdd_cbacks.hdd_is_chan_switch_in_progress &&
 	    pm_ctx->hdd_cbacks.hdd_is_chan_switch_in_progress()) {
-		policy_mgr_debug("wait as channel switch is already in progress");
-		status =
-			qdf_wait_single_event(&pm_ctx->channel_switch_complete_evt,
-					      CHANNEL_SWITCH_COMPLETE_TIMEOUT);
-		if (QDF_IS_STATUS_ERROR(status))
-			policy_mgr_err("wait for event failed, still continue with channel switch");
+		policy_mgr_debug("channel switch is already in progress");
+		return;
 	}
 
 	if (!pm_ctx->hdd_cbacks.wlan_hdd_get_channel_for_sap_restart) {
@@ -2146,194 +2138,6 @@ void policy_mgr_check_sap_restart(struct wlan_objmgr_psoc *psoc,
 
 end:
 	pm_ctx->last_disconn_sta_freq = 0;
-}
-
-/**
- * policy_mgr_handle_sap_plus_go_force_scc() - Do SAP/GO force SCC
- * @psoc: soc object
- *
- * This function will check SAP/GO channel state and select channel
- * to avoid MCC, then do channel change on the second interface.
- *
- * Return: QDF_STATUS_SUCCESS if successfully handle the SAP/GO
- * force SCC.
- */
-static QDF_STATUS
-policy_mgr_handle_sap_plus_go_force_scc(struct wlan_objmgr_psoc *psoc)
-{
-	QDF_STATUS status = QDF_STATUS_E_INVAL;
-	uint8_t existing_vdev_id = WLAN_UMAC_VDEV_ID_MAX;
-	enum policy_mgr_con_mode existing_vdev_mode = PM_MAX_NUM_OF_MODE;
-	enum policy_mgr_con_mode vdev_con_mode;
-	uint32_t existing_ch_freq, chan_freq, intf_ch_freq;
-	enum phy_ch_width existing_ch_width;
-	uint8_t vdev_id;
-	struct policy_mgr_psoc_priv_obj *pm_ctx;
-	struct sta_ap_intf_check_work_ctx *work_info;
-	struct ch_params ch_params = {0};
-
-	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("Invalid Context");
-		return status;
-	}
-
-	work_info = pm_ctx->sta_ap_intf_check_work_info;
-	if (!work_info) {
-		policy_mgr_err("invalid work info");
-		return status;
-	}
-	if (work_info->sap_plus_go_force_scc.reason == CSA_REASON_UNKNOWN)
-		return status;
-
-	vdev_id = work_info->sap_plus_go_force_scc.initiator_vdev_id;
-	chan_freq = wlan_get_operation_chan_freq_vdev_id(pm_ctx->pdev, vdev_id);
-	vdev_con_mode = policy_mgr_convert_device_mode_to_qdf_type(
-			wlan_get_opmode_vdev_id(pm_ctx->pdev, vdev_id));
-
-	existing_vdev_id =
-		policy_mgr_fetch_existing_con_info(
-				psoc,
-				vdev_id,
-				chan_freq,
-				&existing_vdev_mode,
-				&existing_ch_freq, &existing_ch_width);
-	policy_mgr_debug("initiator vdev %d mode %d freq %d, existing vdev %d mode %d freq %d reason %d",
-			 vdev_id, vdev_con_mode, chan_freq, existing_vdev_id,
-			 existing_vdev_mode, existing_ch_freq,
-			 work_info->sap_plus_go_force_scc.reason);
-
-	if (existing_vdev_id == WLAN_UMAC_VDEV_ID_MAX)
-		goto force_scc_done;
-
-	if (!((vdev_con_mode == PM_P2P_GO_MODE &&
-	       existing_vdev_mode == PM_SAP_MODE) ||
-	      (vdev_con_mode == PM_SAP_MODE &&
-	       existing_vdev_mode == PM_P2P_GO_MODE)))
-		goto force_scc_done;
-
-	if (!pm_ctx->hdd_cbacks.wlan_check_cc_intf_cb)
-		goto force_scc_done;
-
-	intf_ch_freq = 0;
-	status = pm_ctx->hdd_cbacks.wlan_check_cc_intf_cb(psoc,
-							  existing_vdev_id,
-							  &intf_ch_freq);
-	policy_mgr_debug("vdev %d freq %d intf %d status %d",
-			 existing_vdev_id, existing_ch_freq,
-			 intf_ch_freq, status);
-	if (QDF_IS_STATUS_ERROR(status))
-		goto force_scc_done;
-	if (!intf_ch_freq || intf_ch_freq == existing_ch_freq)
-		goto force_scc_done;
-
-	ch_params.ch_width = existing_ch_width;
-	if (pm_ctx->hdd_cbacks.wlan_get_ap_prefer_conc_ch_params) {
-		status = pm_ctx->hdd_cbacks.wlan_get_ap_prefer_conc_ch_params(
-			psoc, existing_vdev_id, intf_ch_freq, &ch_params);
-		if (QDF_IS_STATUS_ERROR(status))
-			policy_mgr_debug("no candidate valid bw for vdev %d intf %d",
-					 existing_vdev_id, intf_ch_freq);
-	}
-
-	status = policy_mgr_valid_sap_conc_channel_check(
-		    psoc, &intf_ch_freq, existing_ch_freq, existing_vdev_id,
-		    &ch_params);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		policy_mgr_err("warning no candidate freq for vdev %d freq %d intf %d",
-			       existing_vdev_id, existing_ch_freq,
-			       intf_ch_freq);
-		goto force_scc_done;
-	}
-
-	if (pm_ctx->hdd_cbacks.wlan_hdd_set_sap_csa_reason)
-		pm_ctx->hdd_cbacks.wlan_hdd_set_sap_csa_reason(
-				psoc, existing_vdev_id,
-				work_info->sap_plus_go_force_scc.reason);
-
-	status = policy_mgr_change_sap_channel_with_csa(
-			psoc, existing_vdev_id, intf_ch_freq,
-			ch_params.ch_width, true);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		policy_mgr_err("warning sap/go vdev %d freq %d intf %d csa failed",
-			       existing_vdev_id, existing_ch_freq,
-			       intf_ch_freq);
-	}
-
-force_scc_done:
-	work_info->sap_plus_go_force_scc.reason = CSA_REASON_UNKNOWN;
-	work_info->sap_plus_go_force_scc.initiator_vdev_id =
-					WLAN_UMAC_VDEV_ID_MAX;
-	work_info->sap_plus_go_force_scc.responder_vdev_id =
-					WLAN_UMAC_VDEV_ID_MAX;
-
-	return status;
-}
-
-void
-policy_mgr_check_sap_go_force_scc(struct wlan_objmgr_psoc *psoc,
-				  struct wlan_objmgr_vdev *vdev,
-				  enum sap_csa_reason_code reason_code)
-{
-	uint8_t existing_vdev_id = WLAN_UMAC_VDEV_ID_MAX;
-	enum policy_mgr_con_mode existing_vdev_mode = PM_MAX_NUM_OF_MODE;
-	enum policy_mgr_con_mode vdev_con_mode;
-	uint32_t con_freq, chan_freq;
-	enum phy_ch_width ch_width;
-	uint8_t vdev_id;
-	struct policy_mgr_psoc_priv_obj *pm_ctx;
-	struct sta_ap_intf_check_work_ctx *work_info;
-
-	if (reason_code != CSA_REASON_GO_BSS_STARTED &&
-	    reason_code != CSA_REASON_USER_INITIATED)
-		return;
-
-	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("Invalid Context");
-		return;
-	}
-	if (!vdev) {
-		policy_mgr_err("vdev is null");
-		return;
-	}
-	vdev_id = wlan_vdev_get_id(vdev);
-	work_info = pm_ctx->sta_ap_intf_check_work_info;
-	if (!work_info) {
-		policy_mgr_err("invalid work info");
-		return;
-	}
-
-	chan_freq = wlan_get_operation_chan_freq(vdev);
-	vdev_con_mode = policy_mgr_convert_device_mode_to_qdf_type(
-			wlan_vdev_mlme_get_opmode(vdev));
-
-	existing_vdev_id =
-		policy_mgr_fetch_existing_con_info(psoc,
-						   vdev_id,
-						   chan_freq,
-						   &existing_vdev_mode,
-						   &con_freq, &ch_width);
-	if (existing_vdev_id == WLAN_UMAC_VDEV_ID_MAX)
-		return;
-
-	if (!((vdev_con_mode == PM_P2P_GO_MODE &&
-	       existing_vdev_mode == PM_SAP_MODE) ||
-	      (vdev_con_mode == PM_SAP_MODE &&
-	       existing_vdev_mode == PM_P2P_GO_MODE)))
-		return;
-
-	work_info->sap_plus_go_force_scc.reason = reason_code;
-	work_info->sap_plus_go_force_scc.initiator_vdev_id = vdev_id;
-	work_info->sap_plus_go_force_scc.responder_vdev_id = existing_vdev_id;
-
-	policy_mgr_debug("initiator vdev %d freq %d, existing vdev %d freq %d reason %d",
-			 vdev_id, chan_freq, existing_vdev_id,
-			 con_freq, reason_code);
-
-	if (!qdf_delayed_work_start(&pm_ctx->sta_ap_intf_check_work,
-				    WAIT_BEFORE_GO_FORCESCC_RESTART))
-		policy_mgr_debug("change interface request already queued");
 }
 
 static void __policy_mgr_check_sta_ap_concurrent_ch_intf(
@@ -2356,9 +2160,8 @@ static void __policy_mgr_check_sta_ap_concurrent_ch_intf(
 	 * valid in case of GO+GO force scc only. So, for valid vdev id move
 	 * first GO to newly formed GO channel.
 	 */
-	policy_mgr_debug("p2p go vdev id: %d csa reason: %d",
-			 work_info->go_plus_go_force_scc.vdev_id,
-			 work_info->sap_plus_go_force_scc.reason);
+	policy_mgr_debug("p2p go vdev id: %d",
+			 work_info->go_plus_go_force_scc.vdev_id);
 	if (pm_ctx->sta_ap_intf_check_work_info->go_plus_go_force_scc.vdev_id <
 	    WLAN_UMAC_VDEV_ID_MAX) {
 		policy_mgr_do_go_plus_go_force_scc(
@@ -2366,14 +2169,6 @@ static void __policy_mgr_check_sta_ap_concurrent_ch_intf(
 			work_info->go_plus_go_force_scc.ch_freq,
 			work_info->go_plus_go_force_scc.ch_width);
 		work_info->go_plus_go_force_scc.vdev_id = WLAN_UMAC_VDEV_ID_MAX;
-		goto end;
-	}
-	/*
-	 * Check if force scc is required for GO + SAP case.
-	 */
-	if (pm_ctx->sta_ap_intf_check_work_info->sap_plus_go_force_scc.reason !=
-	    CSA_REASON_UNKNOWN) {
-		status = policy_mgr_handle_sap_plus_go_force_scc(pm_ctx->psoc);
 		goto end;
 	}
 
@@ -2476,8 +2271,8 @@ static bool policy_mgr_valid_sta_channel_check(struct wlan_objmgr_psoc *psoc,
 
 	if ((wlan_reg_is_dfs_for_freq(pm_ctx->pdev, sta_ch_freq) &&
 	     !sta_sap_scc_on_dfs_chan) ||
-	    wlan_reg_is_passive_or_disable_for_pwrmode(
-	    pm_ctx->pdev, sta_ch_freq, REG_CURRENT_PWR_MODE) ||
+	    wlan_reg_is_passive_or_disable_for_freq(
+	    pm_ctx->pdev, sta_ch_freq) ||
 	    (wlan_reg_is_freq_indoor(pm_ctx->pdev, sta_ch_freq) &&
 	    !sta_sap_scc_on_indoor_channel) ||
 	    !policy_mgr_is_safe_channel(psoc, sta_ch_freq)) {
@@ -2601,18 +2396,13 @@ policy_mgr_valid_sap_conc_channel_check(struct wlan_objmgr_psoc *psoc,
 		find_alternate = true;
 		policymgr_nofl_debug("sap not capable of DFS SCC on con ch_freq %d",
 				     ch_freq);
-	} else if (wlan_reg_is_disable_for_pwrmode(pm_ctx->pdev, ch_freq,
-						   REG_CURRENT_PWR_MODE)) {
+	} else if (wlan_reg_is_disable_for_freq(pm_ctx->pdev, ch_freq)) {
 		find_alternate = true;
 		policymgr_nofl_debug("sap not capable on disabled con ch_freq %d",
 				     ch_freq);
 	} else if (con_mode == PM_P2P_GO_MODE &&
-		   wlan_reg_is_passive_or_disable_for_pwrmode(
-						pm_ctx->pdev,
-						ch_freq,
-						REG_CURRENT_PWR_MODE) &&
-		   !(policy_mgr_is_go_scc_strict(psoc) &&
-		     (!is_sta_sap_scc || sta_sap_scc_on_dfs_chan))) {
+		   wlan_reg_is_passive_or_disable_for_freq(pm_ctx->pdev,
+							   ch_freq)) {
 		find_alternate = true;
 		policymgr_nofl_debug("Go not capable on dfs/disabled con ch_freq %d",
 				     ch_freq);
@@ -2802,9 +2592,20 @@ sap_restart:
 	}
 }
 
-bool policy_mgr_check_bw_with_unsafe_chan_freq(struct wlan_objmgr_psoc *psoc,
-					       qdf_freq_t center_freq,
-					       enum phy_ch_width ch_width)
+/**
+ * policy_mgr_check_bw_with_unsafe_chan_freq() - valid SAP channel bw against
+ *						 unsafe channel list
+ * @psoc: PSOC object information
+ * @center_freq: SAP channel center frequency
+ * @ch_width: SAP channel width
+ *
+ * Return: true if no unsafe channel fall in SAP channel bandwidth range,
+ *	   false otherwise
+ */
+static bool
+policy_mgr_check_bw_with_unsafe_chan_freq(struct wlan_objmgr_psoc *psoc,
+					  qdf_freq_t center_freq,
+					  enum phy_ch_width ch_width)
 {
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 	uint32_t freq_start, freq_end, bw, i, unsafe_chan_freq;
@@ -2849,12 +2650,11 @@ bool policy_mgr_check_bw_with_unsafe_chan_freq(struct wlan_objmgr_psoc *psoc,
  *
  * Invoke the callback function to change SAP channel using (E)CSA
  *
- * Return: QDF_STATUS_SUCCESS for success
+ * Return: None
  */
-QDF_STATUS
-policy_mgr_change_sap_channel_with_csa(struct wlan_objmgr_psoc *psoc,
-				       uint8_t vdev_id, uint32_t ch_freq,
-				       uint32_t ch_width, bool forced)
+void policy_mgr_change_sap_channel_with_csa(struct wlan_objmgr_psoc *psoc,
+					    uint8_t vdev_id, uint32_t ch_freq,
+					    uint32_t ch_width, bool forced)
 {
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 	struct ch_params ch_params = {0};
@@ -2863,7 +2663,7 @@ policy_mgr_change_sap_channel_with_csa(struct wlan_objmgr_psoc *psoc,
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx) {
 		policy_mgr_err("Invalid context");
-		return QDF_STATUS_E_INVAL;
+		return;
 	}
 	if (pm_ctx->hdd_cbacks.wlan_get_ap_prefer_conc_ch_params) {
 		ch_params.ch_width = ch_width;
@@ -2883,16 +2683,9 @@ policy_mgr_change_sap_channel_with_csa(struct wlan_objmgr_psoc *psoc,
 
 	if (pm_ctx->hdd_cbacks.sap_restart_chan_switch_cb) {
 		policy_mgr_info("SAP change change without restart");
-		status = pm_ctx->hdd_cbacks.sap_restart_chan_switch_cb(psoc,
-								       vdev_id,
-								       ch_freq,
-								       ch_width,
-								       forced);
-	} else {
-		status = QDF_STATUS_E_INVAL;
+		pm_ctx->hdd_cbacks.sap_restart_chan_switch_cb(psoc,
+				vdev_id, ch_freq, ch_width, forced);
 	}
-
-	return status;
 }
 #endif /* FEATURE_WLAN_MCC_TO_SCC_SWITCH */
 
@@ -3000,14 +2793,6 @@ QDF_STATUS policy_mgr_reset_connection_update(struct wlan_objmgr_psoc *psoc)
 	}
 
 	return QDF_STATUS_SUCCESS;
-}
-
-void policy_mgr_reset_hw_mode_change(struct wlan_objmgr_psoc *psoc)
-{
-	policy_mgr_err("Clear hw mode change and connection update evt");
-	policy_mgr_set_hw_mode_change_in_progress(
-			psoc, POLICY_MGR_HW_MODE_NOT_IN_PROGRESS);
-	policy_mgr_reset_connection_update(psoc);
 }
 
 QDF_STATUS policy_mgr_set_connection_update(struct wlan_objmgr_psoc *psoc)

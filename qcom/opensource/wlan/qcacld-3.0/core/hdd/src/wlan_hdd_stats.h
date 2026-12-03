@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -28,19 +28,14 @@
 #define WLAN_HDD_STATS_H
 
 #include "wlan_hdd_main.h"
-#ifdef WLAN_FEATURE_11BE_MLO
-#include "wlan_mlo_mgr_cmn.h"
-#endif
 
 #define INVALID_MCS_IDX 255
-#define MAX_HT_MCS_IDX 8
-#define MAX_VHT_MCS_IDX 10
 
 #define DATA_RATE_11AC_MCS_MASK    0x03
 
 #ifdef FEATURE_CLUB_LL_STATS_AND_GET_STATION
 /* LL stats get request time out value */
-#define WLAN_WAIT_TIME_LL_STATS 3300
+#define WLAN_WAIT_TIME_LL_STATS 2000
 #else
 #define WLAN_WAIT_TIME_LL_STATS 800
 #endif
@@ -400,21 +395,14 @@ wlan_hdd_cfg80211_stats_ext2_callback(hdd_handle_t hdd_handle,
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 /**
  * wlan_hdd_cfg80211_roam_events_callback() - roam_events_callback
- * @hdd_handle: opaque handle to the hdd context
- * @idx: TLV index in roam stats event
  * @roam_stats: roam events stats
+ * @idx: TLV index in roam stats event
  *
  * Return: void
  */
 void
-wlan_hdd_cfg80211_roam_events_callback(hdd_handle_t hdd_handle, uint8_t idx,
-				       struct roam_stats_event *roam_stats);
-#else
-static inline void
-wlan_hdd_cfg80211_roam_events_callback(hdd_handle_t hdd_handle, uint8_t idx,
-				       struct roam_stats_event *roam_stats)
-{
-}
+wlan_hdd_cfg80211_roam_events_callback(struct roam_stats_event *roam_stats,
+				       uint8_t idx);
 #endif /* End of WLAN_FEATURE_ROAM_OFFLOAD */
 
 /**
@@ -488,27 +476,6 @@ int wlan_hdd_get_linkspeed_for_peermac(struct hdd_adapter *adapter,
  *         On error, error number will be returned.
  */
 int wlan_hdd_get_link_speed(struct hdd_adapter *adapter, uint32_t *link_speed);
-
-#ifdef FEATURE_RX_LINKSPEED_ROAM_TRIGGER
-/**
- * wlan_hdd_get_peer_rx_rate_stats() - STA gets rx rate stats
- * @adapter: adapter upon which the measurement is requested
- *
- * STA gets rx rate stats through using the existed API
- * cdp_host_get_peer_stats. The reason that we make this
- * function is to avoid being disrupted by the flag
- * "get_station_fw_request_needed"
- *
- * Return: void
- */
-void
-wlan_hdd_get_peer_rx_rate_stats(struct hdd_adapter *adapter);
-#else
-static inline void
-wlan_hdd_get_peer_rx_rate_stats(struct hdd_adapter *adapter)
-{
-}
-#endif
 
 /**
  * wlan_hdd_get_station_stats() - Get station statistics
@@ -593,35 +560,6 @@ int wlan_hdd_get_temperature(struct hdd_adapter *adapter, int *temperature);
  * Return: none
  */
 void wlan_hdd_display_txrx_stats(struct hdd_context *hdd_ctx);
-
-/**
- * hdd_get_max_tx_bitrate() - Get the max tx bitrate of the AP
- * @hdd_ctx: hdd context
- * @adapter: hostapd interface
- *
- * THis function gets the MAX supported rate by AP and cache
- * it into connection info structure
- *
- * Return: None
- */
-void hdd_get_max_tx_bitrate(struct hdd_context *hdd_ctx,
-			    struct hdd_adapter *adapter);
-
-#ifdef TX_MULTIQ_PER_AC
-/**
- * wlan_hdd_display_tx_multiq_stats() - display Tx multi queue stats
- * @context: hdd context
- * @vdev_id: vdev id
- *
- * Return: none
- */
-void wlan_hdd_display_tx_multiq_stats(hdd_cb_handle context, uint8_t vdev_id);
-#else
-static inline
-void wlan_hdd_display_tx_multiq_stats(hdd_cb_handle context, uint8_t vdev_id)
-{
-}
-#endif
 
 /**
  * hdd_report_max_rate() - Fill the max rate stats in the station info structure

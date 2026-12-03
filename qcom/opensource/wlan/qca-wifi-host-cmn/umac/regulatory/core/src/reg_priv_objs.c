@@ -84,12 +84,33 @@ reg_set_5dot9_ghz_chan_in_master_mode(struct wlan_regulatory_psoc_priv_obj
 {
 	soc_reg_obj->enable_5dot9_ghz_chan_in_master_mode = false;
 }
+
+static void
+reg_init_indoor_channel_list(struct wlan_regulatory_pdev_priv_obj
+			     *pdev_priv_obj)
+{
+	struct indoor_concurrency_list *list;
+	uint8_t i;
+
+	list = pdev_priv_obj->indoor_list;
+	for (i = 0; i < MAX_INDOOR_LIST_SIZE; i++, list++) {
+		list->freq = 0;
+		list->vdev_id = INVALID_VDEV_ID;
+		list->chan_range = NULL;
+	}
+}
 #else
 static void
 reg_set_5dot9_ghz_chan_in_master_mode(struct wlan_regulatory_psoc_priv_obj
 				      *soc_reg_obj)
 {
 	soc_reg_obj->enable_5dot9_ghz_chan_in_master_mode = true;
+}
+
+static void
+reg_init_indoor_channel_list(struct wlan_regulatory_pdev_priv_obj
+			     *pdev_priv_obj)
+{
 }
 #endif
 
@@ -126,7 +147,6 @@ QDF_STATUS wlan_regulatory_psoc_obj_created_notification(
 	soc_reg_obj->retain_nol_across_regdmn_update = false;
 	soc_reg_obj->is_ext_tpc_supported = false;
 	soc_reg_obj->sta_sap_scc_on_indoor_channel = true;
-	soc_reg_obj->set_fcc_channel = false;
 
 	for (i = 0; i < MAX_STA_VDEV_CNT; i++)
 		soc_reg_obj->vdev_ids_11d[i] = INVALID_VDEV_ID;
@@ -241,7 +261,7 @@ reg_init_def_client_type(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
 static void
 reg_init_6g_vars(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
 {
-	reg_set_ap_pwr_type(pdev_priv_obj);
+	pdev_priv_obj->reg_cur_6g_ap_pwr_type = REG_INDOOR_AP;
 	pdev_priv_obj->reg_rnr_tpe_usable = false;
 	pdev_priv_obj->reg_unspecified_ap_usable = false;
 	reg_init_def_client_type(pdev_priv_obj);
@@ -273,14 +293,6 @@ reg_init_afc_vars(struct wlan_objmgr_psoc *psoc,
 	pdev_priv_obj->is_reg_noaction_on_afc_pwr_evt =
 			cfg_get(psoc, CFG_OL_AFC_REG_NO_ACTION);
 }
-
-static inline void
-reg_set_pdev_afc_dev_type(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj,
-			  struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj)
-{
-	pdev_priv_obj->reg_afc_dev_deployment_type =
-		psoc_priv_obj->reg_afc_dev_type;
-}
 #else
 static inline void
 reg_create_afc_cb_spinlock(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
@@ -295,12 +307,6 @@ reg_destroy_afc_cb_spinlock(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
 static void
 reg_init_afc_vars(struct wlan_objmgr_psoc *psoc,
 		  struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
-{
-}
-
-static inline void
-reg_set_pdev_afc_dev_type(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj,
-			  struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj)
 {
 }
 #endif
@@ -343,13 +349,10 @@ QDF_STATUS wlan_regulatory_pdev_obj_created_notification(
 
 	pdev_priv_obj->pdev_ptr = pdev;
 	pdev_priv_obj->dfs_enabled = psoc_priv_obj->dfs_enabled;
-	pdev_priv_obj->set_fcc_channel = psoc_priv_obj->set_fcc_channel;
+	pdev_priv_obj->set_fcc_channel = false;
 	pdev_priv_obj->band_capability = psoc_priv_obj->band_capability;
 	pdev_priv_obj->indoor_chan_enabled =
 		psoc_priv_obj->indoor_chan_enabled;
-
-	reg_set_pdev_afc_dev_type(pdev_priv_obj, psoc_priv_obj);
-
 	pdev_priv_obj->en_chan_144 = true;
 	reg_reset_unii_5g_bitmap(pdev_priv_obj);
 
@@ -399,6 +402,8 @@ QDF_STATUS wlan_regulatory_pdev_obj_created_notification(
 	reg_save_reg_rules_to_pdev(psoc_reg_rules, pdev_priv_obj);
 	pdev_priv_obj->chan_list_recvd =
 		psoc_priv_obj->chan_list_recvd[phy_id];
+
+	reg_init_indoor_channel_list(pdev_priv_obj);
 
 	status = wlan_objmgr_pdev_component_obj_attach(
 			pdev, WLAN_UMAC_COMP_REGULATORY, pdev_priv_obj,

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -93,7 +93,7 @@ enum mlmmsgtype {
 
 #define LIM_DECRYPT_ICV_FAIL    1
 
-/* / Definitions to distinguish between Association/Reassociaton */
+/* / Definitions to distinquish between Association/Reassociaton */
 #define LIM_ASSOC    0
 #define LIM_REASSOC  1
 
@@ -238,12 +238,9 @@ typedef struct sLimMlmAssocInd {
 	uint8_t max_supp_idx;
 	uint8_t max_ext_idx;
 	uint8_t max_mcs_idx;
-	uint8_t max_real_mcs_idx;
 	uint8_t rx_mcs_map;
 	uint8_t tx_mcs_map;
 	uint8_t ecsa_capable;
-	uint32_t ext_cap;
-	uint8_t supported_band;
 
 	tDot11fIEHTCaps ht_caps;
 	tDot11fIEVHTCaps vht_caps;
@@ -388,64 +385,10 @@ void lim_set_cfg_protection(struct mac_context *mac, struct pe_session *pesessio
 /* Function to Initialize MLM state machine on STA */
 QDF_STATUS lim_init_mlm(struct mac_context *);
 
-/**
- * struct pasn_peer_delete_msg  - PASN peer delete request message
- * @message_type: Message type
- * @length: message length
- * @vdev_id: Vdev id
- */
-struct pasn_peer_delete_msg {
-	uint16_t message_type;
-	uint16_t length;
-	uint8_t vdev_id;
-};
-
-#if defined(WIFI_POS_CONVERGED) && defined(WLAN_FEATURE_RTT_11AZ_SUPPORT)
-/**
- * lim_process_pasn_delete_all_peers() - Process delete all PASN peers
- * request
- * @mac: Pointer to mac address
- * @msg: Peer delete message
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-lim_process_pasn_delete_all_peers(struct mac_context *mac,
-				  struct pasn_peer_delete_msg *msg);
-#else
-static inline QDF_STATUS
-lim_process_pasn_delete_all_peers(struct mac_context *mac,
-				  struct pasn_peer_delete_msg *msg)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
 /* Function to cleanup MLM state machine */
 void lim_cleanup_mlm(struct mac_context *);
 
 /* Management frame handling functions */
-
-#ifdef WLAN_FEATURE_11BE
-/**
- * lim_process_beacon_eht() - process beacon 11be IE
- * @mac_ctx: global mac context
- * @session: pe session
- * @bcn_ptr: pointer to tSchBeaconStruct
- *
- * Return none
- */
-void lim_process_beacon_eht(struct mac_context *mac_ctx,
-			    struct pe_session *session,
-			    tSchBeaconStruct *bcn_ptr);
-#else
-static inline
-void lim_process_beacon_eht(struct mac_context *mac_ctx,
-			    struct pe_session *session,
-			    tSchBeaconStruct *bcn_ptr)
-{
-}
-#endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
 /**
@@ -581,6 +524,7 @@ QDF_STATUS lim_send_mlm_assoc_ind(struct mac_context *mac,
 				  tpDphHashNode sta,
 				  struct pe_session *pe_session);
 
+#define ASSOC_FRAME_LEN 0
 /**
  * lim_process_assoc_rsp_frame() - Processes assoc response
  * @mac_ctx:              Pointer to Global MAC structure
@@ -938,16 +882,6 @@ void lim_process_tdls_del_sta_rsp(struct mac_context *mac_ctx,
  */
 void lim_update_tdls_set_state_for_fw(struct pe_session *session_entry,
 				      bool value);
-
-/**
- * lim_update_tdls_2g_bw() - Update TDLS peer bw to fw
- *
- * @session_entry - PE sessions
- *
- * Return: void
- */
-void lim_update_tdls_2g_bw(struct pe_session *session);
-
 #else
 static inline QDF_STATUS lim_delete_tdls_peers(struct mac_context *mac_ctx,
 						struct pe_session *session_entry)
@@ -962,10 +896,6 @@ static inline void lim_init_tdls_data(struct mac_context *mac,
 
 static inline void lim_update_tdls_set_state_for_fw(struct pe_session
 						    *session_entry, bool value)
-{
-}
-
-static inline void lim_update_tdls_2g_bw(struct pe_session *session)
 {
 }
 #endif
@@ -1334,6 +1264,7 @@ typedef enum sHalBitVal         /* For Bit operations */
  * @amsdu_support: amsdu in ampdu support
  * @is_wep: protected bit in fc
  * @calc_buff_size: Calculated buf size from peer and self capabilities
+ * @bssid: peer BSSID
  *
  * This function is called when ADDBA request is successful. ADDBA response is
  * setup by calling addba_response_setup API and frame is then sent out OTA.
@@ -1345,7 +1276,8 @@ QDF_STATUS lim_send_addba_response_frame(struct mac_context *mac_ctx,
 					 struct pe_session *session,
 					 uint8_t addba_extn_present,
 					 uint8_t amsdu_support, uint8_t is_wep,
-					 uint16_t calc_buff_size);
+					 uint16_t calc_buff_size,
+					 tSirMacAddr bssid);
 
 /**
  * lim_send_delba_action_frame() - Send delba to peer
@@ -1492,35 +1424,8 @@ void lim_process_mlm_start_req(struct mac_context *mac_ctx,
 void lim_process_mlm_join_req(struct mac_context *mac_ctx,
 			      tLimMlmJoinReq *mlm_join_req);
 
-#if defined(WIFI_POS_CONVERGED) && defined(WLAN_FEATURE_RTT_11AZ_SUPPORT)
-/**
- * lim_pasn_peer_del_all_resp_vdev_delete_resume() - Delete all PASN peers is
- * complete resume vdev delete.
- * @mac: Mac context pointer
- * @vdev: Vdev object pointer
- *
- * Return: None
- */
-void
-lim_pasn_peer_del_all_resp_vdev_delete_resume(struct mac_context *mac,
-					      struct wlan_objmgr_vdev *vdev);
-#else
-static inline void
-lim_pasn_peer_del_all_resp_vdev_delete_resume(struct mac_context *mac,
-					      struct wlan_objmgr_vdev *vdev)
-{}
-#endif
-
-/**
- * lim_send_peer_create_resp() -  Send peer create response
- * @mac:     Pointer to MAC context
- * @vdev_id: vdev id
- * @status:  Status of peer create
- * @peer_mac: Peer mac address
- */
 void lim_send_peer_create_resp(struct mac_context *mac, uint8_t vdev_id,
 			       QDF_STATUS status, uint8_t *peer_mac);
-
 /*
  * lim_process_mlm_deauth_req() - This function is called to process
  * MLM_DEAUTH_REQ message from SME
@@ -1553,7 +1458,6 @@ QDF_STATUS lim_sta_mlme_vdev_disconnect_bss(struct vdev_mlme_obj *vdev_mlme,
  * lim_process_assoc_req_frame()
  * @mac_ctx: pointer to Global MAC structure
  * @session: pointer to pe session entry
- * @assoc_req: pointer to ASSOC/REASSOC Request frame
  * @sta_ds: station dph entry
  * @assoc_req_copied: boolean to indicate if assoc req was copied to tmp above
  *
@@ -1563,7 +1467,6 @@ QDF_STATUS lim_sta_mlme_vdev_disconnect_bss(struct vdev_mlme_obj *vdev_mlme,
  */
 void lim_process_assoc_cleanup(struct mac_context *mac_ctx,
 			       struct pe_session *session,
-			       tpSirAssocReq assoc_req,
 			       tpDphHashNode sta_ds,
 			       bool assoc_req_copied);
 

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -124,38 +124,6 @@ ucfg_cm_update_session_assoc_ie(struct wlan_objmgr_psoc *psoc,
 }
 
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
-#ifdef FEATURE_RX_LINKSPEED_ROAM_TRIGGER
-/**
- * ucfg_cm_roam_link_speed_update() - Update link speed state for roaming
- * @psoc: psoc pointer
- * @vdev_id: vdev id
- * @is_link_speed_good: true means link speed good, false means bad
- *
- * Return: QDF_STATUS
- */
-static inline
-void ucfg_cm_roam_link_speed_update(struct wlan_objmgr_psoc *psoc,
-				    uint8_t vdev_id,
-				    bool is_link_speed_good)
-{
-	wlan_cm_roam_link_speed_update(psoc,
-				       vdev_id,
-				       is_link_speed_good);
-}
-
-/**
- * ucfg_mlme_is_linkspeed_roam_trigger_supported() - Get roam linkspeed check
- * @psoc: pointer to psoc object
- *
- * Return: bool, true: Linkspeed check for low rssi roaming supported
- */
-static inline bool
-ucfg_cm_is_linkspeed_roam_trigger_supported(struct wlan_objmgr_psoc *psoc)
-{
-	return wlan_cm_is_linkspeed_roam_trigger_supported(psoc);
-}
-#endif
-
 static inline QDF_STATUS
 ucfg_cm_update_roam_scan_scheme_bitmap(struct wlan_objmgr_psoc *psoc,
 				       uint8_t vdev_id,
@@ -354,6 +322,66 @@ void ucfg_cm_reset_key(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id);
 QDF_STATUS
 ucfg_cm_roam_send_rt_stats_config(struct wlan_objmgr_pdev *pdev,
 				  uint8_t vdev_id, uint8_t param_value);
+
+/**
+ * ucfg_cm_roam_send_ho_delay_config() - Send the HO delay value to Firmware
+ * @pdev: Pointer to pdev
+ * @vdev_id: vdev id
+ * @param_value: Value will be from range 20 to 1000 in msec.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_cm_roam_send_ho_delay_config(struct wlan_objmgr_pdev *pdev,
+				  uint8_t vdev_id, uint16_t param_value);
+
+/**
+ * ucfg_cm_exclude_rm_partial_scan_freq() - Exclude the channels in roam full
+ * scan that are already scanned as part of partial scan.
+ * @pdev: Pointer to pdev
+ * @vdev_id: vdev id
+ * @param_value: Include/exclude the partial scan channel in roam full scan
+ * 1 - Exclude
+ * 0 - Include
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_cm_exclude_rm_partial_scan_freq(struct wlan_objmgr_pdev *pdev,
+				     uint8_t vdev_id, uint8_t param_value);
+
+/**
+ * ucfg_cm_roam_full_scan_6ghz_on_disc() - Include the 6 GHz channels in roam
+ * full scan only on prior discovery of any 6 GHz support in the environment.
+ * @pdev: Pointer to pdev
+ * @vdev_id: vdev id
+ * @param_value: Include the 6 GHz channels in roam full scan:
+ * 1 - Include only on prior discovery of any 6 GHz support in the environment
+ * 0 - Include all the supported 6 GHz channels by default
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_cm_roam_full_scan_6ghz_on_disc(struct wlan_objmgr_pdev *pdev,
+					       uint8_t vdev_id,
+					       uint8_t param_value);
+
+/**
+ * ucfg_cm_set_roam_scan_high_rssi_offset() - Set the delta change in high RSSI
+ * at which roam scan is triggered in 2.4/5 GHz.
+ * @psoc: Pointer to psoc object
+ * @vdev_id: vdev id
+ * @param_value: Set the High RSSI delta for roam scan trigger
+ * 0    - Disable
+ * 1-16 - Set an offset value in this range
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+ucfg_cm_set_roam_scan_high_rssi_offset(struct wlan_objmgr_psoc *psoc,
+				       uint8_t vdev_id, uint8_t param_value)
+{
+	return cm_set_roam_scan_high_rssi_offset(psoc, vdev_id, param_value);
+}
 #else
 static inline void
 ucfg_cm_reset_key(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id) {}
@@ -364,53 +392,34 @@ ucfg_cm_roam_send_rt_stats_config(struct wlan_objmgr_pdev *pdev,
 {
 	return QDF_STATUS_SUCCESS;
 }
+
+static inline QDF_STATUS
+ucfg_cm_roam_send_ho_delay_config(struct wlan_objmgr_pdev *pdev,
+				  uint8_t vdev_id, uint16_t param_value)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_cm_exclude_rm_partial_scan_freq(struct wlan_objmgr_pdev *pdev,
+				     uint8_t vdev_id, uint8_t param_value)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_cm_roam_full_scan_6ghz_on_disc(struct wlan_objmgr_pdev *pdev,
+				    uint8_t vdev_id, uint8_t param_value)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_cm_set_roam_scan_high_rssi_offset(struct wlan_objmgr_psoc *psoc,
+				       uint8_t vdev_id, uint8_t param_value)
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif /* WLAN_FEATURE_ROAM_OFFLOAD */
 
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-/**
- * ucfg_cm_roam_send_vendor_handoff_param_req() - send vendor handoff params
- * command request to FW
- * @pdev: Pointer to pdev
- * @vdev_id: vdev id
- * @param_id: Vendor Control Param ID from
- * enum WMI_ROAM_GET_VENDOR_CONTROL_PARAM_ID
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-ucfg_cm_roam_send_vendor_handoff_param_req(struct wlan_objmgr_psoc *psoc,
-					   uint8_t vdev_id, uint32_t param_id,
-					   void *vendor_handoff_context);
-
-/**
- * ucfg_cm_roam_is_vendor_handoff_control_enable() - check whether vendor
- * handoff control feature is enable or not in driver
- * @psoc: psoc pointer
- *
- * Return: true if feature supports
- */
-bool
-ucfg_cm_roam_is_vendor_handoff_control_enable(struct wlan_objmgr_psoc *psoc);
-#else
-static inline bool
-ucfg_cm_roam_is_vendor_handoff_control_enable(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
-#endif
-
-/**
- * ucfg_cm_get_sae_auth_ta() - Get SAE auth tx address
- * @vdev_id: Vdev id
- * @sae_auth_ta: SAE auth tx address
- *
- * Return: QDF_STATUS
- */
-static inline QDF_STATUS
-ucfg_cm_get_sae_auth_ta(struct wlan_objmgr_pdev *pdev,
-			uint8_t vdev_id,
-			struct qdf_mac_addr *sae_auth_ta)
-{
-	return wlan_cm_get_sae_auth_ta(pdev, vdev_id, sae_auth_ta);
-}
 #endif /* _WLAN_CM_ROAM_UCFG_API_H_ */

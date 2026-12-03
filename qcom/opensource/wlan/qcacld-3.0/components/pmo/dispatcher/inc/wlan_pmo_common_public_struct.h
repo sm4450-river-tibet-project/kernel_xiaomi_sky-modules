@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -20,7 +20,7 @@
  * DOC: Declare various struct, macros which are common for
  * various pmo related features.
  *
- * Note: This file shall not contain public API's prototype/declarations.
+ * Note: This file shall not contain public API's prototype/declartions.
  *
  */
 
@@ -54,6 +54,8 @@
 
 #define MAX_MC_IP_ADDR 10
 #define IGMP_QUERY_ADDRESS 0x10000e0
+
+#define WOW_LARGE_RX_RTPM_DELAY 1200
 
 /**
  * enum pmo_vdev_param_id: tell vdev param id
@@ -175,13 +177,13 @@ enum powersave_mode {
  * @PMO_SUSPEND_NONE: Does not support suspend
  * @PMO_SUSPEND_LEGENCY: Legency PDEV suspend mode
  * @PMO_SUSPEND_WOW: WoW suspend mode
- * @PMO_SUSPEND_SHUTDOWN: Shutdown suspend mode. Shutdown while suspend
+ * @PMO_FULL_POWER_DOWN: Full power down while suspend
  */
 enum pmo_suspend_mode {
 	PMO_SUSPEND_NONE = 0,
 	PMO_SUSPEND_LEGENCY,
 	PMO_SUSPEND_WOW,
-	PMO_SUSPEND_SHUTDOWN
+	PMO_FULL_POWER_DOWN
 };
 
 #define PMO_TARGET_SUSPEND_TIMEOUT   (4000)
@@ -380,6 +382,14 @@ struct pmo_icmp_offload {
  * @disconnect_sap_tdls_in_wow: sap/p2p_go disconnect or teardown tdls link
  * @is_icmp_offload_enable: true if icmp offload is supported
  *	for psoc else false
+ * @enable_ssr_on_page_fault: Enable ssr on pagefault
+ * @max_pagefault_wakeups_for_ssr: Maximum number of pagefaults after which host
+ * needs to trigger SSR
+ * @interval_for_pagefault_wakeup_counts: Time in ms in which max pagefault
+ * wakeups needs to be monitored.
+ * @ssr_frequency_on_pagefault: Time in ms in which SSR needs to be triggered
+ * on max pagefault
+ * @apfv6_disable_offload_bitmap: Offload bitmap in APFv6
  */
 struct pmo_psoc_cfg {
 	bool ptrn_match_enable_all_vdev;
@@ -460,6 +470,11 @@ struct pmo_psoc_cfg {
 #ifdef WLAN_FEATURE_ICMP_OFFLOAD
 	bool is_icmp_offload_enable;
 #endif
+	bool enable_ssr_on_page_fault;
+	uint8_t max_pagefault_wakeups_for_ssr;
+	uint32_t interval_for_pagefault_wakeup_counts;
+	uint32_t ssr_frequency_on_pagefault;
+	uint32_t apfv6_disable_offload_bitmap;
 };
 
 /**
@@ -471,6 +486,7 @@ struct pmo_psoc_cfg {
  *	This allows both D0-WoW (bus up) and Non-D0-WoW (bus down) to use one
  *	unified command
  * @li_offload: Firmware has listen interval offload support
+ * @apf_offload_enabled: Firmware has apf data offload enabled
  */
 struct pmo_device_caps {
 	bool apf;
@@ -478,6 +494,7 @@ struct pmo_device_caps {
 	bool packet_filter;
 	bool unified_wow;
 	bool li_offload;
+	bool apf_offload_enabled;
 };
 
 /**

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -165,6 +165,16 @@ enum pld_platform_cap_flag {
 };
 
 /**
+ * enum pld_wfc_mode - WFC Mode
+ * @PLD_WFC_MODE_OFF: WFC Inactive
+ * @PLD_WFC_MODE_ON: WFC Active
+ */
+enum pld_wfc_mode {
+	PLD_WFC_MODE_OFF,
+	PLD_WFC_MODE_ON,
+};
+
+/**
  * struct pld_platform_cap - platform capabilities
  * @cap_flag: capabilities flag
  *
@@ -192,6 +202,16 @@ enum pld_uevent {
 	PLD_SMMU_FAULT,
 };
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0))
+/**
+ * enum pld_device_config - Get PLD device config
+ * @PLD_IPA_DISABLD: IPA is disabled
+ */
+enum pld_device_config {
+	PLD_IPA_DISABLED,
+};
+#endif
+
 /**
  * enum pld_bus_event - PLD bus event types
  * @PLD_BUS_EVENT_PCIE_LINK_DOWN: PCIe link is down
@@ -203,16 +223,6 @@ enum pld_bus_event {
 
 	PLD_BUS_EVENT_INVALID = 0xFFFF,
 };
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0))
-/**
- * enum pld_device_config - Get PLD device config
- * @PLD_IPA_DISABLD: IPA is disabled
- */
-enum pld_device_config {
-	PLD_IPA_DISABLED,
-};
-#endif
 
 /**
  * struct pld_uevent_data - uevent status received from platform driver
@@ -297,12 +307,6 @@ struct pld_shadow_reg_v2_cfg {
 	u32 addr;
 };
 
-#ifdef CONFIG_SHADOW_V3
-struct pld_shadow_reg_v3_cfg {
-	u32 addr;
-};
-#endif
-
 /**
  * struct pld_rri_over_ddr_cfg_s - rri_over_ddr configuration
  * @base_addr_low: lower 32bit
@@ -343,10 +347,6 @@ struct pld_wlan_enable_cfg {
 	struct pld_shadow_reg_v2_cfg *shadow_reg_v2_cfg;
 	bool rri_over_ddr_cfg_valid;
 	struct pld_rri_over_ddr_cfg rri_over_ddr_cfg;
-#ifdef CONFIG_SHADOW_V3
-	u32 num_shadow_reg_v3_cfg;
-	struct pld_shadow_reg_v3_cfg *shadow_reg_v3_cfg;
-#endif
 };
 
 /**
@@ -367,6 +367,16 @@ enum pld_driver_mode {
 	PLD_OFF,
 	PLD_COLDBOOT_CALIBRATION = 7,
 	PLD_FTM_COLDBOOT_CALIBRATION = 10
+};
+
+/**
+ * enum pld_suspend_mode - WLAN suspend mode
+ * @PLD_SUSPEND: suspend
+ * @PLD_FULL_POWER_DOWN: full power down while suspend
+ */
+enum pld_suspend_mode {
+	PLD_SUSPEND,
+	PLD_FULL_POWER_DOWN,
 };
 
 /**
@@ -564,6 +574,33 @@ void pld_deinit(void);
  */
 int pld_set_mode(u8 mode);
 
+#ifdef FEATURE_WLAN_FULL_POWER_DOWN_SUPPORT
+/**
+ * pld_set_suspend_mode() - set suspend mode in PLD module
+ * @mode: pld suspend mode
+ *
+ * Return: 0 for success
+ *         Non zero failure code for errors
+ */
+int pld_set_suspend_mode(enum pld_suspend_mode mode);
+/**
+ * pld_is_full_power_down_enable() - check full power down is enabled or not
+ *
+ * Return: true if full power down is enabled else false
+ */
+bool pld_is_full_power_down_enable(void);
+#else
+static inline int pld_set_suspend_mode(enum pld_suspend_mode mode)
+{
+	return 0;
+}
+
+static inline bool pld_is_full_power_down_enable(void)
+{
+	return false;
+}
+#endif
+
 int pld_register_driver(struct pld_driver_ops *ops);
 void pld_unregister_driver(void);
 
@@ -594,7 +631,7 @@ void pld_get_bus_reg_dump(struct device *dev, uint8_t *buf, uint32_t len);
 int pld_shadow_control(struct device *dev, bool enable);
 void pld_schedule_recovery_work(struct device *dev,
 				enum pld_recovery_reason reason);
-int pld_wlan_hw_enable(void);
+
 #ifdef FEATURE_WLAN_TIME_SYNC_FTM
 int pld_get_audio_wlan_timestamp(struct device *dev,
 				 enum pld_wlan_time_sync_trigger_type type,
@@ -872,14 +909,6 @@ void *pld_smmu_get_mapping(struct device *dev);
 #endif
 int pld_smmu_map(struct device *dev, phys_addr_t paddr,
 		 uint32_t *iova_addr, size_t size);
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-struct kobject *pld_get_wifi_kobj(struct device *dev);
-#else
-static inline struct kobject *pld_get_wifi_kobj(struct device *dev)
-{
-	return NULL;
-}
-#endif
 #ifdef CONFIG_SMMU_S1_UNMAP
 int pld_smmu_unmap(struct device *dev,
 		   uint32_t iova_addr, size_t size);
@@ -1105,6 +1134,15 @@ int pld_thermal_register(struct device *dev, unsigned long state, int mon_id);
 void pld_thermal_unregister(struct device *dev, int mon_id);
 
 /**
+ * pld_set_wfc_mode() - Sent WFC mode to FW via platform driver
+ * @dev: The device structure
+ * @wfc_mode: WFC Modes (0 => Inactive, 1 => Active)
+ *
+ * Return: Error code on error
+ */
+int pld_set_wfc_mode(struct device *dev, enum pld_wfc_mode wfc_mode);
+
+/**
  * pld_bus_width_type_to_str() - Helper function to convert PLD bandwidth level
  *				 to string
  * @level: PLD bus width level
@@ -1243,11 +1281,6 @@ static inline int pfrm_write_config_dword(struct pci_dev *pdev, int offset,
 					  uint32_t val)
 {
 	return pld_pci_write_config_dword(pdev, offset, val);
-}
-
-static inline bool pld_get_enable_intx(struct device *dev)
-{
-	return false;
 }
 
 #endif

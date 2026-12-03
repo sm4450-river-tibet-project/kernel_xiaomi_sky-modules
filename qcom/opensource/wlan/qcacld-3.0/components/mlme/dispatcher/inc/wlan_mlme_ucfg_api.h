@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -43,7 +43,7 @@ QDF_STATUS ucfg_mlme_init(void);
 /**
  * ucfg_mlme_deinit() - De initialize mlme_ctx context.
  *
- * This function De initializes mlme context.
+ * This function De initializes mlme contex.
  *
  * Return: QDF_STATUS_SUCCESS - in case of success else return error
  */
@@ -53,7 +53,7 @@ QDF_STATUS ucfg_mlme_deinit(void);
  * ucfg_mlme_psoc_open() - MLME component Open
  * @psoc: pointer to psoc object
  *
- * Open the MLME component and initialize the MLME structure
+ * Open the MLME component and initialize the MLME strucutre
  *
  * Return: QDF Status
  */
@@ -73,7 +73,7 @@ void ucfg_mlme_psoc_close(struct wlan_objmgr_psoc *psoc);
  * ucfg_mlme_pdev_open() - MLME component pdev Open
  * @pdev: pointer to pdev object
  *
- * Open the MLME component and initialize the MLME pdev structure
+ * Open the MLME component and initialize the MLME pdev strucutre
  *
  * Return: QDF Status
  */
@@ -292,23 +292,6 @@ QDF_STATUS ucfg_mlme_set_band_capability(struct wlan_objmgr_psoc *psoc,
 	return wlan_mlme_set_band_capability(psoc, band_capability);
 }
 
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-/**
- * ucfg_mlme_get_vendor_handoff_control_caps() - Get vendor handoff control
- * capability of FW
- * @psoc: pointer to psoc object
- *
- * Return: true if vendor handoff feature supported
- */
-bool ucfg_mlme_get_vendor_handoff_control_caps(struct wlan_objmgr_psoc *psoc);
-#else
-static inline
-bool ucfg_mlme_get_vendor_handoff_control_caps(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
-#endif
-
 /**
  * ucfg_mlme_set_dual_sta_policy() - Configures the Concurrent STA policy
  * value
@@ -336,20 +319,6 @@ QDF_STATUS ucfg_mlme_get_dual_sta_policy(struct wlan_objmgr_psoc *psoc,
 					 uint8_t *dual_sta_config)
 {
 	return wlan_mlme_get_dual_sta_policy(psoc, dual_sta_config);
-}
-
-/**
- * ucfg_mlme_set_ap_policy() - Configures the AP policy value
- * @vdev: pointer to vdev object
- * @ap_cfg_policy: AP policy configuration value
- *
- * Return: QDF Status
- */
-static inline
-QDF_STATUS ucfg_mlme_set_ap_policy(struct wlan_objmgr_vdev *vdev,
-				   enum host_concurrent_ap_policy ap_cfg_policy)
-{
-	return wlan_mlme_set_ap_policy(vdev, ap_cfg_policy);
 }
 
 /**
@@ -2848,8 +2817,8 @@ ucfg_mlme_set_rf_test_mode_enabled(struct wlan_objmgr_psoc *psoc, bool value)
 }
 
 /**
- * ucfg_mlme_is_relaxed_6ghz_conn_policy_enabled() - Get 6ghz relaxed
- *                                                   connection policy flag
+ * ucfg_mlme_is_standard_6ghz_conn_policy_enabled() - Get 6ghz standard
+ *                                                    connection policy flag
  * @psoc: pointer to psoc object
  * @value: pointer to hold the value of flag
  *
@@ -2858,62 +2827,15 @@ ucfg_mlme_set_rf_test_mode_enabled(struct wlan_objmgr_psoc *psoc, bool value)
  * Return: QDF Status
  */
 static inline QDF_STATUS
-ucfg_mlme_is_relaxed_6ghz_conn_policy_enabled(struct wlan_objmgr_psoc *psoc,
-					      bool *value)
+ucfg_mlme_is_standard_6ghz_conn_policy_enabled(struct wlan_objmgr_psoc *psoc,
+					       bool *value)
 {
-	return wlan_mlme_is_relaxed_6ghz_conn_policy_enabled(psoc, value);
-}
-
-/**
- * ucfg_mlme_set_relaxed_6ghz_conn_policy() - Set 6ghz relaxed
- *                                            connection policy flag
- * @psoc: pointer to psoc object
- * @value: Value that needs to be set
- *
- * Inline UCFG API to be used by HDD/OSIF callers
- *
- * Return: QDF Status
- */
-static inline QDF_STATUS
-ucfg_mlme_set_relaxed_6ghz_conn_policy(struct wlan_objmgr_psoc *psoc,
-				       bool value)
-{
-	return wlan_mlme_set_relaxed_6ghz_conn_policy(psoc, value);
-}
-
-/**
- * ucfg_mlme_get_emlsr_mode_enabled() - Get eMLSR mode flag
- * @psoc: pointer to psoc object
- * @value: Value that needs to be set from the caller
- *
- * Inline UCFG API to be used by HDD/OSIF callers
- *
- * Return: QDF Status
- */
-static inline QDF_STATUS
-ucfg_mlme_get_emlsr_mode_enabled(struct wlan_objmgr_psoc *psoc, bool *value)
-{
-	return wlan_mlme_get_emlsr_mode_enabled(psoc, value);
-}
-
-/**
- * ucfg_mlme_set_emlsr_mode_enabled() - Set eMLSR mode flag
- * @psoc: pointer to psoc object
- * @value: Value that needs to be set from the caller
- *
- * Inline UCFG API to be used by HDD/OSIF callers
- *
- * Return: QDF Status
- */
-static inline QDF_STATUS
-ucfg_mlme_set_emlsr_mode_enabled(struct wlan_objmgr_psoc *psoc, bool value)
-{
-	return wlan_mlme_set_emlsr_mode_enabled(psoc, value);
+	return wlan_mlme_is_standard_6ghz_conn_policy_enabled(psoc, value);
 }
 
 /**
  * ucfg_mlme_get_opr_rate() - Get operational rate set
- * @psoc: pointer to vdev object
+ * @vdev: pointer to vdev object
  * @buf: buffer to get rates set
  * @len: length of the buffer
  *
@@ -3577,44 +3499,6 @@ ucfg_mlme_update_tgt_eht_cap(struct wlan_objmgr_psoc *psoc,
 {
 	return mlme_update_tgt_eht_caps_in_cfg(psoc, cfg);
 }
-
-/**
- * ucfg_mlme_get_usr_disable_sta_eht() - Get user disable sta eht flag
- * @psoc: psoc object
- *
- * Return: true if user has disabled eht in connect request
- */
-static inline
-bool ucfg_mlme_get_usr_disable_sta_eht(struct wlan_objmgr_psoc *psoc)
-{
-	return wlan_mlme_get_usr_disable_sta_eht(psoc);
-}
-
-/**
- * ucfg_mlme_set_usr_disable_sta_eht() - Set user disable sta eht flag
- * @psoc: psoc object
- * @disable: eht disable flag
- *
- * Return: void
- */
-static inline
-void ucfg_mlme_set_usr_disable_sta_eht(struct wlan_objmgr_psoc *psoc,
-				       bool disable)
-{
-	wlan_mlme_set_usr_disable_sta_eht(psoc, disable);
-}
-#else
-static inline
-bool ucfg_mlme_get_usr_disable_sta_eht(struct wlan_objmgr_psoc *psoc)
-{
-	return true;
-}
-
-static inline
-void ucfg_mlme_set_usr_disable_sta_eht(struct wlan_objmgr_psoc *psoc,
-				       bool disable)
-{
-}
 #endif
 
 /**
@@ -3794,22 +3678,6 @@ ucfg_mlme_get_sta_miracast_mcc_rest_time(struct wlan_objmgr_psoc *psoc,
 					 uint32_t *value)
 {
 	return wlan_mlme_get_sta_miracast_mcc_rest_time(psoc, value);
-}
-
-/**
- * ucfg_mlme_get_max_modulated_dtim_ms() - get sap max modulated dtim
- * @psoc: pointer to psoc object
- * @value: Value that needs to be set from the caller
- *
- * Inline UCFG API to be used by HDD/OSIF callers
- *
- * Return: QDF Status
- */
-static inline QDF_STATUS
-ucfg_mlme_get_max_modulated_dtim_ms(struct wlan_objmgr_psoc *psoc,
-				    uint16_t *value)
-{
-	return wlan_mlme_get_max_modulated_dtim_ms(psoc, value);
 }
 
 /**
@@ -4426,13 +4294,11 @@ bool ucfg_mlme_validate_full_roam_scan_period(uint32_t full_roam_scan_period);
 
 /**
  * ucfg_mlme_validate_scan_period() - Validate if scan period is in valid range
- * @psoc: Pointer to soc
- * @roam_scan_period: Scan period in msec
+ * @value: Scan period in msec
  *
  * Return: True if roam_scan_period is in expected range, false otherwise.
  */
-bool ucfg_mlme_validate_scan_period(struct wlan_objmgr_psoc *psoc,
-				    uint32_t roam_scan_period);
+bool ucfg_mlme_validate_scan_period(uint32_t roam_scan_period);
 /**
  * ucfg_mlme_get_ignore_fw_reg_offload_ind() - Get the
  * ignore_fw_reg_offload_ind ini
@@ -4495,32 +4361,6 @@ ucfg_mlme_set_roam_reason_vsie_status(struct wlan_objmgr_psoc *psoc,
 }
 
 #endif
-
-/**
- * ucfg_mlme_set_vdev_traffic_low_latency()  - Set/clear vdev low latency
- * config
- * @psoc: pointer to psoc object
- * @vdev_id: Vdev id
- * @set: Flag to indicate set or clear
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-ucfg_mlme_set_vdev_traffic_low_latency(struct wlan_objmgr_psoc *psoc,
-				       uint8_t vdev_id, bool set);
-
-/**
- * ucfg_mlme_set_vdev_traffic_high_throughput()  - Set/clear vdev high
- * throughput config
- * @psoc: pointer to psoc object
- * @vdev_id: Vdev id
- * @set: Flag to indicate set or clear
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-ucfg_mlme_set_vdev_traffic_high_throughput(struct wlan_objmgr_psoc *psoc,
-					   uint8_t vdev_id, bool set);
 
 /**
  * ucfg_mlme_set_user_ps()  - Set the PS user config
@@ -4659,6 +4499,7 @@ bool ucfg_mlme_get_coex_unsafe_chan_reg_disable(
  *
  * Return: QDF_STATUS
  */
+
 static inline QDF_STATUS
 ucfg_set_ratemask_params(struct wlan_objmgr_vdev *vdev,
 			 uint8_t num_ratemask,
@@ -4667,122 +4508,6 @@ ucfg_set_ratemask_params(struct wlan_objmgr_vdev *vdev,
 	return wlan_mlme_update_ratemask_params(vdev, num_ratemask,
 						rate_params);
 }
-
-/*
- * ucfg_mlme_set_user_mcc_quota() - Set the user set mcc quota in mlme
- * value
- * @psoc: pointer to psoc object
- * @quota: pointer to user mcc quota object
- *
- * Return: QDF Status
- */
-static inline
-QDF_STATUS ucfg_mlme_set_user_mcc_quota(struct wlan_objmgr_psoc *psoc,
-					struct wlan_user_mcc_quota *quota)
-{
-	return wlan_mlme_set_user_mcc_quota(psoc, quota);
-}
-
-/**
- * ucfg_mlme_get_user_mcc_quota() - Get the user set mcc quota from mlme
- * value
- * @psoc: pointer to psoc object
- * @quota: pointer to user mcc quota object
- *
- * Return: QDF Status
- */
-static inline
-QDF_STATUS ucfg_mlme_get_user_mcc_quota(struct wlan_objmgr_psoc *psoc,
-					struct wlan_user_mcc_quota *quota)
-{
-	return wlan_mlme_get_user_mcc_quota(psoc, quota);
-}
-
-/**
- * ucfg_mlme_get_user_mcc_quota_percentage() - Get user mcc quota percentage
- * duty-cycle for a i/f type or mode
- * @psoc: pointer to psoc object
- *
- * MCC duty-cycle value in below format
- * ******************************************************
- * |bit 31-24 | bit 23-16 | bits 15-8   |bits 7-0   |
- * | Unused   | Quota for | chan. # for |chan. # for|
- * |          | 1st chan  | 1st chan.   |2nd chan.  |
- * *****************************************************
- *
- * Return: primary iface MCC duty-cycle value
- */
-static inline
-uint32_t ucfg_mlme_get_user_mcc_quota_percentage(struct wlan_objmgr_psoc *psoc)
-{
-	return  wlan_mlme_get_user_mcc_duty_cycle_percentage(psoc);
-}
-
-/**
- * ucfg_mlme_get_wds_mode() - Get the configured WDS mode
- * @psoc: pointer to psoc object
- *
- * Return: supported wds mode from enum wlan_wds_mode
- */
-static inline uint32_t
-ucfg_mlme_get_wds_mode(struct wlan_objmgr_psoc *psoc)
-{
-	return wlan_mlme_get_wds_mode(psoc);
-}
-
-#ifdef WLAN_FEATURE_SON
-/**
- * ucfg_mlme_get_vdev_max_mcs_idx() - Get max mcs idx of given vdev
- * @vdev: pointer to vdev object
- *
- * Return: max mcs idx of given vdev
- */
-static inline uint8_t
-ucfg_mlme_get_vdev_max_mcs_idx(struct wlan_objmgr_vdev *vdev)
-{
-	return mlme_get_vdev_max_mcs_idx(vdev);
-}
-#endif /* WLAN_FEATURE_SON */
-
-#ifdef CONNECTION_ROAMING_CFG
-/**
- * ucfg_mlme_set_connection_roaming_ini_present() - Set connection roaming ini
- * present
- * @psoc: pointer to psoc object
- * @value:  Value to be set
- *
- * Return: QDF Status
- */
-QDF_STATUS
-ucfg_mlme_set_connection_roaming_ini_present(struct wlan_objmgr_psoc *psoc,
-					     bool value);
-
-/**
- * ucfg_mlme_get_connection_roaming_ini_present() - Get connection roaming ini
- * present
- * @psoc: pointer to psoc object
- * @value:  Value to be get
- *
- * Return: QDF Status
- */
-QDF_STATUS
-ucfg_mlme_get_connection_roaming_ini_present(struct wlan_objmgr_psoc *psoc,
-					     bool *value);
-#else
-static inline QDF_STATUS
-ucfg_mlme_set_connection_roaming_ini_present(struct wlan_objmgr_psoc *psoc,
-					     bool value)
-{
-	return QDF_STATUS_E_NOSUPPORT;
-}
-
-static inline QDF_STATUS
-ucfg_mlme_get_connection_roaming_ini_present(struct wlan_objmgr_psoc *psoc,
-					     bool *value)
-{
-	return QDF_STATUS_E_NOSUPPORT;
-}
-#endif /* CONNECTION_ROAMING_CFG */
 
 /**
  * ucfg_mlme_get_ch_width_from_phymode() - Convert phymode to ch_width
@@ -4819,27 +4544,41 @@ ucfg_mlme_get_peer_ch_width(struct wlan_objmgr_psoc *psoc, uint8_t *mac)
 enum wlan_phymode
 ucfg_mlme_get_vdev_phy_mode(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id);
 
-#if defined(WLAN_FEATURE_SR)
 /**
- * ucfg_mlme_get_sr_enable_modes() - check for which mode SR is enabled
+ * ucfg_mlme_get_keepalive_period() - Get keep alive period
+ * @vdev: VDEV object
  *
- * @psoc: pointer to psoc object
- * @val: SR(Spatial Reuse) enable modes
- *
- * Return: void
+ * Return: Keep alive period.
  */
-static inline void
-ucfg_mlme_get_sr_enable_modes(struct wlan_objmgr_psoc *psoc,
-			      uint8_t *val)
+static inline
+uint16_t ucfg_mlme_get_keepalive_period(struct wlan_objmgr_vdev *vdev)
 {
-	wlan_mlme_get_sr_enable_modes(psoc, val);
+	return wlan_mlme_get_keepalive_period(vdev);
 }
-#else
-static inline void
-ucfg_mlme_get_sr_enable_modes(struct wlan_objmgr_psoc *psoc,
-			      uint8_t *val)
+
+/**
+ * ucfg_mlme_get_reduce_power_scan_mode() - Get reduce power scan mode
+ * enabled or disabled
+ * @psoc: pointer to psoc object
+ * @scan_mode: pointer to hold value of scan mode
+ *
+ * Return: Success if able to get scan mode of failure
+ */
+static inline QDF_STATUS
+ucfg_mlme_get_reduce_power_scan_mode(struct wlan_objmgr_psoc *psoc,
+				     bool *scan_mode)
 {
-	*val = 0;
+	return wlan_mlme_get_reduce_pwr_scan_mode(psoc, scan_mode);
 }
-#endif
+
+/*
+ * ucfg_mlme_get_passive_discard_mode() - Get the passive discard mode
+ * @psoc: pointer to psoc object
+ * @val:  bit mask of mode for which passive channel need to discard
+ *
+ * Return: QDF Status
+ */
+QDF_STATUS
+ucfg_mlme_get_passive_discard_mode(struct wlan_objmgr_psoc *psoc,
+				   uint8_t *val);
 #endif /* _WLAN_MLME_UCFG_API_H_ */

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -180,52 +180,6 @@ typedef struct s_qdf_trace_data {
 	uint16_t dump_count;
 } t_qdf_trace_data;
 
-#ifdef CONNECTIVITY_DIAG_EVENT
-/**
- * enum diag_dp_tx_rx_status - TX/RX packet status
- * @DIAG_TX_RX_STATUS_INVALID: default invalid status
- * @DIAG_TX_RX_STATUS_OK: successfully sent + acked
- * @DIAG_TX_RX_STATUS_DISCARD: queued but not sent over air
- * @DIAG_TX_RX_STATUS_NO_ACK: packet sent but no ack received
- * @DIAG_TX_RX_STATUS_DROP: packet dropped due to congestion
- * @DIAG_TX_RX_STATUS_DOWNLOAD_SUCC: packet delivered to target
- * @DIAG_TX_RX_STATUS_DEFAULT: default status
- * @DIAG_TX_RX_STATUS_MAX:
- */
-enum diag_dp_tx_rx_status {
-	DIAG_TX_RX_STATUS_INVALID,
-	DIAG_TX_RX_STATUS_OK,
-	DIAG_TX_RX_STATUS_FW_DISCARD,
-	DIAG_TX_RX_STATUS_NO_ACK,
-	DIAG_TX_RX_STATUS_DROP,
-	DIAG_TX_RX_STATUS_DOWNLOAD_SUCC,
-	DIAG_TX_RX_STATUS_DEFAULT,
-	DIAG_TX_RX_STATUS_MAX
-};
-
-/**
- * enum diag_tx_status - Used by attribute
- * @DIAG_TX_STATUS_FAIL: Indicates frame is not sent over the air.
- * @DIAG_TX_STATUS_NO_ACK: Indicates packet sent but acknowledgment
- * is not received.
- * @DIAG_TX_STATUS_ACK: Indicates the frame is successfully sent and
- * acknowledged.
- */
-enum diag_tx_status {
-	DIAG_TX_STATUS_FAIL = 1,
-	DIAG_TX_STATUS_NO_ACK = 2,
-	DIAG_TX_STATUS_ACK = 3
-};
-
-/**
- * wlan_get_diag_tx_status() - Gives the diag logging specific tx status
- * @tx_status: fw specific TX status
- *
- * Returns TX status specified in enum diag_tx_status
- */
-enum diag_tx_status wlan_get_diag_tx_status(enum qdf_dp_tx_rx_status tx_status);
-#endif
-
 #define CASE_RETURN_STRING(str) case ((str)): return (uint8_t *)(# str);
 
 #ifndef MAX_QDF_DP_TRACE_RECORDS
@@ -267,9 +221,7 @@ enum diag_tx_status wlan_get_diag_tx_status(enum qdf_dp_tx_rx_status tx_status);
  * @QDF_DP_TRACE_FREE_PACKET_PTR_RECORD - tx completion ptr record
  * @QDF_DP_TRACE_LOW_VERBOSITY - below this are part of low verbosity
  * @QDF_DP_TRACE_HDD_TX_PACKET_PTR_RECORD - HDD layer ptr record
- * @QDF_DP_TRACE_TX_PACKET_PTR_RECORD - DP component Tx ptr record
  * @QDF_DP_TRACE_LI_DP_TX_PACKET_PTR_RECORD - Lithium DP layer ptr record
- * @QDF_DP_TRACE_RX_PACKET_PTR_RECORD - DP component Rx ptr record
  * @QDF_DP_TRACE_RX_HDD_PACKET_PTR_RECORD - HDD RX record
  * @QDF_DP_TRACE_CE_PACKET_PTR_RECORD - CE layer ptr record
  * @QDF_DP_TRACE_CE_FAST_PACKET_PTR_RECORD- CE fastpath ptr record
@@ -315,9 +267,7 @@ enum  QDF_DP_TRACE_ID {
 	QDF_DP_TRACE_FREE_PACKET_PTR_RECORD,
 	QDF_DP_TRACE_LOW_VERBOSITY,
 	QDF_DP_TRACE_HDD_TX_PACKET_PTR_RECORD,
-	QDF_DP_TRACE_TX_PACKET_PTR_RECORD,
 	QDF_DP_TRACE_LI_DP_TX_PACKET_PTR_RECORD,
-	QDF_DP_TRACE_RX_PACKET_PTR_RECORD,
 	QDF_DP_TRACE_RX_HDD_PACKET_PTR_RECORD,
 	QDF_DP_TRACE_CE_PACKET_PTR_RECORD,
 	QDF_DP_TRACE_CE_FAST_PACKET_PTR_RECORD,
@@ -684,18 +634,18 @@ void qdf_rl_print_count_set(uint32_t rl_print_count);
 void qdf_rl_print_time_set(uint32_t rl_print_time);
 
 /**
- * qdf_rl_print_suppressed_log() - print the suppressed logs count
+ * qdf_rl_print_supressed_log() - print the supressed logs count
  *
  * Return: none
  */
-void qdf_rl_print_suppressed_log(void);
+void qdf_rl_print_supressed_log(void);
 
 /**
- * qdf_rl_print_suppressed_inc() - increment the suppressed logs count
+ * qdf_rl_print_supressed_inc() - increment the supressed logs count
  *
  * Return: none
  */
-void qdf_rl_print_suppressed_inc(void);
+void qdf_rl_print_supressed_inc(void);
 
 #else /* WLAN_MAX_LOGS_PER_SEC */
 static inline bool qdf_detected_excessive_logging(void)
@@ -704,8 +654,8 @@ static inline bool qdf_detected_excessive_logging(void)
 }
 static inline void qdf_rl_print_count_set(uint32_t rl_print_count) {}
 static inline void qdf_rl_print_time_set(uint32_t rl_print_time) {}
-static inline void qdf_rl_print_suppressed_log(void) {}
-static inline void qdf_rl_print_suppressed_inc(void) {}
+static inline void qdf_rl_print_supressed_log(void) {}
+static inline void qdf_rl_print_supressed_inc(void) {}
 #endif /* WLAN_MAX_LOGS_PER_SEC */
 
 #ifdef ENABLE_MTRACE_LOG
@@ -1694,30 +1644,6 @@ void qdf_logging_exit(void);
  * Return: number of characters printed
  */
 int qdf_sprint_symbol(char *buffer, void *addr);
-
-/**
- * qdf_minidump_init() - Initialize minidump functionality
- *
- *
- * Return: void
- */
-static inline
-void qdf_minidump_init(void)
-{
-	__qdf_minidump_init();
-}
-
-/**
- * qdf_minidump_deinit() - De-initialize minidump functionality
- *
- *
- * Return: void
- */
-static inline
-void qdf_minidump_deinit(void)
-{
-	__qdf_minidump_deinit();
-}
 
 /**
  * qdf_minidump_log() - Log memory address to be included in minidump

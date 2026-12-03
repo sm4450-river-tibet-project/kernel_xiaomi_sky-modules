@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -37,9 +37,6 @@
 #include "lim_utils.h"
 #include "wma.h"
 #include "../../core/src/vdev_mgr_ops.h"
-
-/* Max debug string size in bytes  */
-#define LIM_DEBUG_STRING_SIZE    512
 
 /**
  * lim_send_beacon_params() - updates bcn params to WMA
@@ -191,9 +188,6 @@ void lim_set_active_edca_params(struct mac_context *mac_ctx,
 #ifdef FEATURE_WLAN_DIAG_SUPPORT_LIM    /* FEATURE_WLAN_DIAG_SUPPORT */
 	host_log_qos_edca_pkt_type *log_ptr = NULL;
 #endif /* FEATURE_WLAN_DIAG_SUPPORT */
-	uint8_t *debug_str;
-	uint32_t len = 0;
-
 	/* Initialize gLimEdcaParamsActive[] to be same as localEdcaParams */
 	pe_session->gLimEdcaParamsActive[QCA_WLAN_AC_BE] = edca_params[QCA_WLAN_AC_BE];
 	pe_session->gLimEdcaParamsActive[QCA_WLAN_AC_BK] = edca_params[QCA_WLAN_AC_BK];
@@ -208,6 +202,7 @@ void lim_set_active_edca_params(struct mac_context *mac_ctx,
 					mac_ctx->no_ack_policy_cfg[QCA_WLAN_AC_VI];
 	pe_session->gLimEdcaParamsActive[QCA_WLAN_AC_VO].no_ack =
 					mac_ctx->no_ack_policy_cfg[QCA_WLAN_AC_VO];
+
 	/* An AC requires downgrade if the ACM bit is set, and the AC has not
 	 * yet been admitted in uplink or bi-directions.
 	 * If an AC requires downgrade, it will downgrade to the next beset AC
@@ -221,21 +216,19 @@ void lim_set_active_edca_params(struct mac_context *mac_ctx,
 	 *   such that: BE_ACM=1, BK_ACM=1, VI_ACM=1, VO_ACM=0
 	 *   then all AC will be downgraded to AC_BE.
 	 */
-
-	debug_str = qdf_mem_malloc(LIM_DEBUG_STRING_SIZE);
-	if (!debug_str)
-		return;
-
+	pe_debug("adAdmitMask[UPLINK] = 0x%x ",
+		pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_UPLINK]);
+	pe_debug("adAdmitMask[DOWNLINK] = 0x%x ",
+		pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_DNLINK]);
 	for (ac = QCA_WLAN_AC_BK; ac <= QCA_WLAN_AC_VO; ac++) {
 		ac_admitted =
 			((pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_UPLINK] &
 			 (1 << ac)) >> ac);
 
-		len += qdf_scnprintf(debug_str + len,
-				     LIM_DEBUG_STRING_SIZE - len,
-				     "AC[%d]:acm=%d ac_admitted=%d,", ac,
-				     edca_params[ac].aci.acm, ac_admitted);
+		pe_debug("For AC[%d]: acm=%d,  ac_admitted=%d ",
+			ac, edca_params[ac].aci.acm, ac_admitted);
 		if ((edca_params[ac].aci.acm == 1) && (ac_admitted == 0)) {
+			pe_debug("We need to downgrade AC %d!!", ac);
 			/* Loop backwards through AC values until it finds
 			 * acm == 0 or reaches QCA_WLAN_AC_BE.
 			 * Note that for block has no executable statements.
@@ -246,18 +239,11 @@ void lim_set_active_edca_params(struct mac_context *mac_ctx,
 			     i--)
 				;
 			new_ac = i;
-			len += qdf_scnprintf(debug_str + len,
-					     LIM_DEBUG_STRING_SIZE - len,
-					     "AC %d ---> AC %d, ", ac, new_ac);
+			pe_debug("Downgrading AC %d ---> AC %d ", ac, new_ac);
 			pe_session->gLimEdcaParamsActive[ac] =
 				edca_params[new_ac];
 		}
 	}
-
-	pe_debug("adAdmitMask: uplink 0x%x downlink 0x%x, %s",
-		 pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_UPLINK],
-		 pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_DNLINK], debug_str);
-	qdf_mem_free(debug_str);
 /* log: LOG_WLAN_QOS_EDCA_C */
 #ifdef FEATURE_WLAN_DIAG_SUPPORT_LIM    /* FEATURE_WLAN_DIAG_SUPPORT */
 	WLAN_HOST_DIAG_LOG_ALLOC(log_ptr, host_log_qos_edca_pkt_type,
@@ -489,11 +475,13 @@ QDF_STATUS lim_send_ht40_obss_scanind(struct mac_context *mac_ctx,
 	uint32_t channelnum, chan_freq;
 	struct scheduler_msg msg = {0};
 	uint8_t channel24gnum, count;
+	uint8_t reg_cc[REG_ALPHA2_LEN + 1];
 
 	ht40_obss_scanind = qdf_mem_malloc(sizeof(struct obss_ht40_scanind));
 	if (!ht40_obss_scanind)
 		return QDF_STATUS_E_FAILURE;
 
+	wlan_reg_read_current_country(mac_ctx->psoc, reg_cc);
 	ht40_obss_scanind->cmd = HT40_OBSS_SCAN_PARAM_START;
 	ht40_obss_scanind->scan_type = eSIR_ACTIVE_SCAN;
 	ht40_obss_scanind->obss_passive_dwelltime =
@@ -512,7 +500,7 @@ QDF_STATUS lim_send_ht40_obss_scanind(struct mac_context *mac_ctx,
 		session->obss_ht40_scanparam.obss_activity_threshold;
 	ht40_obss_scanind->current_operatingclass =
 		wlan_reg_dmn_get_opclass_from_channel(
-			mac_ctx->scan.countryCodeCurrent,
+			reg_cc,
 			wlan_reg_freq_to_chan(
 			mac_ctx->pdev, session->curr_op_freq),
 			session->ch_width);

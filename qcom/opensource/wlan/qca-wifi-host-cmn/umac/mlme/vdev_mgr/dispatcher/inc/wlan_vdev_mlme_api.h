@@ -23,40 +23,6 @@
 #define _WLAN_VDEV_MLME_API_H_
 
 #include <wlan_ext_mlme_obj_types.h>
-
-#define WLAN_INVALID_VDEV_ID 255
-#define WILDCARD_PDEV_ID 0x0
-
-#ifdef WLAN_FEATURE_SR
-#define PSR_DISALLOWED 1
-#define NON_SRG_SPR_ENABLE_SIZE 1
-#define SR_PARAM_VAL_DBM_UNIT 1
-#define SR_PARAM_VAL_DBM_POS 29
-#define NON_SRG_PARAM_VAL_DBM_SIZE 1
-#define NON_SRG_MAX_PD_OFFSET_POS 0
-#define NON_SRG_MAX_PD_OFFSET_SIZE 8
-#define NON_SR_PD_THRESHOLD_MIN -82
-#define SRG_SPR_ENABLE_POS 30
-#define SRG_THRESHOLD_MAX_PD_POS 8
-#define NON_SRG_PD_SR_DISALLOWED 0x02
-#define HE_SIG_VAL_15_ALLOWED 0x10
-#define NON_SRG_OFFSET_PRESENT 0x04
-#define SRG_INFO_PRESENT 0x08
-#define NON_SRG_SPR_ENABLE_POS 31
-#define NON_SRG_SPR_ENABLE 0x80
-#define NON_SR_PD_THRESHOLD_DISABLED 0x80
-#endif
-
-
-/**
- * wlan_mlme_peer_param_id - peer param id in mlme layer
- * @WLAN_MLME_PEER_BW_PUNCTURE: update puncture 20 MHz bitmap
- */
-enum wlan_mlme_peer_param_id {
-	WLAN_MLME_PEER_BW_PUNCTURE,
-	WLAN_MLME_PEER_MAX
-};
-
 /**
  * wlan_vdev_mlme_get_cmpt_obj - Retrieves MLME component object
  * from VDEV object
@@ -195,15 +161,15 @@ QDF_STATUS wlan_vdev_mlme_is_csa_restart(struct wlan_objmgr_vdev *vdev);
 QDF_STATUS wlan_vdev_is_going_down(struct wlan_objmgr_vdev *vdev);
 
 /**
- * wlan_vdev_is_mlo_peer_create_allowed() - Checks whether PEER can be created
+ * wlan_vdev_is_peer_create_allowed() - Checks whether PEER can be created
  * @vdev: Object manager VDEV object
  *
- * API to check the VDEV MLME SM state to allow PEER association in MLD
+ * API to check the VDEV MLME SM state to allow PEER association
  *
  * Return: SUCCESS: if peer create can be allowed
  *         FAILURE: otherwise failure
  */
-QDF_STATUS wlan_vdev_is_mlo_peer_create_allowed(struct wlan_objmgr_vdev *vdev);
+QDF_STATUS wlan_vdev_is_peer_create_allowed(struct wlan_objmgr_vdev *vdev);
 
 /**
  * wlan_vdev_is_restart_progress() - Checks VDEV restart is in progress
@@ -314,27 +280,5 @@ wlan_vdev_mlme_get_is_mlo_vdev(struct wlan_objmgr_psoc *psoc,
 {
 	return false;
 }
-#endif
-#ifdef WLAN_FEATURE_SR
-/**
- * wlan_mlme_update_sr_data() - Updates SR values
- *
- * @vdev: Object manager VDEV object
- * @val: SR value
- * @pd_threshold: pd threshold sent by userspace
- * @is_sr_enable: SR enable/disable from userspace
- *
- * API to Update SR value based on AP advertisement and provided by userspace
- *
- * Return: true/flase
- */
-void
-wlan_mlme_update_sr_data(struct wlan_objmgr_vdev *vdev, int *val,
-			 int32_t pd_threshold, bool is_sr_enable);
-#else
-static inline void
-wlan_mlme_update_sr_data(struct wlan_objmgr_vdev *vdev, int *val,
-			 int32_t pd_threshold, bool is_sr_enable)
-{}
 #endif
 #endif

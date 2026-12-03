@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -86,6 +86,7 @@
 #include "wlan_mlo_mgr_sta.h"
 #include "wlan_mlo_mgr_peer.h"
 #include <wlan_twt_api.h>
+#include "wlan_tdls_api.h"
 
 struct pe_hang_event_fixed_param {
 	uint16_t tlv_header;
@@ -377,7 +378,7 @@ QDF_STATUS lim_start(struct mac_context *mac)
 	}
 
 	mac->lim.req_id =
-		wlan_scan_register_requester(mac->psoc,
+		ucfg_scan_register_requester(mac->psoc,
 					     "LIM",
 					     lim_process_rx_scan_handler,
 					     mac);
@@ -526,7 +527,7 @@ void lim_cleanup(struct mac_context *mac)
 
 	lim_ft_cleanup_all_ft_sessions(mac);
 
-	wlan_scan_unregister_requester(mac->psoc, mac->lim.req_id);
+	ucfg_scan_unregister_requester(mac->psoc, mac->lim.req_id);
 } /*** end lim_cleanup() ***/
 
 #ifdef WLAN_FEATURE_MEMDUMP_ENABLE
@@ -851,10 +852,6 @@ QDF_STATUS pe_open(struct mac_context *mac, struct cds_config_info *cds_cfg)
 	lim_nan_register_callbacks(mac);
 	p2p_register_callbacks(mac);
 	lim_register_sap_bcn_callback(mac);
-	wlan_reg_register_ctry_change_callback(
-					mac->psoc,
-					lim_update_tx_pwr_on_ctry_change_cb);
-
 	if (mac->mlme_cfg->edca_params.enable_edca_params)
 		lim_register_policy_mgr_callback(mac->psoc);
 
@@ -897,9 +894,6 @@ QDF_STATUS pe_close(struct mac_context *mac)
 	qdf_hang_event_unregister_notifier(&pe_hang_event_notifier);
 	lim_cleanup(mac);
 	lim_unregister_sap_bcn_callback(mac);
-	wlan_reg_unregister_ctry_change_callback(
-					mac->psoc,
-					lim_update_tx_pwr_on_ctry_change_cb);
 
 	if (mac->lim.limDisassocDeauthCnfReq.pMlmDeauthReq) {
 		qdf_mem_free(mac->lim.limDisassocDeauthCnfReq.pMlmDeauthReq);
@@ -1076,7 +1070,7 @@ static QDF_STATUS pe_drop_pending_rx_mgmt_frames(struct mac_context *mac_ctx,
 		if (!(mac_ctx->rx_packet_drop_counter % 100))
 			pe_debug("No.of pending RX management frames reaches to 1/4th of threshold, rx_packet_drop_counter: %d",
 				mac_ctx->rx_packet_drop_counter);
-			mac_ctx->rx_packet_drop_counter++;
+		mac_ctx->rx_packet_drop_counter++;
 	}
 	return QDF_STATUS_SUCCESS;
 }
@@ -1474,7 +1468,7 @@ lim_enc_type_matched(struct mac_context *mac_ctx,
 	 * check for security type in case
 	 * OSEN session.
 	 * For WPS registration session no need to detect
-	 * detect security mismatch as it won't match and
+	 * detect security mismatch as it wont match and
 	 * driver may end up sending probe request without
 	 * WPS IE during WPS registration process.
 	 */
@@ -1732,6 +1726,7 @@ void lim_ps_offload_handle_missed_beacon_ind(struct mac_context *mac,
 
 	/* Set Beacon Miss in Powersave Offload */
 	pe_session->pmmOffloadInfo.bcnmiss = true;
+	pe_session->hb_failure_ap_rssi = missed_beacon_ind->rssi;
 	pe_err("Received Heart Beat Failure");
 
 	/*  Do AP probing immediately */
@@ -1782,61 +1777,14 @@ void lim_set_twt_peer_capabilities(struct mac_context *mac_ctx,
 
 	wlan_set_peer_twt_capabilities(mac_ctx->psoc, peer_mac, caps);
 }
-
-void lim_set_twt_ext_capabilities(struct mac_context *mac_ctx,
-				  struct qdf_mac_addr *peer_mac,
-				  struct s_ext_cap *ext_cap)
-{
-	uint8_t caps = 0;
-
-	if (ext_cap->twt_requestor_support)
-		caps |= WLAN_TWT_CAPA_REQUESTOR;
-
-	if (ext_cap->twt_responder_support)
-		caps |= WLAN_TWT_CAPA_RESPONDER;
-
-	wlan_set_peer_twt_capabilities(mac_ctx->psoc, peer_mac, caps);
-}
 #else
 void lim_set_twt_peer_capabilities(struct mac_context *mac_ctx,
 				   struct qdf_mac_addr *peer_mac,
 				   tDot11fIEhe_cap *he_cap,
 				   tDot11fIEhe_op *he_op)
 {
-	uint8_t caps = 0;
-
-	if (he_cap->twt_request)
-		caps |= WLAN_TWT_CAPA_REQUESTOR;
-
-	if (he_cap->twt_responder)
-		caps |= WLAN_TWT_CAPA_RESPONDER;
-
-	if (he_cap->broadcast_twt)
-		caps |= WLAN_TWT_CAPA_BROADCAST;
-
-	if (he_cap->flex_twt_sched)
-		caps |= WLAN_TWT_CAPA_FLEXIBLE;
-
-	if (he_op->twt_required)
-		caps |= WLAN_TWT_CAPA_REQUIRED;
-
 	mlme_set_twt_peer_capabilities(mac_ctx->psoc, peer_mac,
-				       caps);
-}
-
-void lim_set_twt_ext_capabilities(struct mac_context *mac_ctx,
-				  struct qdf_mac_addr *peer_mac,
-				  struct s_ext_cap *ext_cap)
-{
-	uint8_t caps = 0;
-
-	if (ext_cap->twt_requestor_support)
-		caps |= WLAN_TWT_CAPA_REQUESTOR;
-
-	if (ext_cap->twt_responder_support)
-		caps |= WLAN_TWT_CAPA_RESPONDER;
-
-	mlme_set_twt_peer_capabilities(mac_ctx->psoc, peer_mac, caps);
+					he_cap, he_op);
 }
 #endif /* WLAN_TWT_CONV_SUPPORTED */
 #endif /* WLAN_SUPPORT_TWT */
@@ -1948,7 +1896,7 @@ lim_roam_gen_mbssid_beacon(struct mac_context *mac,
 			   uint8_t **ie, uint32_t *ie_len)
 {
 	qdf_list_t *scan_list;
-	struct mgmt_rx_event_params rx_param = {0};
+	struct mgmt_rx_event_params rx_param;
 	uint8_t list_count = 0, i;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 	qdf_list_node_t *next_node = NULL, *cur_node = NULL;
@@ -1966,10 +1914,6 @@ lim_roam_gen_mbssid_beacon(struct mac_context *mac,
 	rx_param.chan_freq = roam_ind->chan_freq;
 	rx_param.pdev_id = wlan_objmgr_pdev_get_pdev_id(mac->pdev);
 	rx_param.rssi = roam_ind->rssi;
-
-	/* Set all per chain rssi as invalid */
-	for (i = 0; i < WLAN_MGMT_TXRX_HOST_MAX_ANTENNA; i++)
-		rx_param.rssi_ctl[i] = WLAN_INVALID_PER_CHAIN_RSSI;
 
 	scan_list = util_scan_unpack_beacon_frame(mac->pdev, bcn_prb_ptr,
 						  roam_ind->beaconProbeRespLength,
@@ -2173,6 +2117,7 @@ lim_roam_fill_bss_descr(struct mac_context *mac,
 	QDF_STATUS status;
 	uint8_t *ie = NULL;
 	struct qdf_mac_addr bssid;
+	struct cm_roam_values_copy mdie_cfg = {0};
 
 	bcn_proberesp_ptr = (uint8_t *)roam_synch_ind_ptr +
 		roam_synch_ind_ptr->beaconProbeRespOffset;
@@ -2216,7 +2161,7 @@ lim_roam_fill_bss_descr(struct mac_context *mac,
 	}
 
 	/*
-	 * Length of BSS description is without length of
+	 * Length of BSS desription is without length of
 	 * length itself and length of pointer
 	 * that holds ieFields
 	 *
@@ -2257,11 +2202,9 @@ lim_roam_fill_bss_descr(struct mac_context *mac,
 		bss_desc_ptr->chan_freq = roam_synch_ind_ptr->chan_freq;
 	}
 
-	bss_desc_ptr->nwType = lim_get_nw_type(
-			mac,
-			bss_desc_ptr->chan_freq,
-			SIR_MAC_MGMT_FRAME,
-			parsed_frm_ptr);
+	bss_desc_ptr->nwType = lim_get_nw_type(mac, bss_desc_ptr->chan_freq,
+					       SIR_MAC_MGMT_FRAME,
+					       parsed_frm_ptr);
 
 	bss_desc_ptr->sinr = 0;
 	bss_desc_ptr->beaconInterval = parsed_frm_ptr->beaconInterval;
@@ -2285,10 +2228,17 @@ lim_roam_fill_bss_descr(struct mac_context *mac,
 		qdf_mem_copy((uint8_t *)bss_desc_ptr->mdie,
 				(uint8_t *)parsed_frm_ptr->mdie,
 				SIR_MDIE_SIZE);
+		mdie_cfg.bool_value = true;
+		mdie_cfg.uint_value =
+			(bss_desc_ptr->mdie[1] << 8) | (bss_desc_ptr->mdie[0]);
+
+		wlan_cm_roam_cfg_set_value(mac->psoc, vdev_id,
+					   MOBILITY_DOMAIN, &mdie_cfg);
 	}
-	pe_debug("chan: %d rssi: %d ie_len %d",
+	pe_debug("chan: %d rssi: %d ie_len %d mdie_present:%d mdie = %02x %02x %02x",
 		 bss_desc_ptr->chan_freq,
-		 bss_desc_ptr->rssi, ie_len);
+		 bss_desc_ptr->rssi, ie_len, bss_desc_ptr->mdiePresent,
+		 bss_desc_ptr->mdie[0], bss_desc_ptr->mdie[1], bss_desc_ptr->mdie[2]);
 
 	qdf_mem_free(parsed_frm_ptr);
 	if (ie_len) {
@@ -2416,13 +2366,6 @@ uint8_t *lim_process_rmf_disconnect_frame(struct mac_context *mac,
 	mmie_len = (mgmtcipherset & (1 << WLAN_CRYPTO_CIPHER_AES_CMAC) ?
 		    cds_get_mmie_size() : cds_get_gmac_mmie_size());
 
-	if (deauth_disassoc_frame_len < mmie_len) {
-		pe_err("Frame len %d less than MMIE len %d",
-		       deauth_disassoc_frame_len, mmie_len);
-		*extracted_length = 0;
-		return NULL;
-	}
-
 	efrm = orig_ptr + deauth_disassoc_frame_len;
 	if (!mac->pmf_offload &&
 	    !wlan_crypto_is_mmie_valid(session->vdev, orig_ptr, efrm)) {
@@ -2456,13 +2399,9 @@ pe_disconnect_callback(struct mac_context *mac, uint8_t vdev_id,
 	if (!lim_is_sb_disconnect_allowed(session))
 		return QDF_STATUS_SUCCESS;
 
-	if (!deauth_disassoc_frame ||
-	    deauth_disassoc_frame_len <
-	    (sizeof(struct wlan_frame_hdr) + sizeof(reason_code))) {
-		pe_err_rl("Discard invalid disconnect evt. frame len:%d",
-			  deauth_disassoc_frame_len);
+	if (!(deauth_disassoc_frame ||
+	      deauth_disassoc_frame_len > SIR_MAC_MIN_IE_LEN))
 		goto end;
-	}
 
 	/*
 	 * Use vdev pmf status instead of peer pmf capability as
@@ -2635,7 +2574,7 @@ lim_gen_link_specific_assoc_rsp(struct mac_context *mac_ctx,
 	}
 
 	lim_process_assoc_rsp_frame(mac_ctx, link_reassoc_rsp.ptr,
-				    link_reassoc_rsp.len - SIR_MAC_HDR_LEN_3A,
+				    link_reassoc_rsp.len,
 				    LIM_REASSOC, session_entry);
 end:
 	qdf_mem_free(link_reassoc_rsp.ptr);
@@ -2790,6 +2729,13 @@ pe_roam_synch_callback(struct mac_context *mac_ctx,
 		(struct bss_params *) ft_session_ptr->ftPEContext.pAddBssReq;
 	add_bss_params = ft_session_ptr->ftPEContext.pAddBssReq;
 	lim_delete_tdls_peers(mac_ctx, session_ptr);
+	/*
+	 * After deleting the TDLS peers notify the Firmware about TDLS STA
+	 * disconnection due to roaming
+	 */
+	wlan_tdls_notify_sta_disconnect(vdev_id, true,
+					false, session_ptr->vdev);
+
 	curr_sta_ds = dph_lookup_hash_entry(mac_ctx, session_ptr->bssId, &aid,
 					    &session_ptr->dph.dphHashTable);
 	if (!curr_sta_ds && !is_multi_link_roam(roam_sync_ind_ptr)) {
@@ -2819,23 +2765,23 @@ pe_roam_synch_callback(struct mac_context *mac_ctx,
 		return status;
 	}
 
-	if (roam_sync_ind_ptr->auth_status == ROAM_AUTH_STATUS_AUTHENTICATED)
+	if (roam_sync_ind_ptr->auth_status ==
+	    ROAM_AUTH_STATUS_AUTHENTICATED) {
+		ft_session_ptr->is_key_installed = true;
 		curr_sta_ds->is_key_installed = true;
+	}
 
 	reassoc_resp = (uint8_t *)roam_sync_ind_ptr +
 			roam_sync_ind_ptr->reassocRespOffset;
 
-	if (wlan_vdev_mlme_get_is_mlo_link(mac_ctx->psoc, vdev_id)) {
-		status = lim_gen_link_specific_assoc_rsp(mac_ctx,
+	if (wlan_vdev_mlme_get_is_mlo_link(mac_ctx->psoc, vdev_id))
+		lim_gen_link_specific_assoc_rsp(mac_ctx,
 						ft_session_ptr,
 						reassoc_resp,
 						roam_sync_ind_ptr->reassocRespLength);
-		if (QDF_IS_STATUS_ERROR(status))
-			return status;
-	}
 	else
 		lim_process_assoc_rsp_frame(mac_ctx, reassoc_resp,
-					    roam_sync_ind_ptr->reassocRespLength - SIR_MAC_HDR_LEN_3A,
+					    roam_sync_ind_ptr->reassocRespLength,
 					    LIM_REASSOC, ft_session_ptr);
 
 	lim_check_ft_initial_im_association(roam_sync_ind_ptr, ft_session_ptr);
@@ -2916,7 +2862,7 @@ static bool lim_is_beacon_miss_scenario(struct mac_context *mac,
 
    This function is called before enqueuing the frame to PE queue for further processing.
    This prevents unnecessary frames getting into PE Queue and drops them right away.
-   Frames will be dropped in the following scenarios:
+   Frames will be droped in the following scenarios:
 
    - In Scan State, drop the frames which are not marked as scan frames
    - In non-Scan state, drop the frames which are marked as scan frames.
@@ -2968,7 +2914,7 @@ tMgmtFrmDropReason lim_is_pkt_candidate_for_drop(struct mac_context *mac,
 			return eMGMT_DROP_NO_DROP;
 
 		/* Drop INFRA Beacons and Probe Responses in IBSS Mode */
-		/* This can be enhanced to even check the SSID before deciding to enqueue the frame. */
+		/* This can be enhanced to even check the SSID before deciding to enque the frame. */
 		if (capabilityInfo.ess)
 			return eMGMT_DROP_INFRA_BCN_IN_IBSS;
 
@@ -3336,10 +3282,8 @@ lim_cm_fill_link_session(struct mac_context *mac_ctx,
 		pe_session->limMlmState = eLIM_MLM_WT_REASSOC_RSP_STATE;
 	}
 end:
-	if (QDF_IS_STATUS_ERROR(status)) {
+	if (QDF_IS_STATUS_ERROR(status))
 		qdf_mem_free(pe_session->lim_join_req);
-		pe_session->lim_join_req = NULL;
-	}
 	return status;
 }
 
@@ -3497,305 +3441,5 @@ lim_mlo_roam_delete_link_peer(struct pe_session *pe_session,
 	wlan_mlo_link_peer_delete(peer);
 
 	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
-}
-#endif
-
-#ifdef WLAN_FEATURE_11BE_MLO
-static bool
-lim_match_link_info(uint8_t req_link_id,
-		    struct qdf_mac_addr *link_addr,
-		    struct mlo_partner_info *partner_info)
-{
-	uint8_t i;
-
-	for (i = 0; i < partner_info->num_partner_links; i++) {
-		if (partner_info->partner_link_info[i].link_id == req_link_id &&
-		    (qdf_is_macaddr_equal(link_addr,
-					  &partner_info->partner_link_info[i].link_addr)))
-			return true;
-	}
-
-	return false;
-}
-
-static void
-lim_add_bcn_probe(struct wlan_objmgr_vdev *vdev, uint8_t *bcn_probe,
-		  uint32_t len, qdf_freq_t freq, int32_t rssi)
-{
-	qdf_nbuf_t buf;
-	struct wlan_objmgr_pdev *pdev;
-	uint8_t *data, i, vdev_id;
-	struct mgmt_rx_event_params rx_param = {0};
-	struct wlan_frame_hdr *hdr;
-	enum mgmt_frame_type frm_type = MGMT_BEACON;
-
-	vdev_id = wlan_vdev_get_id(vdev);
-	if (!bcn_probe || !len || (len < sizeof(*hdr))) {
-		pe_err("bcn_probe is null or invalid len %d",
-		       len);
-		return;
-	}
-
-	pdev = wlan_vdev_get_pdev(vdev);
-	if (!pdev) {
-		pe_err("Failed to find pdev");
-		return;
-	}
-
-	hdr = (struct wlan_frame_hdr *)bcn_probe;
-	if ((hdr->i_fc[0] & QDF_IEEE80211_FC0_SUBTYPE_MASK) ==
-	    MGMT_SUBTYPE_PROBE_RESP)
-		frm_type = MGMT_PROBE_RESP;
-
-	rx_param.pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
-	rx_param.chan_freq = freq;
-	rx_param.rssi = rssi;
-
-	/* Set all per chain rssi as invalid */
-	for (i = 0; i < WLAN_MGMT_TXRX_HOST_MAX_ANTENNA; i++)
-		rx_param.rssi_ctl[i] = WLAN_INVALID_PER_CHAIN_RSSI;
-
-	buf = qdf_nbuf_alloc(NULL, qdf_roundup(len, 4), 0, 4, false);
-	if (!buf)
-		return;
-
-	qdf_nbuf_put_tail(buf, len);
-	qdf_nbuf_set_protocol(buf, ETH_P_CONTROL);
-
-	data = qdf_nbuf_data(buf);
-	qdf_mem_copy(data, bcn_probe, len);
-
-	pe_debug("MLO: add prb rsp to scan db");
-	/* buf will be freed by scan module in error or success case */
-	wlan_scan_process_bcn_probe_rx_sync(wlan_pdev_get_psoc(pdev), buf,
-					    &rx_param, frm_type);
-}
-
-#ifdef WLAN_FEATURE_11BE_MLO
-static QDF_STATUS
-lim_validate_probe_rsp_link_info(struct pe_session *session_entry,
-				 uint8_t *probe_rsp,
-				 uint32_t probe_rsp_len)
-{
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	uint8_t *ml_ie = NULL;
-	qdf_size_t ml_ie_total_len;
-	struct mlo_partner_info partner_info;
-	uint8_t i;
-	struct mlo_partner_info ml_partner_info;
-
-	status = util_find_mlie(probe_rsp + WLAN_PROBE_RESP_IES_OFFSET,
-				probe_rsp_len - WLAN_PROBE_RESP_IES_OFFSET,
-				&ml_ie, &ml_ie_total_len);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		pe_err("Mlo ie not found in Probe response");
-		return status;
-	}
-	status = util_get_bvmlie_persta_partner_info(ml_ie,
-						     ml_ie_total_len,
-						     &partner_info);
-
-	if (QDF_IS_STATUS_ERROR(status)) {
-		pe_err("Per STA profile parsing failed");
-		return status;
-	}
-
-	ml_partner_info = session_entry->lim_join_req->partner_info;
-	for (i = 0; i < ml_partner_info.num_partner_links; i++) {
-		if (!lim_match_link_info(ml_partner_info.partner_link_info[i].link_id,
-					 &ml_partner_info.partner_link_info[i].link_addr,
-					 &partner_info)) {
-			pe_err("Prb req link info does not match prb resp link info");
-			return QDF_STATUS_E_PROTO;
-		}
-	}
-
-	/* WAR: currently util_gen_link_reqrsp_cmn generates only the first
-	 * partner link and DUT only 2 mlo link is supported, so let's just
-	 * comparing the first partner info to check whether mlo is possible.
-	 */
-	if (ml_partner_info.num_partner_links == 1) {
-		if (partner_info.partner_link_info[0].link_id ==
-		    ml_partner_info.partner_link_info[0].link_id &&
-		    (qdf_is_macaddr_equal(&ml_partner_info.partner_link_info[0].link_addr,
-					  &partner_info.partner_link_info[0].link_addr)))
-			status = QDF_STATUS_SUCCESS;
-		else
-			status = QDF_STATUS_E_PROTO;
-
-		pe_debug("DUT num partner: %d, AP num partner: %d, status: %d",
-			 ml_partner_info.num_partner_links,
-			 partner_info.num_partner_links, status);
-	}
-
-	return status;
-}
-
-static void
-lim_clear_ml_partner_info(struct pe_session *session_entry)
-{
-	uint8_t idx;
-	struct mlo_partner_info *partner_info = NULL;
-
-	if (!session_entry || !session_entry->lim_join_req)
-		return;
-
-	partner_info = &session_entry->lim_join_req->partner_info;
-	if (!partner_info) {
-		pe_err("Partner link info not present");
-		return;
-	}
-	pe_debug_rl("Clear Partner Link/s information");
-	for (idx = 0; idx < partner_info->num_partner_links; idx++) {
-		partner_info->partner_link_info[idx].link_id = 0;
-		qdf_zero_macaddr(
-			&partner_info->partner_link_info[idx].link_addr);
-	}
-	partner_info->num_partner_links = 0;
-}
-#else
-static inline void
-lim_clear_ml_partner_info(struct pe_session *session_entry)
-{
-}
-#endif
-
-QDF_STATUS lim_check_for_ml_probe_req(struct pe_session *session)
-{
-	if (!session || !session->lim_join_req)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	if (session->lim_join_req->is_ml_probe_req_sent)
-		return QDF_STATUS_SUCCESS;
-
-	return QDF_STATUS_E_FAILURE;
-}
-
-QDF_STATUS
-lim_gen_link_specific_probe_rsp(struct mac_context *mac_ctx,
-				struct pe_session *session_entry,
-				tpSirProbeRespBeacon rcvd_probe_resp,
-				uint8_t *probe_rsp,
-				uint32_t probe_rsp_len,
-				int32_t rssi)
-{
-	struct element_info link_probe_rsp = {0};
-	struct qdf_mac_addr sta_link_addr;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct mlo_link_info *link_info = NULL;
-	struct mlo_partner_info *partner_info;
-	uint8_t chan;
-	uint8_t op_class;
-	uint16_t chan_freq;
-
-	if (!session_entry)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	if (!session_entry->lim_join_req)
-		return status;
-
-	partner_info = &session_entry->lim_join_req->partner_info;
-	if (!partner_info->num_partner_links) {
-		pe_debug("No partner link info since supports 1 link only");
-		return status;
-	}
-
-	if (session_entry->lim_join_req->is_ml_probe_req_sent &&
-	    rcvd_probe_resp->mlo_ie.mlo_ie_present) {
-
-		session_entry->lim_join_req->is_ml_probe_req_sent = false;
-
-		status = lim_validate_probe_rsp_link_info(session_entry,
-							  probe_rsp,
-							  probe_rsp_len);
-
-		if (QDF_IS_STATUS_ERROR(status)) {
-			lim_clear_ml_partner_info(session_entry);
-			goto end;
-		}
-
-		link_probe_rsp.ptr = qdf_mem_malloc(probe_rsp_len);
-		if (!link_probe_rsp.ptr)
-			return QDF_STATUS_E_NOMEM;
-
-		qdf_mem_copy(&sta_link_addr, session_entry->self_mac_addr,
-			     QDF_MAC_ADDR_SIZE);
-
-		link_probe_rsp.len = probe_rsp_len;
-		status = util_gen_link_probe_rsp(probe_rsp,
-						 probe_rsp_len,
-						 sta_link_addr,
-						 link_probe_rsp.ptr,
-						 probe_rsp_len,
-						 (qdf_size_t *)&link_probe_rsp.len);
-
-		if (QDF_IS_STATUS_ERROR(status)) {
-			pe_err("MLO: Link probe response generation failed %d", status);
-			lim_clear_ml_partner_info(session_entry);
-			status = QDF_STATUS_E_FAILURE;
-			goto end;
-		}
-
-		/* Currently only 2 link mlo is supported */
-		link_info = &partner_info->partner_link_info[0];
-		wlan_get_chan_by_bssid_from_rnr(session_entry->vdev,
-						session_entry->cm_id,
-						&link_info->link_addr,
-						&chan, &op_class);
-		if (!chan)
-			wlan_get_chan_by_link_id_from_rnr(session_entry->vdev,
-							  session_entry->cm_id,
-							  link_info->link_id,
-							  &chan, &op_class);
-		if (!chan) {
-			pe_err("Invalid link id %d link mac: " QDF_MAC_ADDR_FMT,
-			       link_info->link_id,
-			       QDF_MAC_ADDR_REF(link_info->link_addr.bytes));
-			status = QDF_STATUS_E_FAILURE;
-			goto end;
-		}
-		chan_freq = wlan_reg_chan_opclass_to_freq(chan, op_class,
-							  true);
-
-		lim_add_bcn_probe(session_entry->vdev, link_probe_rsp.ptr,
-				  link_probe_rsp.len,
-				  chan_freq, rssi);
-	} else {
-		return status;
-	}
-end:
-	if (link_probe_rsp.ptr)
-		qdf_mem_free(link_probe_rsp.ptr);
-	link_probe_rsp.len = 0;
-	return status;
-}
-#endif
-
-#ifdef WLAN_FEATURE_SR
-void lim_update_vdev_sr_elements(struct pe_session *session_entry,
-				 tpDphHashNode sta_ds)
-{
-	uint8_t sr_ctrl;
-	uint8_t non_srg_max_pd_offset, srg_min_pd_offset, srg_max_pd_offset;
-	tDot11fIEspatial_reuse *srp_ie = &sta_ds->parsed_ies.srp_ie;
-
-	sr_ctrl = srp_ie->sr_value15_allow << 4 |
-		  srp_ie->srg_info_present << 3 |
-		  srp_ie->non_srg_offset_present << 2 |
-		  srp_ie->non_srg_pd_sr_disallow << 1 |
-		  srp_ie->psr_disallow;
-	non_srg_max_pd_offset =
-		srp_ie->non_srg_offset.info.non_srg_pd_max_offset;
-	srg_min_pd_offset = srp_ie->srg_info.info.srg_pd_min_offset;
-	srg_max_pd_offset = srp_ie->srg_info.info.srg_pd_max_offset;
-	pe_debug("Spatial Reuse Control field: %x Non-SRG Max PD Offset: %x SRG range %d - %d",
-		 sr_ctrl, non_srg_max_pd_offset, srg_min_pd_offset,
-		 srg_max_pd_offset);
-
-	wlan_vdev_mlme_set_sr_ctrl(session_entry->vdev, sr_ctrl);
-	wlan_vdev_mlme_set_pd_offset(session_entry->vdev,
-				     non_srg_max_pd_offset);
-	wlan_vdev_mlme_set_srg_pd_offset(session_entry->vdev, srg_max_pd_offset,
-					 srg_min_pd_offset);
 }
 #endif

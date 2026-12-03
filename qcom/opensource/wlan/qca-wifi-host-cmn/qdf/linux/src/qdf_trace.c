@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -48,10 +48,8 @@ qdf_declare_param(qdf_log_flush_timer_period, uint);
 #include "qdf_mc_timer.h"
 #include <host_diag_core_log.h>
 
-#if defined(WLAN_FEATURE_CONNECTIVITY_LOGGING) || \
-	defined(CONNECTIVITY_DIAG_EVENT)
+#ifdef WLAN_FEATURE_CONNECTIVITY_LOGGING
 #include <wlan_connectivity_logging.h>
-#include "i_host_diag_core_event.h"
 #endif
 
 /* Global qdf print id */
@@ -396,7 +394,7 @@ void qdf_trace(uint8_t module, uint16_t code, uint16_t session, uint32_t data)
 		return;
 
 	qdf_get_time_of_the_day_in_hr_min_sec_usec(time, sizeof(time));
-	/* Acquire the lock so that only one thread at a time can fill the ring
+	/* Aquire the lock so that only one thread at a time can fill the ring
 	 * buffer
 	 */
 	spin_lock_irqsave(&ltrace_lock, flags);
@@ -443,10 +441,19 @@ void qdf_mtrace_log(QDF_MODULE_ID src_module, QDF_MODULE_ID dst_module,
 		    uint16_t message_id, uint8_t vdev_id)
 {
 	uint32_t trace_log, payload;
-	static uint16_t counter;
+	static __qdf_atomic_t counter;
+	static bool initialized = false;
+
+	// Initialize counter only once
+	if (!initialized) {
+		qdf_atomic_init(&counter);
+		initialized = true;
+	}
 
 	trace_log = (src_module << 23) | (dst_module << 15) | message_id;
-	payload = (vdev_id << 16) | counter++;
+
+	qdf_atomic_add(1, &counter);
+	payload = ((uint32_t)vdev_id << 16) | (qdf_atomic_read(&counter) & 0xFFFF);
 
 	QDF_TRACE(src_module, QDF_TRACE_LEVEL_TRACE, "%x %x",
 		  trace_log, payload);
@@ -508,7 +515,7 @@ qdf_export_symbol(qdf_trace_register);
  * @session: Session id of log
  * @count: Number of lines to dump starting from tail to head
  *
- * This function will be called up on issuing ioctl call as mentioned following
+ * This function will be called up on issueing ioctl call as mentioned following
  * [iwpriv wlan0 dumplog 0 0 <n> <bitmask_of_module>]
  *
  * <n> - number lines to dump starting from tail to head.
@@ -537,7 +544,7 @@ void qdf_trace_dump_all(void *p_mac, uint8_t code, uint8_t session,
 		  g_qdf_trace_data.num, g_qdf_trace_data.head,
 		  g_qdf_trace_data.tail);
 
-	/* acquire the lock so that only one thread at a time can read
+	/* aquire the lock so that only one thread at a time can read
 	 * the ring buffer
 	 */
 	spin_lock(&ltrace_lock);
@@ -1727,194 +1734,7 @@ static bool qdf_log_icmp_pkt(uint8_t vdev_id, struct sk_buff *skb,
 	return false;
 }
 
-#ifdef CONNECTIVITY_DIAG_EVENT
-enum diag_tx_status wlan_get_diag_tx_status(enum qdf_dp_tx_rx_status tx_status)
-{
-	switch (tx_status) {
-	case DIAG_TX_RX_STATUS_FW_DISCARD:
-	case DIAG_TX_RX_STATUS_INVALID:
-	case DIAG_TX_RX_STATUS_DROP:
-	case DIAG_TX_RX_STATUS_DOWNLOAD_SUCC:
-	case DIAG_TX_RX_STATUS_DEFAULT:
-	default:
-		return DIAG_TX_STATUS_FAIL;
-	case DIAG_TX_RX_STATUS_NO_ACK:
-		return DIAG_TX_STATUS_NO_ACK;
-	case DIAG_TX_RX_STATUS_OK:
-		return DIAG_TX_STATUS_ACK;
-	}
-
-	return DIAG_TX_STATUS_FAIL;
-}
-
-/**
- * qdf_subtype_to_wlan_main_tag() - Convert qdf subtype to wlan main tag
- * @subtype: EAPoL key subtype
- *
- * Return: Wlan main tag subtype
- */
-static int qdf_subtype_to_wlan_main_tag(enum qdf_proto_subtype subtype)
-{
-	switch (subtype) {
-	case QDF_PROTO_DHCP_DISCOVER:
-		return WLAN_CONN_DIAG_DHCP_DISC_EVENT;
-	case QDF_PROTO_DHCP_REQUEST:
-		return WLAN_CONN_DIAG_DHCP_REQUEST_EVENT;
-	case QDF_PROTO_DHCP_OFFER:
-		return WLAN_CONN_DIAG_DHCP_OFFER_EVENT;
-	case QDF_PROTO_DHCP_ACK:
-		return WLAN_CONN_DIAG_DHCP_ACK_EVENT;
-	case QDF_PROTO_DHCP_NACK:
-		return WLAN_CONN_DIAG_DHCP_NACK_EVENT;
-	case QDF_PROTO_EAPOL_M1:
-		return WLAN_CONN_DIAG_EAPOL_M1_EVENT;
-	case QDF_PROTO_EAPOL_M2:
-		return WLAN_CONN_DIAG_EAPOL_M2_EVENT;
-	case QDF_PROTO_EAPOL_M3:
-		return WLAN_CONN_DIAG_EAPOL_M3_EVENT;
-	case QDF_PROTO_EAPOL_M4:
-		return WLAN_CONN_DIAG_EAPOL_M4_EVENT;
-	default:
-		return WLAN_CONN_DIAG_MAX;
-	}
-}
-
-/**
- * qdf_get_wlan_eap_code() - Get EAP code
- * @data: skb data pointer
- *
- * Return: EAP code value
- */
-static int qdf_get_wlan_eap_code(uint8_t *data)
-{
-	uint8_t code = *(data + EAP_CODE_OFFSET);
-
-	switch (code) {
-	case QDF_EAP_REQUEST:
-		return WLAN_CONN_DIAG_EAP_REQ_EVENT;
-	case QDF_EAP_RESPONSE:
-		return WLAN_CONN_DIAG_EAP_RESP_EVENT;
-	case QDF_EAP_SUCCESS:
-		return WLAN_CONN_DIAG_EAP_SUCC_EVENT;
-	case QDF_EAP_FAILURE:
-		return WLAN_CONN_DIAG_EAP_FAIL_EVENT;
-	default:
-		return WLAN_CONN_DIAG_MAX;
-	}
-}
-
-/**
- * qdf_eapol_get_key_type() - Get EAPOL key type
- * @data: skb data pointer
- * @subtype: EAPoL key subtype
- *
- * Return: EAPOL key type
- */
-static
-uint8_t qdf_eapol_get_key_type(uint8_t *data, enum qdf_proto_subtype subtype)
-{
-	uint16_t key_info = *(uint16_t *)(data + EAPOL_KEY_INFO_OFFSET);
-
-	/* If key type is PTK, key type will be set in EAPOL Key info */
-	if (key_info & EAPOL_KEY_TYPE_MASK)
-		return qdf_subtype_to_wlan_main_tag(subtype);
-	else if (key_info & EAPOL_KEY_ENCRYPTED_MASK)
-		return WLAN_CONN_DIAG_GTK_M1_EVENT;
-	else
-		return WLAN_CONN_DIAG_GTK_M2_EVENT;
-}
-
-/**
- * qdf_skip_wlan_connectivity_log() - Check if connectivity log need to skip
- * @type: Protocol type
- * @subtype: Protocol subtype
- * @dir: Rx or Tx
- *
- * Return: true or false
- */
-static inline
-bool qdf_skip_wlan_connectivity_log(enum qdf_proto_type type,
-				    enum qdf_proto_subtype subtype,
-				    enum qdf_proto_dir dir)
-{
-	if (dir == QDF_RX && type == QDF_PROTO_TYPE_DHCP &&
-	    (subtype == QDF_PROTO_DHCP_DISCOVER ||
-	     subtype == QDF_PROTO_DHCP_REQUEST))
-		return true;
-	return false;
-}
-
-/**
- * qdf_fill_wlan_connectivity_log() - Fill and queue protocol packet to logging
- * the logging queue
- * @type: Protocol type
- * @subtype: Protocol subtype
- * @dir: Rx or Tx
- * @qdf_tx_status: Tx completion status
- * @vdev_id: DP vdev ID
- * @data: skb data pointer
- *
- * Return: None
- */
-static
-void qdf_fill_wlan_connectivity_log(enum qdf_proto_type type,
-				    enum qdf_proto_subtype subtype,
-				    enum qdf_proto_dir dir,
-				    enum qdf_dp_tx_rx_status qdf_tx_status,
-				    uint8_t vdev_id, uint8_t *data)
-{
-	uint8_t pkt_type;
-
-	WLAN_HOST_DIAG_EVENT_DEF(wlan_diag_event, struct wlan_diag_packet_info);
-
-	if (qdf_skip_wlan_connectivity_log(type, subtype, dir))
-		return;
-
-	qdf_mem_zero(&wlan_diag_event, sizeof(wlan_diag_event));
-
-	wlan_diag_event.diag_cmn.timestamp_us =
-					qdf_get_time_of_the_day_ms() * 1000;
-	wlan_diag_event.diag_cmn.ktime_us = qdf_ktime_to_us(qdf_ktime_get());
-	wlan_diag_event.diag_cmn.vdev_id = vdev_id;
-
-	wlan_diag_event.version = DIAG_MGMT_VERSION;
-
-	if (type == QDF_PROTO_TYPE_DHCP) {
-		wlan_diag_event.subtype =
-					qdf_subtype_to_wlan_main_tag(subtype);
-	} else if (type == QDF_PROTO_TYPE_EAPOL) {
-		pkt_type = *(data + EAPOL_PACKET_TYPE_OFFSET);
-		if (pkt_type == EAPOL_PACKET_TYPE_EAP) {
-			wlan_diag_event.subtype =
-						qdf_get_wlan_eap_code(data);
-			wlan_diag_event.eap_type =
-						*(data + EAP_TYPE_OFFSET);
-			wlan_diag_event.eap_len =
-			   qdf_ntohs(*(uint16_t *)(data + EAP_LENGTH_OFFSET));
-		} else if (pkt_type == EAPOL_PACKET_TYPE_KEY) {
-			wlan_diag_event.subtype =
-					qdf_eapol_get_key_type(data, subtype);
-		} else if (pkt_type == EAPOL_PACKET_TYPE_START) {
-			wlan_diag_event.subtype =
-					WLAN_CONN_DIAG_EAP_START_EVENT;
-			wlan_diag_event.eap_len =
-			    qdf_ntohs(*(uint16_t *)(data + EAPOL_PKT_LEN_OFFSET));
-		} else {
-			return;
-		}
-	} else {
-		return;
-	}
-
-	/*Tx completion status needs to be logged*/
-	if (dir == QDF_TX)
-		wlan_diag_event.tx_status =
-					wlan_get_diag_tx_status(qdf_tx_status);
-
-	WLAN_HOST_DIAG_EVENT_REPORT(&wlan_diag_event, EVENT_WLAN_CONN_DP);
-}
-
-#elif defined(WLAN_FEATURE_CONNECTIVITY_LOGGING)
+#ifdef WLAN_FEATURE_CONNECTIVITY_LOGGING
 /**
  * qdf_subtype_to_wlan_main_tag() - Convert qdf subtype to wlan main tag
  * @subtype: EAPoL key subtype
@@ -1960,7 +1780,7 @@ static int qdf_get_wlan_eap_code(uint8_t *data)
 	switch (code) {
 	case QDF_EAP_REQUEST:
 		return WLAN_EAP_REQUEST;
-	case QDF_EAP_RESPONSE:
+	case QDF_EAP_RESPONE:
 		return WLAN_EAP_RESPONSE;
 	case QDF_EAP_SUCCESS:
 		return WLAN_EAP_SUCCESS;
@@ -2012,6 +1832,18 @@ bool qdf_skip_wlan_connectivity_log(enum qdf_proto_type type,
 	return false;
 }
 
+/**
+ * qdf_fill_wlan_connectivity_log() - Fill and queue protocol packet to logging
+ * the logging queue
+ * @type: Protocol type
+ * @subtype: Protocol subtype
+ * @dir: Rx or Tx
+ * @qdf_tx_status: Tx completion status
+ * @vdev_id: DP vdev ID
+ * @data: skb data pointer
+ *
+ * Return: None
+ */
 static
 void qdf_fill_wlan_connectivity_log(enum qdf_proto_type type,
 				    enum qdf_proto_subtype subtype,
@@ -2032,7 +1864,7 @@ void qdf_fill_wlan_connectivity_log(enum qdf_proto_type type,
 		log_buf.log_subtype = qdf_subtype_to_wlan_main_tag(subtype);
 	} else if (type == QDF_PROTO_TYPE_EAPOL) {
 		pkt_type = *(data + EAPOL_PACKET_TYPE_OFFSET);
-		if (pkt_type == EAPOL_PACKET_TYPE_EAP) {
+		if (pkt_type == 0) {
 			log_buf.log_subtype = qdf_get_wlan_eap_code(data);
 			log_buf.pkt_info.eap_type = *(data + EAP_TYPE_OFFSET);
 			log_buf.pkt_info.eap_len =
@@ -3341,7 +3173,7 @@ void qdf_dp_trace_dump_all(uint32_t count, uint8_t pdev_id)
 		      g_qdf_dp_trace_data.num, g_qdf_dp_trace_data.head,
 		      g_qdf_dp_trace_data.tail);
 
-	/* acquire the lock so that only one thread at a time can read
+	/* aquire the lock so that only one thread at a time can read
 	 * the ring buffer
 	 */
 	spin_lock_bh(&l_dp_trace_lock);
@@ -3558,7 +3390,7 @@ struct category_name_info g_qdf_category_name[MAX_SUPPORTED_CATEGORY] = {
 	[QDF_MODULE_ID_CFR] = {"CFR"},
 	[QDF_MODULE_ID_DP_TX_CAPTURE] = {"TX_CAPTURE_ENHANCE"},
 	[QDF_MODULE_ID_INTEROP_ISSUES_AP] = {"INTEROP_ISSUES_AP"},
-	[QDF_MODULE_ID_DENYLIST_MGR] = {"dlm"},
+	[QDF_MODULE_ID_BLACKLIST_MGR] = {"blm"},
 	[QDF_MODULE_ID_QLD] = {"QLD"},
 	[QDF_MODULE_ID_DYNAMIC_MODE_CHG] = {"Dynamic Mode Change"},
 	[QDF_MODULE_ID_COEX] = {"COEX"},
@@ -3597,16 +3429,7 @@ struct category_name_info g_qdf_category_name[MAX_SUPPORTED_CATEGORY] = {
 	[QDF_MODULE_ID_MON] = {"MONITOR"},
 	[QDF_MODULE_ID_AFC] = {"AFC"},
 	[QDF_MODULE_ID_TWT] = {"TWT"},
-	[QDF_MODULE_ID_SON] = {"SON"},
-	[QDF_MODULE_ID_WLAN_PRE_CAC] = {"PRE_CAC"},
-	[QDF_MODULE_ID_T2LM] = {"T2LM"},
-	[QDF_MODULE_ID_DP_SAWF] = {"DP_SAWF"},
-	[QDF_MODULE_ID_SCS] = {"SCS"},
-	[QDF_MODULE_ID_DP_UMAC_RESET] = {"UMAC_HW_RESET"},
 	[QDF_MODULE_ID_COAP] = {"COAP"},
-	[QDF_MODULE_ID_FTM_TIME_SYNC] = {"Time Sync"},
-	[QDF_MODULE_ID_WIFI_RADAR] = {"WIFI RADAR"},
-	[QDF_MODULE_ID_CDP] =  {"CDP"},
 	[QDF_MODULE_ID_ANY] = {"ANY"},
 };
 qdf_export_symbol(g_qdf_category_name);
@@ -3650,7 +3473,7 @@ static qdf_time_t __log_window_end;
 static qdf_atomic_t __log_window_count;
 uint32_t qdf_rl_print_count = WLAN_MAX_LOGS_PER_SEC;
 uint32_t qdf_rl_print_time = 1;
-uint32_t qdf_rl_print_suppressed;
+uint32_t qdf_rl_print_supressed;
 
 /**
  * qdf_detected_excessive_logging() - Excessive logging detected
@@ -3699,32 +3522,32 @@ void qdf_rl_print_time_set(uint32_t rl_print_time)
 
 qdf_export_symbol(qdf_rl_print_time_set);
 
-void qdf_rl_print_suppressed_log(void)
+void qdf_rl_print_supressed_log(void)
 {
-	if (qdf_rl_print_suppressed) {
-		pr_err("QDF Ratelimiting: %d prints suppressed",
-		       qdf_rl_print_suppressed);
-		qdf_rl_print_suppressed = 0;
+	if (qdf_rl_print_supressed) {
+		pr_err("QDF Ratelimiting: %d prints supressed",
+		       qdf_rl_print_supressed);
+		qdf_rl_print_supressed = 0;
 	}
 }
 
-void qdf_rl_print_suppressed_inc(void)
+void qdf_rl_print_supressed_inc(void)
 {
-	qdf_rl_print_suppressed++;
+	qdf_rl_print_supressed++;
 }
 #else
-#define qdf_rl_print_suppressed_log()
-#define qdf_rl_print_suppressed_inc()
+#define qdf_rl_print_supressed_log()
+#define qdf_rl_print_supressed_inc()
 #endif /* WLAN_MAX_LOGS_PER_SEC */
 
 #ifdef QDF_TRACE_PRINT_ENABLE
 static inline void print_to_console(char *str_buffer)
 {
 	if (qdf_in_interrupt() && qdf_detected_excessive_logging()) {
-		qdf_rl_print_suppressed_inc();
+		qdf_rl_print_supressed_inc();
 		return;
 	}
-	qdf_rl_print_suppressed_log();
+	qdf_rl_print_supressed_log();
 	pr_err("%s\n", str_buffer);
 }
 #else
@@ -4143,7 +3966,7 @@ static void set_default_trace_levels(struct category_info *cinfo)
 		[QDF_MODULE_ID_CFR] = QDF_TRACE_LEVEL_ERROR,
 		[QDF_MODULE_ID_DP_TX_CAPTURE] = QDF_TRACE_LEVEL_FATAL,
 		[QDF_MODULE_ID_INTEROP_ISSUES_AP] = QDF_TRACE_LEVEL_NONE,
-		[QDF_MODULE_ID_DENYLIST_MGR] = QDF_TRACE_LEVEL_NONE,
+		[QDF_MODULE_ID_BLACKLIST_MGR] = QDF_TRACE_LEVEL_NONE,
 		[QDF_MODULE_ID_QLD] = QDF_TRACE_LEVEL_ERROR,
 		[QDF_MODULE_ID_DYNAMIC_MODE_CHG] = QDF_TRACE_LEVEL_INFO,
 		[QDF_MODULE_ID_COEX] = QDF_TRACE_LEVEL_ERROR,
@@ -4181,16 +4004,7 @@ static void set_default_trace_levels(struct category_info *cinfo)
 		[QDF_MODULE_ID_MON] = QDF_TRACE_LEVEL_ERROR,
 		[QDF_MODULE_ID_MGMT_RX_REO] = QDF_TRACE_LEVEL_ERROR,
 		[QDF_MODULE_ID_TWT] = QDF_TRACE_LEVEL_ERROR,
-		[QDF_MODULE_ID_WLAN_PRE_CAC] = QDF_TRACE_LEVEL_ERROR,
-		[QDF_MODULE_ID_T2LM] = QDF_TRACE_LEVEL_ERROR,
-		[QDF_MODULE_ID_DP_SAWF] = QDF_TRACE_LEVEL_ERROR,
-		[QDF_MODULE_ID_SCS] = QDF_TRACE_LEVEL_ERROR,
-		[QDF_MODULE_ID_DP_UMAC_RESET] = QDF_TRACE_LEVEL_ERROR,
 		[QDF_MODULE_ID_COAP] = QDF_TRACE_LEVEL_ERROR,
-		[QDF_MODULE_ID_FTM_TIME_SYNC] = QDF_TRACE_LEVEL_NONE,
-		[QDF_MODULE_ID_AFC] = QDF_TRACE_LEVEL_NONE,
-		[QDF_MODULE_ID_WIFI_RADAR] = QDF_TRACE_LEVEL_NONE,
-		[QDF_MODULE_ID_TARGET] = QDF_TRACE_LEVEL_NONE,
 		[QDF_MODULE_ID_ANY] = QDF_TRACE_LEVEL_INFO,
 	};
 
@@ -4618,128 +4432,3 @@ qdf_export_symbol(__qdf_bug);
 #endif /* CONFIG_SLUB_DEBUG */
 #endif /* PANIC_ON_BUG */
 
-#ifdef WLAN_QCOM_VA_MINIDUMP
-static bool qdf_va_md_initialized;
-static qdf_list_t qdf_va_md_list;
-static qdf_spinlock_t qdf_va_md_list_lock;
-#define QDF_MINIDUMP_LIST_SIZE 128
-
-struct qdf_va_md_entry {
-	qdf_list_node_t node;
-	struct va_md_entry data;
-};
-
-static int qdf_va_md_notif_handler(struct notifier_block *this,
-				   unsigned long event, void *ptr)
-{
-	struct qdf_va_md_entry *entry;
-	struct qdf_va_md_entry *next;
-
-	qdf_spin_lock_irqsave(&qdf_va_md_list_lock);
-	qdf_list_for_each_del(&qdf_va_md_list, entry, next, node) {
-		qcom_va_md_add_region(&entry->data);
-	}
-
-	qdf_spin_unlock_irqrestore(&qdf_va_md_list_lock);
-	return NOTIFY_OK;
-}
-
-static struct notifier_block qdf_va_md_notif_blk = {
-	.notifier_call = qdf_va_md_notif_handler,
-	.priority = INT_MAX,
-};
-
-void __qdf_minidump_init(void)
-{
-	int ret;
-
-	if (qdf_va_md_initialized)
-		return;
-
-	qdf_spinlock_create(&qdf_va_md_list_lock);
-	qdf_list_create(&qdf_va_md_list, QDF_MINIDUMP_LIST_SIZE);
-	ret = qcom_va_md_register(qdf_trace_wlan_modname(),
-				  &qdf_va_md_notif_blk);
-	qdf_va_md_initialized = !ret;
-}
-
-qdf_export_symbol(__qdf_minidump_init);
-
-void __qdf_minidump_deinit(void)
-{
-	struct qdf_va_md_entry *entry;
-	struct qdf_va_md_entry *next;
-
-	if (!qdf_va_md_initialized)
-		return;
-
-	qdf_va_md_initialized = false;
-	qcom_va_md_unregister(qdf_trace_wlan_modname(),
-			      &qdf_va_md_notif_blk);
-	qdf_spin_lock_irqsave(&qdf_va_md_list_lock);
-	qdf_list_for_each_del(&qdf_va_md_list, entry, next, node) {
-		qdf_list_remove_node(&qdf_va_md_list, &entry->node);
-		qdf_mem_free(entry);
-	}
-
-	qdf_list_destroy(&qdf_va_md_list);
-	qdf_spin_unlock_irqrestore(&qdf_va_md_list_lock);
-	qdf_spinlock_destroy(&qdf_va_md_list_lock);
-}
-
-qdf_export_symbol(__qdf_minidump_deinit);
-
-void __qdf_minidump_log(void *start_addr, size_t size, const char *name)
-{
-	struct qdf_va_md_entry *entry;
-	QDF_STATUS status;
-
-	if (!qdf_va_md_initialized)
-		return;
-
-	entry = qdf_mem_malloc(sizeof(*entry));
-	if (!entry) {
-		qdf_err("malloc failed for %s: %pK, %zu",
-			name, start_addr, size);
-		return;
-	}
-
-	qdf_str_lcopy(entry->data.owner, name, sizeof(entry->data.owner));
-	entry->data.vaddr = (unsigned long)start_addr;
-	entry->data.size = size;
-
-	qdf_spin_lock_irqsave(&qdf_va_md_list_lock);
-	status = qdf_list_insert_front(&qdf_va_md_list, &entry->node);
-	qdf_spin_unlock_irqrestore(&qdf_va_md_list_lock);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		qdf_err("Failed to insert qdf va md entry, status %d", status);
-		qdf_mem_free(entry);
-	}
-}
-
-qdf_export_symbol(__qdf_minidump_log);
-
-void __qdf_minidump_remove(void *addr, size_t size, const char *name)
-{
-	struct qdf_va_md_entry *entry;
-	struct qdf_va_md_entry *next;
-
-	if (!qdf_va_md_initialized)
-		return;
-
-	qdf_spin_lock_irqsave(&qdf_va_md_list_lock);
-	qdf_list_for_each_del(&qdf_va_md_list, entry, next, node) {
-		if (entry->data.vaddr == (unsigned long)addr &&
-		    entry->data.size == size &&
-		    !qdf_str_cmp(entry->data.owner, name)) {
-			qdf_list_remove_node(&qdf_va_md_list, &entry->node);
-			qdf_mem_free(entry);
-			break;
-		}
-	}
-
-	qdf_spin_unlock_irqrestore(&qdf_va_md_list_lock);
-}
-
-qdf_export_symbol(__qdf_minidump_remove);
-#endif

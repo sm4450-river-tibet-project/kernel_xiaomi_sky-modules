@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -43,10 +43,6 @@
 #include <linux/stacktrace.h>
 #include <qdf_defer.h>
 #include <qdf_module.h>
-
-/* Function declarations and documentation */
-
-typedef int (*qdf_thread_os_func)(void *data);
 
 /**
  *  qdf_sleep() - sleep
@@ -147,11 +143,11 @@ qdf_export_symbol(qdf_create_thread);
 
 static uint16_t qdf_thread_id;
 
-qdf_thread_t *qdf_thread_run(qdf_thread_func callback, void *context)
+qdf_thread_t *qdf_thread_run(qdf_thread_os_func callback, void *context)
 {
 	struct task_struct *thread;
 
-	thread = kthread_create((qdf_thread_os_func)callback, context,
+	thread = kthread_create(callback, context,
 				"qdf %u", qdf_thread_id++);
 	if (IS_ERR(thread))
 		return NULL;
@@ -306,10 +302,11 @@ void qdf_cpumask_copy(qdf_cpu_mask *dstp,
 
 qdf_export_symbol(qdf_cpumask_copy);
 
-void qdf_cpumask_or(qdf_cpu_mask *dstp, qdf_cpu_mask *src1p,
-		    qdf_cpu_mask *src2p)
+void
+qdf_thread_cpumap_print_to_pagebuf(bool list, char *new_mask_str,
+				   qdf_cpu_mask *new_mask)
 {
-	cpumask_or(dstp, src1p, src2p);
+	cpumap_print_to_pagebuf(list, new_mask_str, new_mask);
 }
 
-qdf_export_symbol(qdf_cpumask_or);
+qdf_export_symbol(qdf_thread_cpumap_print_to_pagebuf);

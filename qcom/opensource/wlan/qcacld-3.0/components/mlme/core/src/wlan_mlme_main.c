@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -30,8 +30,6 @@
 #include "wlan_mlme_api.h"
 #include <wlan_crypto_global_api.h>
 #include <wlan_mlo_mgr_cmn.h>
-#include "wlan_mlme_ucfg_api.h"
-#include "wifi_pos_ucfg_i.h"
 
 #define NUM_OF_SOUNDING_DIMENSIONS     1 /*Nss - 1, (Nss = 2 for 2x2)*/
 
@@ -179,86 +177,43 @@ QDF_STATUS mlme_get_peer_mic_len(struct wlan_objmgr_psoc *psoc, uint8_t pdev_id,
 }
 
 void
-wlan_acquire_peer_key_wakelock(struct wlan_objmgr_pdev *pdev, uint8_t *mac_addr)
+wlan_acquire_peer_key_wakelock(struct wlan_objmgr_vdev *vdev, uint8_t *mac_addr)
 {
-	uint8_t pdev_id;
-	struct wlan_objmgr_peer *peer;
-	struct peer_mlme_priv_obj *peer_priv;
-	struct wlan_objmgr_psoc *psoc;
+	struct mlme_legacy_priv *mlme_priv;
 
-	psoc = wlan_pdev_get_psoc(pdev);
-	if (!psoc)
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv)
 		return;
 
-	pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
-	peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
-				    WLAN_LEGACY_MAC_ID);
-	if (!peer)
-		return;
+	qdf_atomic_inc(&mlme_priv->set_key_wakelock_counter);
+	mlme_debug(QDF_MAC_ADDR_FMT " VDEV-%d Acquire set key wake lock cnt %d",
+		   QDF_MAC_ADDR_REF(mac_addr), wlan_vdev_get_id(vdev),
+		   qdf_atomic_read(&mlme_priv->set_key_wakelock_counter));
 
-	peer_priv = wlan_objmgr_peer_get_comp_private_obj(peer,
-							  WLAN_UMAC_COMP_MLME);
-	if (!peer_priv) {
-		wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
-		return;
-	}
-
-	if (peer_priv->is_key_wakelock_set) {
-		wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
-		return;
-	}
-
-	mlme_debug(QDF_MAC_ADDR_FMT ": Acquire set key wake lock for %d ms",
-		   QDF_MAC_ADDR_REF(mac_addr),
-		   MLME_PEER_SET_KEY_WAKELOCK_TIMEOUT);
-	qdf_wake_lock_timeout_acquire(&peer_priv->peer_set_key_wakelock,
+	qdf_wake_lock_timeout_acquire(&mlme_priv->peer_set_key_wakelock,
 				      MLME_PEER_SET_KEY_WAKELOCK_TIMEOUT);
-	qdf_runtime_pm_prevent_suspend(
-			&peer_priv->peer_set_key_runtime_wakelock);
-	peer_priv->is_key_wakelock_set = true;
-
-	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
+	qdf_runtime_pm_prevent_suspend(&mlme_priv->peer_set_key_rt_wakelock);
 }
 
 void
-wlan_release_peer_key_wakelock(struct wlan_objmgr_pdev *pdev, uint8_t *mac_addr)
+wlan_release_peer_key_wakelock(struct wlan_objmgr_vdev *vdev, uint8_t *mac_addr)
 {
-	uint8_t pdev_id;
-	struct wlan_objmgr_peer *peer;
-	struct peer_mlme_priv_obj *peer_priv;
-	struct wlan_objmgr_psoc *psoc;
+	struct mlme_legacy_priv *mlme_priv;
 
-	psoc = wlan_pdev_get_psoc(pdev);
-	if (!psoc)
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv ||
+	    qdf_atomic_read(&mlme_priv->set_key_wakelock_counter) <= 0)
 		return;
 
-	pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
-	peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
-				    WLAN_LEGACY_MAC_ID);
-	if (!peer)
-		return;
+	qdf_atomic_dec(&mlme_priv->set_key_wakelock_counter);
+	if (qdf_atomic_read(&mlme_priv->set_key_wakelock_counter) == 0)
+		qdf_wake_lock_release(&mlme_priv->peer_set_key_wakelock,
+				      WIFI_POWER_EVENT_WAKELOCK_WMI_CMD_RSP);
 
-	peer_priv = wlan_objmgr_peer_get_comp_private_obj(peer,
-							  WLAN_UMAC_COMP_MLME);
-	if (!peer_priv) {
-		wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
-		return;
-	}
-
-	if (!peer_priv->is_key_wakelock_set) {
-		wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
-		return;
-	}
-
-	peer_priv->is_key_wakelock_set = false;
-	mlme_debug(QDF_MAC_ADDR_FMT ": Release set key wake lock",
-		   QDF_MAC_ADDR_REF(mac_addr));
-	qdf_wake_lock_release(&peer_priv->peer_set_key_wakelock,
-			      WIFI_POWER_EVENT_WAKELOCK_WMI_CMD_RSP);
-	qdf_runtime_pm_allow_suspend(
-			&peer_priv->peer_set_key_runtime_wakelock);
-
-	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_MAC_ID);
+	qdf_runtime_pm_allow_suspend(&mlme_priv->peer_set_key_rt_wakelock);
+	mlme_debug(QDF_MAC_ADDR_FMT " VDEV-%d Release set key wake lock cnt %d",
+		   QDF_MAC_ADDR_REF(mac_addr), wlan_vdev_get_id(vdev),
+		   qdf_atomic_read(&mlme_priv->set_key_wakelock_counter));
 }
 
 QDF_STATUS
@@ -288,10 +243,6 @@ mlme_peer_object_created_notification(struct wlan_objmgr_peer *peer,
 		return status;
 	}
 
-	qdf_wake_lock_create(&peer_priv->peer_set_key_wakelock, "peer_set_key");
-	qdf_runtime_lock_init(&peer_priv->peer_set_key_runtime_wakelock);
-	peer_priv->is_key_wakelock_set = false;
-
 	return status;
 }
 
@@ -313,10 +264,6 @@ mlme_peer_object_destroyed_notification(struct wlan_objmgr_peer *peer,
 		mlme_legacy_err(" peer MLME component object is NULL");
 		return QDF_STATUS_E_FAILURE;
 	}
-
-	peer_priv->is_key_wakelock_set = false;
-	qdf_runtime_lock_deinit(&peer_priv->peer_set_key_runtime_wakelock);
-	qdf_wake_lock_destroy(&peer_priv->peer_set_key_wakelock);
 
 	status = wlan_objmgr_peer_component_obj_detach(peer,
 						       WLAN_UMAC_COMP_MLME,
@@ -388,7 +335,7 @@ static void mlme_init_ratemask_cfg(struct wlan_objmgr_psoc *psoc,
 					&len);
 
 	if (status != QDF_STATUS_SUCCESS || len != CFG_MLME_RATE_MASK_LEN) {
-		/* Do not enable ratemask if config is invalid */
+		/* Do not enable ratemaks if config is invalid */
 		ratemask_cfg->type = WLAN_MLME_RATEMASK_TYPE_NO_MASK;
 		mlme_legacy_err("Failed to parse ratemask");
 		return;
@@ -451,22 +398,22 @@ static void mlme_init_wds_config_cfg(struct wlan_objmgr_psoc *psoc,
 
 #ifdef CONFIG_BAND_6GHZ
 /**
- * mlme_init_relaxed_6ghz_conn_policy() - initialize relaxed 6GHz
- *                                        policy connection flag
+ * mlme_init_standard_6ghz_conn_policy() - initialize standard 6GHz
+ *                                         policy connection flag
  * @psoc: Pointer to PSOC
  * @gen: pointer to generic CFG items
  *
  * Return: None
  */
-static void mlme_init_relaxed_6ghz_conn_policy(struct wlan_objmgr_psoc *psoc,
-					       struct wlan_mlme_generic *gen)
+static void mlme_init_standard_6ghz_conn_policy(struct wlan_objmgr_psoc *psoc,
+						struct wlan_mlme_generic *gen)
 {
-	gen->relaxed_6ghz_conn_policy =
-		cfg_default(CFG_RELAXED_6GHZ_CONN_POLICY);
+	gen->std_6ghz_conn_policy =
+		cfg_get(psoc, CFG_6GHZ_STANDARD_CONNECTION_POLICY);
 }
 #else
-static void mlme_init_relaxed_6ghz_conn_policy(struct wlan_objmgr_psoc *psoc,
-					       struct wlan_mlme_generic *gen)
+static void mlme_init_standard_6ghz_conn_policy(struct wlan_objmgr_psoc *psoc,
+						struct wlan_mlme_generic *gen)
 {
 }
 #endif
@@ -513,45 +460,6 @@ static void mlme_init_mgmt_hw_tx_retry_count_cfg(
 		}
 	}
 }
-
-#ifdef WLAN_FEATURE_11BE_MLO
-/**
- * mlme_init_emlsr_mode() - initialize emlsr mode enable flag
- * @psoc: Pointer to PSOC
- * @gen: pointer to generic CFG items
- *
- * Return: None
- */
-static void mlme_init_emlsr_mode(struct wlan_objmgr_psoc *psoc,
-				 struct wlan_mlme_generic *gen)
-{
-	gen->enable_emlsr_mode = cfg_default(CFG_EMLSR_MODE_ENABLE);
-}
-#else
-static void mlme_init_emlsr_mode(struct wlan_objmgr_psoc *psoc,
-				 struct wlan_mlme_generic *gen)
-{
-}
-#endif
-
-#if defined(WLAN_FEATURE_SR)
-/**
- * mlme_init_sr_ini_cfg() - initialize SR(Spatial Reuse) ini
- * @psoc: Pointer to PSOC
- * @gen: pointer to generic CFG items
- *
- * Return: None
- */
-static void mlme_init_sr_ini_cfg(struct wlan_objmgr_psoc *psoc,
-				 struct wlan_mlme_generic *gen)
-{
-	gen->sr_enable_modes = cfg_get(psoc, CFG_SR_ENABLE_MODES);
-}
-#else
-static void mlme_init_sr_ini_cfg(struct wlan_objmgr_psoc *psoc,
-				 struct wlan_mlme_generic *gen)
-{}
-#endif
 
 static void mlme_init_generic_cfg(struct wlan_objmgr_psoc *psoc,
 				  struct wlan_mlme_generic *gen)
@@ -617,11 +525,9 @@ static void mlme_init_generic_cfg(struct wlan_objmgr_psoc *psoc,
 	gen->tx_retry_multiplier = cfg_get(psoc, CFG_TX_RETRY_MULTIPLIER);
 	gen->enable_he_mcs0_for_6ghz_mgmt =
 		cfg_get(psoc, CFG_ENABLE_HE_MCS0_MGMT_6GHZ);
-	mlme_init_sr_ini_cfg(psoc, gen);
 	mlme_init_wds_config_cfg(psoc, gen);
 	mlme_init_mgmt_hw_tx_retry_count_cfg(psoc, gen);
-	mlme_init_relaxed_6ghz_conn_policy(psoc, gen);
-	mlme_init_emlsr_mode(psoc, gen);
+	mlme_init_standard_6ghz_conn_policy(psoc, gen);
 }
 
 static void mlme_init_edca_ani_cfg(struct wlan_objmgr_psoc *psoc,
@@ -845,6 +751,7 @@ static void mlme_init_timeout_cfg(struct wlan_objmgr_psoc *psoc,
 	timeouts->join_failure_timeout =
 			cfg_get(psoc, CFG_JOIN_FAILURE_TIMEOUT);
 	timeouts->join_failure_timeout_ori = timeouts->join_failure_timeout;
+	timeouts->probe_req_retry_timeout = JOIN_PROBE_REQ_TIMER_MS;
 	timeouts->auth_failure_timeout =
 			cfg_get(psoc, CFG_AUTH_FAILURE_TIMEOUT);
 	timeouts->auth_rsp_timeout =
@@ -853,6 +760,8 @@ static void mlme_init_timeout_cfg(struct wlan_objmgr_psoc *psoc,
 			cfg_get(psoc, CFG_ASSOC_FAILURE_TIMEOUT);
 	timeouts->reassoc_failure_timeout =
 			cfg_get(psoc, CFG_REASSOC_FAILURE_TIMEOUT);
+	timeouts->probe_after_hb_fail_timeout =
+			cfg_get(psoc, CFG_PROBE_AFTER_HB_FAIL_TIMEOUT);
 	timeouts->olbc_detect_timeout =
 			cfg_get(psoc, CFG_OLBC_DETECT_TIMEOUT);
 	timeouts->addts_rsp_timeout =
@@ -1134,6 +1043,13 @@ static void mlme_init_rates_in_cfg(struct wlan_objmgr_psoc *psoc,
 			      &rates->current_mcs_set.len);
 }
 
+static void mlme_init_passive_enable_in_cfg(struct wlan_objmgr_psoc *psoc,
+					    struct wlan_mlme_cfg *mlme_cfg)
+{
+	mlme_cfg->passive_chan_discard_mode =
+		cfg_get(psoc, CFG_DISCARD_PASSIVE_CHANNEL_FOR_MODE);
+}
+
 static void mlme_init_dfs_cfg(struct wlan_objmgr_psoc *psoc,
 			      struct wlan_mlme_dfs_cfg *dfs_cfg)
 {
@@ -1290,7 +1206,7 @@ static void mlme_init_he_cap_in_cfg(struct wlan_objmgr_psoc *psoc,
 	he_caps->dot11_he_cap.ht_vht_trg_frm_rx_supp =
 			cfg_default(CFG_HE_HT_VHT_TRG_FRM_RX);
 	he_caps->dot11_he_cap.rx_pream_puncturing =
-			cfg_get(psoc, CFG_HE_RX_PREAM_PUNC);
+			cfg_default(CFG_HE_RX_PREAM_PUNC);
 	he_caps->dot11_he_cap.device_class =
 			cfg_default(CFG_HE_CLASS_OF_DEVICE);
 	he_caps->dot11_he_cap.ldpc_coding = cfg_default(CFG_HE_LDPC);
@@ -1471,21 +1387,6 @@ static void mlme_init_eht_cap_in_cfg(struct wlan_objmgr_psoc *psoc,
 static bool is_sae_sap_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	return cfg_get(psoc, CFG_IS_SAP_SAE_ENABLED);
-}
-
-bool wlan_vdev_is_sae_auth_type(struct wlan_objmgr_vdev *vdev)
-{
-	int32_t auth_mode;
-
-	auth_mode = wlan_crypto_get_param(vdev, WLAN_CRYPTO_PARAM_AUTH_MODE);
-
-	if (auth_mode == -1)
-		return false;
-
-	if (QDF_HAS_PARAM(auth_mode, WLAN_CRYPTO_AUTH_SAE))
-		return true;
-
-	return false;
 }
 #else
 static bool is_sae_sap_enabled(struct wlan_objmgr_psoc *psoc)
@@ -1715,12 +1616,8 @@ mlme_init_product_details_cfg(struct wlan_mlme_product_details_cfg
 static void mlme_init_sta_mlo_cfg(struct wlan_objmgr_psoc *psoc,
 				  struct wlan_mlme_sta_cfg *sta)
 {
-	sta->mlo_support_link_num =
-		cfg_default(CFG_MLO_SUPPORT_LINK_NUM);
-	sta->mlo_support_link_band =
-		cfg_default(CFG_MLO_SUPPORT_LINK_BAND);
-	sta->mlo_max_simultaneous_links =
-		cfg_default(CFG_MLO_MAX_SIMULTANEOUS_LINKS);
+	sta->single_link_mlo_conn =
+		cfg_default(CFG_SINGLE_LINK_MLO_CONN);
 }
 #else
 static void mlme_init_sta_mlo_cfg(struct wlan_objmgr_psoc *psoc,
@@ -1768,9 +1665,6 @@ static void mlme_init_sta_cfg(struct wlan_objmgr_psoc *psoc,
 	sta->allow_tpc_from_ap = cfg_get(psoc, CFG_TX_POWER_CTRL);
 	sta->sta_keepalive_method =
 		cfg_get(psoc, CFG_STA_KEEPALIVE_METHOD);
-	sta->max_li_modulated_dtim_time_ms =
-		cfg_get(psoc, CFG_MAX_LI_MODULATED_DTIM_MS);
-
 	mlme_init_sta_mlo_cfg(psoc, sta);
 }
 
@@ -1841,8 +1735,6 @@ mlme_init_sae_single_pmk_cfg(struct wlan_objmgr_psoc *psoc,
 static void mlme_init_roam_offload_cfg(struct wlan_objmgr_psoc *psoc,
 				       struct wlan_mlme_lfr_cfg *lfr)
 {
-	bool val = false;
-
 	lfr->lfr3_roaming_offload =
 		cfg_get(psoc, CFG_LFR3_ROAMING_OFFLOAD);
 	lfr->lfr3_dual_sta_roaming_enabled =
@@ -1856,16 +1748,8 @@ static void mlme_init_roam_offload_cfg(struct wlan_objmgr_psoc *psoc,
 		cfg_get(psoc, CFG_LFR_ENABLE_IDLE_ROAM);
 	lfr->idle_roam_rssi_delta =
 		cfg_get(psoc, CFG_LFR_IDLE_ROAM_RSSI_DELTA);
-
-	ucfg_mlme_get_connection_roaming_ini_present(psoc, &val);
-	if (val) {
-		lfr->idle_roam_inactive_time =
-			cfg_get(psoc, CFG_ROAM_IDLE_INACTIVE_TIME) * 1000;
-	} else {
-		lfr->idle_roam_inactive_time =
-			cfg_get(psoc, CFG_LFR_IDLE_ROAM_INACTIVE_TIME);
-	}
-
+	lfr->idle_roam_inactive_time =
+		cfg_get(psoc, CFG_LFR_IDLE_ROAM_INACTIVE_TIME);
 	lfr->idle_data_packet_count =
 		cfg_get(psoc, CFG_LFR_IDLE_ROAM_PACKET_COUNT);
 	lfr->idle_roam_min_rssi = cfg_get(psoc, CFG_LFR_IDLE_ROAM_MIN_RSSI);
@@ -1977,22 +1861,10 @@ static void
 mlme_init_bss_load_trigger_params(struct wlan_objmgr_psoc *psoc,
 				  struct bss_load_trigger *bss_load_trig)
 {
-	bool val = false;
-
 	bss_load_trig->enabled =
 		cfg_get(psoc, CFG_ENABLE_BSS_LOAD_TRIGGERED_ROAM);
 	bss_load_trig->threshold = cfg_get(psoc, CFG_BSS_LOAD_THRESHOLD);
-
-	ucfg_mlme_get_connection_roaming_ini_present(psoc, &val);
-	if (val)
-		bss_load_trig->sample_time =
-				cfg_get(psoc, CFG_ROAM_CU_MONITOR_TIME) * 1000;
-	else
-		bss_load_trig->sample_time = cfg_get(psoc,
-						     CFG_BSS_LOAD_SAMPLE_TIME);
-
-	bss_load_trig->rssi_threshold_6ghz =
-			cfg_get(psoc, CFG_BSS_LOAD_TRIG_6G_RSSI_THRES);
+	bss_load_trig->sample_time = cfg_get(psoc, CFG_BSS_LOAD_SAMPLE_TIME);
 	bss_load_trig->rssi_threshold_5ghz =
 			cfg_get(psoc, CFG_BSS_LOAD_TRIG_5G_RSSI_THRES);
 	bss_load_trig->rssi_threshold_24ghz =
@@ -2014,7 +1886,6 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 			      struct wlan_mlme_lfr_cfg *lfr)
 {
 	qdf_size_t neighbor_scan_chan_list_num = 0;
-	bool val = false;
 
 	lfr->mawc_roam_enabled =
 		cfg_get(psoc, CFG_LFR_MAWC_ROAM_ENABLED);
@@ -2108,6 +1979,9 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 	lfr->roam_preauth_retry_count =
 		cfg_get(psoc, CFG_LFR3_ROAM_PREAUTH_RETRY_COUNT);
 	lfr->roam_rssi_diff = cfg_get(psoc, CFG_LFR_ROAM_RSSI_DIFF);
+	lfr->roam_rssi_diff_6ghz = cfg_get(psoc, CFG_LFR_ROAM_RSSI_DIFF_6GHZ);
+	lfr->roam_rssi_delta_6ghz_to_non_6ghz =
+		cfg_get(psoc, CFG_LFR_ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ);
 	lfr->bg_rssi_threshold = cfg_get(psoc, CFG_LFR_ROAM_BG_RSSI_TH);
 	lfr->roam_scan_offload_enabled =
 		cfg_get(psoc, CFG_LFR_ROAM_SCAN_OFFLOAD_ENABLED);
@@ -2125,18 +1999,10 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 		cfg_get(psoc, CFG_LFR_NEIGHBOR_SCAN_MIN_CHAN_TIME);
 	lfr->neighbor_scan_max_chan_time =
 		cfg_get(psoc, CFG_LFR_NEIGHBOR_SCAN_MAX_CHAN_TIME);
-	lfr->passive_max_channel_time =
-		cfg_get(psoc, CFG_ROAM_PASSIVE_MAX_CHANNEL_TIME);
 	lfr->neighbor_scan_results_refresh_period =
 		cfg_get(psoc, CFG_LFR_NEIGHBOR_SCAN_RESULTS_REFRESH_PERIOD);
-
-	ucfg_mlme_get_connection_roaming_ini_present(psoc, &val);
-	if (val)
-		lfr->empty_scan_refresh_period =
-			cfg_get(psoc, CFG_ROAM_SCAN_FIRST_TIMER) * 1000;
-	else
-		lfr->empty_scan_refresh_period =
-			cfg_get(psoc, CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD);
+	lfr->empty_scan_refresh_period =
+		cfg_get(psoc, CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD);
 	lfr->roam_bmiss_first_bcnt =
 		cfg_get(psoc, CFG_LFR_ROAM_BMISS_FIRST_BCNT);
 	lfr->roam_bmiss_final_bcnt =
@@ -2180,24 +2046,12 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 	lfr->roaming_scan_policy =
 		cfg_get(psoc, CFG_ROAM_SCAN_SCAN_POLICY);
 
-	if (val)
-		lfr->roam_scan_inactivity_time =
-			cfg_get(psoc, CFG_ROAM_SCAN_INACTIVE_TIMER) * 1000;
-	else
-		lfr->roam_scan_inactivity_time =
-			cfg_get(psoc, CFG_ROAM_SCAN_INACTIVITY_TIME);
-
+	lfr->roam_scan_inactivity_time =
+		cfg_get(psoc, CFG_ROAM_SCAN_INACTIVITY_TIME);
 	lfr->roam_inactive_data_packet_count =
 		cfg_get(psoc, CFG_ROAM_INACTIVE_COUNT);
-
-	if (val)
-		lfr->roam_scan_period_after_inactivity =
-			cfg_get(psoc, CFG_ROAM_SCAN_SECOND_TIMER) * 1000;
-
-	else
-		lfr->roam_scan_period_after_inactivity =
-			cfg_get(psoc, CFG_POST_INACTIVITY_ROAM_SCAN_PERIOD);
-
+	lfr->roam_scan_period_after_inactivity =
+		cfg_get(psoc, CFG_POST_INACTIVITY_ROAM_SCAN_PERIOD);
 	lfr->fw_akm_bitmap = 0;
 	lfr->enable_ft_im_roaming = cfg_get(psoc, CFG_FT_IM_ROAMING);
 	lfr->enable_ft_over_ds = !ENABLE_FT_OVER_DS;
@@ -2208,10 +2062,6 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 	mlme_init_adaptive_11r_cfg(psoc, lfr);
 	mlme_init_subnet_detection(psoc, lfr);
 	lfr->rso_user_config.cat_rssi_offset = DEFAULT_RSSI_DB_GAP;
-	lfr->beaconloss_timeout_onwakeup =
-		cfg_get(psoc, CFG_LFR_BEACONLOSS_TIMEOUT_ON_WAKEUP);
-	lfr->beaconloss_timeout_onsleep =
-		cfg_get(psoc, CFG_LFR_BEACONLOSS_TIMEOUT_ON_SLEEP);
 }
 
 static void mlme_init_power_cfg(struct wlan_objmgr_psoc *psoc,
@@ -2247,23 +2097,14 @@ static void mlme_init_power_cfg(struct wlan_objmgr_psoc *psoc,
 static void mlme_init_roam_scoring_cfg(struct wlan_objmgr_psoc *psoc,
 				struct wlan_mlme_roam_scoring_cfg *scoring_cfg)
 {
-	bool val = false;
-
 	scoring_cfg->enable_scoring_for_roam =
 		cfg_get(psoc, CFG_ENABLE_SCORING_FOR_ROAM);
 	scoring_cfg->roam_trigger_bitmap =
 			cfg_get(psoc, CFG_ROAM_SCORE_DELTA_TRIGGER_BITMAP);
 	scoring_cfg->roam_score_delta = cfg_get(psoc, CFG_ROAM_SCORE_DELTA);
 	scoring_cfg->apsd_enabled = (bool)cfg_default(CFG_APSD_ENABLED);
-
-	ucfg_mlme_get_connection_roaming_ini_present(psoc, &val);
-	if (val) {
-		scoring_cfg->min_roam_score_delta =
-			cfg_get(psoc, CFG_ROAM_COMMON_MIN_ROAM_DELTA) * 100;
-	} else {
-		scoring_cfg->min_roam_score_delta =
-			cfg_get(psoc, CFG_CAND_MIN_ROAM_SCORE_DELTA);
-	}
+	scoring_cfg->min_roam_score_delta =
+				cfg_get(psoc, CFG_CAND_MIN_ROAM_SCORE_DELTA);
 }
 
 static void mlme_init_oce_cfg(struct wlan_objmgr_psoc *psoc,
@@ -2362,26 +2203,6 @@ static void mlme_init_wep_cfg(struct wlan_mlme_wep_cfg *wep_params)
 	wep_params->wep_default_key_id = cfg_default(CFG_WEP_DEFAULT_KEYID);
 }
 
-#if defined(WIFI_POS_CONVERGED) && defined(WLAN_FEATURE_RTT_11AZ_SUPPORT)
-static void
-mlme_init_wifi_pos_11az_config(struct wlan_objmgr_psoc *psoc,
-			       struct wlan_mlme_wifi_pos_cfg *wifi_pos_cfg)
-{
-	bool rsta_sec_ltf_enabled =
-			cfg_get(psoc, CFG_RESPONDER_SECURE_LTF_SUPPORT);
-	bool rsta_11az_ranging_enabled = cfg_get(psoc,
-						 CFG_RESPONDER_11AZ_SUPPORT);
-
-	wifi_pos_set_rsta_11az_ranging_cap(rsta_11az_ranging_enabled);
-	wifi_pos_set_rsta_sec_ltf_cap(rsta_sec_ltf_enabled);
-}
-#else
-static inline void
-mlme_init_wifi_pos_11az_config(struct wlan_objmgr_psoc *psoc,
-			       struct wlan_mlme_wifi_pos_cfg *wifi_pos_cfg)
-{}
-#endif
-
 static void mlme_init_wifi_pos_cfg(struct wlan_objmgr_psoc *psoc,
 				   struct wlan_mlme_wifi_pos_cfg *wifi_pos_cfg)
 {
@@ -2389,8 +2210,6 @@ static void mlme_init_wifi_pos_cfg(struct wlan_objmgr_psoc *psoc,
 		cfg_get(psoc, CFG_FINE_TIME_MEAS_CAPABILITY);
 	wifi_pos_cfg->oem_6g_support_disable =
 		cfg_get(psoc, CFG_OEM_SIXG_SUPPORT_DISABLE);
-
-	mlme_init_wifi_pos_11az_config(psoc, wifi_pos_cfg);
 }
 
 #ifdef FEATURE_WLAN_ESE
@@ -2826,6 +2645,7 @@ mlme_init_dot11_mode_cfg(struct wlan_objmgr_psoc *psoc,
 
 /**
  * mlme_iot_parse_aggr_info - parse aggr related items in ini
+ *
  * @psoc: PSOC pointer
  * @iot: IOT related CFG items
  *
@@ -2931,6 +2751,7 @@ end:
 
 /**
  * mlme_iot_parse_aggr_info - parse IOT related items in ini
+ *
  * @psoc: PSOC pointer
  * @iot: IOT related CFG items
  *
@@ -2944,7 +2765,8 @@ mlme_init_iot_cfg(struct wlan_objmgr_psoc *psoc,
 }
 
 /**
- * mlme_init_dual_sta_config - Initialize dual sta configurations
+ * mlme_init_dual_sta_config - Initialize dual sta configuratons
+ *
  * @gen: Generic CFG config items
  *
  * Return: None
@@ -2957,26 +2779,20 @@ mlme_init_dual_sta_config(struct wlan_mlme_generic *gen)
 				QCA_WLAN_CONCURRENT_STA_POLICY_UNBIASED;
 }
 
-#ifdef WLAN_FEATURE_MCC_QUOTA
 /**
- * mlme_init_user_mcc_quota_config - Initialize mcc quota
- * @gen: Generic CFG config items
+ * mlme_init_is_reduced_pwr_scan_mode - Update INI reduced power scan mode
+ * enable/disable
+ * @psoc: PSOC pointer
+ * @scan_mode: scan mode
  *
  * Return: None
  */
-static void
-mlme_init_user_mcc_quota_config(struct wlan_mlme_generic *gen)
+static void mlme_init_is_reduced_pwr_scan_mode(struct wlan_objmgr_psoc *psoc,
+					       bool *scan_mode)
 {
-	gen->user_mcc_quota.quota = 0;
-	gen->user_mcc_quota.op_mode = QDF_MAX_NO_OF_MODE;
-	gen->user_mcc_quota.vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	*scan_mode = cfg_get(psoc, CFG_REDUCE_PWR_SCAN_MODE);
 }
-#else
-static void
-mlme_init_user_mcc_quota_config(struct wlan_mlme_generic *gen)
-{
-}
-#endif
+
 QDF_STATUS mlme_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 {
 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
@@ -2999,6 +2815,7 @@ QDF_STATUS mlme_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	mlme_init_qos_cfg(psoc, &mlme_cfg->qos_mlme_params);
 	mlme_init_rates_in_cfg(psoc, &mlme_cfg->rates);
 	mlme_init_dfs_cfg(psoc, &mlme_cfg->dfs_cfg);
+	mlme_init_passive_enable_in_cfg(psoc, mlme_cfg);
 	mlme_init_sap_protection_cfg(psoc, &mlme_cfg->sap_protection_cfg);
 	mlme_init_vht_cap_cfg(psoc, &mlme_cfg->vht_caps.vht_cap_info);
 	mlme_init_chainmask_cfg(psoc, &mlme_cfg->chainmask_cfg);
@@ -3032,7 +2849,8 @@ QDF_STATUS mlme_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	mlme_init_ratemask_cfg(psoc, &mlme_cfg->ratemask_cfg);
 	mlme_init_iot_cfg(psoc, &mlme_cfg->iot);
 	mlme_init_dual_sta_config(&mlme_cfg->gen);
-	mlme_init_user_mcc_quota_config(&mlme_cfg->gen);
+	mlme_init_is_reduced_pwr_scan_mode(psoc,
+					   &mlme_cfg->reduce_pwr_scan_mode);
 
 	return status;
 }
@@ -3372,6 +3190,29 @@ enum QDF_OPMODE wlan_get_opmode_from_vdev_id(struct wlan_objmgr_pdev *pdev,
 	return opmode;
 }
 
+QDF_STATUS wlan_mlme_get_ssid_vdev_id(struct wlan_objmgr_pdev *pdev,
+				      uint8_t vdev_id,
+				      uint8_t *ssid, uint8_t *ssid_len)
+{
+	struct wlan_objmgr_vdev *vdev;
+	QDF_STATUS status;
+
+	*ssid_len = 0;
+
+	if (!pdev)
+		return QDF_STATUS_E_INVAL;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(pdev, vdev_id,
+						    WLAN_LEGACY_MAC_ID);
+	if (!vdev)
+		return QDF_STATUS_E_INVAL;
+
+	status = wlan_vdev_mlme_get_ssid(vdev, ssid, ssid_len);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+
+	return status;
+}
+
 QDF_STATUS wlan_mlme_get_bssid_vdev_id(struct wlan_objmgr_pdev *pdev,
 				       uint8_t vdev_id,
 				       struct qdf_mac_addr *bss_peer_mac)
@@ -3399,6 +3240,9 @@ qdf_freq_t wlan_get_operation_chan_freq(struct wlan_objmgr_vdev *vdev)
 	struct wlan_channel *chan;
 
 	if (!vdev)
+		return chan_freq;
+
+	if (wlan_vdev_mlme_is_active(vdev) != QDF_STATUS_SUCCESS)
 		return chan_freq;
 
 	chan = wlan_vdev_get_active_channel(vdev);
@@ -4143,6 +3987,76 @@ QDF_STATUS mlme_get_fw_scan_channels(struct wlan_objmgr_psoc *psoc,
 		freq_list[i] = lfr->saved_freq_list.freq[i];
 
 	return QDF_STATUS_SUCCESS;
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BE_MLO
+static void
+wlan_mlo_fill_active_link_vdev_bitmap(struct mlo_link_set_active_req *req,
+				      uint8_t *mlo_vdev_lst,
+				      uint32_t num_mlo_vdev)
+{
+	uint32_t entry_idx, entry_offset, vdev_idx;
+	uint8_t vdev_id;
+
+	for (vdev_idx = 0; vdev_idx < num_mlo_vdev; vdev_idx++) {
+		vdev_id = mlo_vdev_lst[vdev_idx];
+		entry_idx = vdev_id / 32;
+		entry_offset = vdev_id % 32;
+		if (entry_idx >= MLO_LINK_NUM_SZ) {
+			mlme_err("Invalid entry_idx %d num_mlo_vdev %d vdev %d",
+				 entry_idx, num_mlo_vdev, vdev_id);
+			continue;
+		}
+		req->param.vdev_bitmap[entry_idx] |= (1 << entry_offset);
+		/* update entry number if entry index changed */
+		if (req->param.num_vdev_bitmap < entry_idx + 1)
+			req->param.num_vdev_bitmap = entry_idx + 1;
+	}
+
+	mlme_debug("num_vdev_bitmap %d vdev_bitmap[0] = 0x%x, vdev_bitmap[1] = 0x%x",
+		   req->param.num_vdev_bitmap, req->param.vdev_bitmap[0],
+		   req->param.vdev_bitmap[1]);
+}
+
+void
+wlan_mlo_sta_mlo_concurency_set_link(struct wlan_objmgr_vdev *vdev,
+				     enum mlo_link_force_reason reason,
+				     enum mlo_link_force_mode mode,
+				     uint8_t num_mlo_vdev,
+				     uint8_t *mlo_vdev_lst)
+{
+	struct mlo_link_set_active_req *req;
+	QDF_STATUS status;
+
+	req = qdf_mem_malloc(sizeof(*req));
+	if (!req)
+		return;
+
+	mlme_debug("vdev %d: mode %d num_mlo_vdev %d reason %d",
+		   wlan_vdev_get_id(vdev), mode, num_mlo_vdev, reason);
+
+	req->ctx.vdev = vdev;
+	req->param.reason = reason;
+	req->param.force_mode = mode;
+
+	/* set MLO vdev bit mask for all case */
+	wlan_mlo_fill_active_link_vdev_bitmap(req, mlo_vdev_lst, num_mlo_vdev);
+
+	/* fill num of links for MLO_LINK_FORCE_MODE_ACTIVE_NUM */
+	if (mode == MLO_LINK_FORCE_MODE_ACTIVE_NUM) {
+		req->param.force_mode = MLO_LINK_FORCE_MODE_ACTIVE_NUM;
+		req->param.num_link_entry = 1;
+		req->param.link_num[0].num_of_link = num_mlo_vdev - 1;
+	}
+
+	status = mlo_ser_set_link_req(req);
+	if (QDF_IS_STATUS_ERROR(status))
+		mlme_err("vdev %d: Failed to set link mode %d num_mlo_vdev %d reason %d",
+			 wlan_vdev_get_id(vdev), mode, num_mlo_vdev,
+			 reason);
+
+	qdf_mem_free(req);
 }
 #endif
 

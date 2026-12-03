@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -135,7 +135,7 @@ int  wma_rx_service_ready_event(void *handle, uint8_t *ev, uint32_t len);
 int wma_rx_service_ready_ext_event(void *handle, uint8_t *ev, uint32_t len);
 
 /**
- * wma_rx_service_ready_ext2_event() - evt handler for service ready ext2 event.
+ * wma_rx_service_ready_ext2_event() - evt handler for sevice ready ext2 event.
  * @handle: wma handle
  * @event: params of the service ready extended event
  * @length: param length
@@ -174,7 +174,6 @@ void wma_get_phy_mode_cb(qdf_freq_t freq, uint32_t chan_width,
 
 QDF_STATUS wma_set_htconfig(uint8_t vdev_id, uint16_t ht_capab, int value);
 
-void wma_set_peer_authorized_cb(void *wma_ctx, wma_peer_authorized_fp auth_cb);
 QDF_STATUS wma_set_peer_param(void *wma_ctx, uint8_t *peer_addr,
 		  uint32_t param_id,
 		  uint32_t param_value, uint32_t vdev_id);
@@ -435,6 +434,19 @@ QDF_STATUS wma_set_sar_limit(WMA_HANDLE handle,
 		struct sar_limit_cmd_params *sar_limit_params);
 
 /**
+ * wma_set_tx_power_per_mcs() - set tx power per mcs in the target
+ * @handle: wma handle
+ * @txpower_adjust_params: adjust txpower per mcs cmd params
+ *
+ * This function sends WMI command to adjust txpower per mcs.
+ *
+ * Return: QDF_STATUS enumeration
+ */
+QDF_STATUS wma_set_tx_power_per_mcs(
+		WMA_HANDLE handle,
+		struct tx_power_per_mcs_rate *txpower_adjust_params);
+
+/**
  * wma_send_coex_config_cmd() - Send coex config params
  * @wma_handle: wma handle
  * @coex_cfg_params: struct to coex cofig params
@@ -516,6 +528,44 @@ QDF_STATUS wma_set_vc_mode_config(void *wma_handle,
 
 QDF_STATUS wma_process_dhcp_ind(WMA_HANDLE wma_handle,
 				tAniDHCPInd *ta_dhcp_ind);
+
+#ifdef FEATURE_WLAN_APF
+/**
+ * wma_enable_active_apf_mode() - Enable apf mode.
+ * @handle: pointer to wma handle.
+ * @ta_dhcp_ind: dhcp indicator.
+ *
+ * Enable apf mode.
+ *
+ * Return: QDF_STATUS.
+ */
+QDF_STATUS wma_enable_active_apf_mode(WMA_HANDLE handle, tAniDHCPInd *ta_dhcp_ind);
+
+/**
+ * wma_disable_active_apf_mode() - Disable apf mode.
+ * @handle: pointer to wma handle.
+ * @ta_dhcp_ind: dhcp indicator.
+ *
+ * Disable apf mode.
+ *
+ * Return: QDF_STATUS.
+ */
+QDF_STATUS wma_disable_active_apf_mode(WMA_HANDLE handle, tAniDHCPInd *ta_dhcp_ind);
+#else
+static inline
+QDF_STATUS wma_enable_active_apf_mode(WMA_HANDLE handle,
+				      tAniDHCPInd *ta_dhcp_ind)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS wma_disable_active_apf_mode(WMA_HANDLE handle,
+				       tAniDHCPInd *ta_dhcp_ind)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
 
 /**
  * wma_wmi_stop() - send wmi stop cmd
@@ -756,7 +806,7 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
  * wma_vdev_detach_callback() - VDEV delete response handler
  * @rsp: pointer to vdev delete response
  *
- * This API processes vdev delete response and gives to upper layers
+ * This API proccesses vdev delete response and gives to upper layers
  *
  * Return: SUCCESS on successful completion of VDEV delete operation
  *         FAILURE, if it fails due to any
@@ -802,7 +852,7 @@ typedef void (*wma_wlm_stats_cb)(void *cookie, const char *data);
  *
  * This API is used to send a message to WLAN latency manager component
  * in FW to retrieve some latency related data and send it to user space.
- * Driver is just a pass-through for user to interact with FW.
+ * Driver is just a pass-through for user to interract with FW.
  *
  * Return: 0 on success and non-zero for error
  */
@@ -855,4 +905,26 @@ void wma_cleanup_vdev(struct wlan_objmgr_vdev *vdev);
  * Return: None
  */
 void wma_set_wakeup_logs_to_console(bool value);
+
+#ifdef MPC_UT_FRAMEWORK
+/**
+ * wma_enable_dbs_service_ut() - enable dbs wmi service for unit testing.
+ *
+ * Sets DBS capability is also set in the service bit map.
+ *
+ * Return: None
+ */
+void wma_enable_dbs_service_ut(void);
+#else
+static inline void wma_enable_dbs_service_ut(void) {}
+#endif
+
+#ifdef WLAN_FEATURE_PEER_TXQ_FLUSH_CONF
+QDF_STATUS
+wma_peer_txq_flush_config_send(struct peer_txq_flush_config_params *params);
+
+QDF_STATUS
+wma_peer_flush_tids_send(uint8_t peer_addr[QDF_MAC_ADDR_SIZE],
+			 struct peer_flush_params *param);
+#endif
 #endif /* WMA_API_H */

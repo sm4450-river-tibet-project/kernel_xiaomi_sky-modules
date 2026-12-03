@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -309,18 +309,6 @@ QDF_STATUS mlme_cm_connect_start_ind(struct wlan_objmgr_vdev *vdev,
 	return ret;
 }
 
-QDF_STATUS mlme_ext_hdl_get_acs_in_progress(struct wlan_objmgr_vdev *vdev,
-					    bool *acs_in_progress)
-{
-	QDF_STATUS ret = QDF_STATUS_SUCCESS;
-
-	if ((glbl_ops) && glbl_ops->mlme_ext_get_acs_inprogress)
-		ret = glbl_ops->mlme_ext_get_acs_inprogress(vdev,
-							    acs_in_progress);
-
-	return ret;
-}
-
 QDF_STATUS mlme_cm_bss_select_ind(struct wlan_objmgr_vdev *vdev,
 				  struct wlan_cm_vdev_connect_req *req)
 {
@@ -514,18 +502,6 @@ QDF_STATUS mlme_cm_osif_disconnect_start_ind(struct wlan_objmgr_vdev *vdev)
 	return ret;
 }
 
-#ifdef WLAN_VENDOR_HANDOFF_CONTROL
-QDF_STATUS mlme_cm_osif_get_vendor_handoff_params(struct wlan_objmgr_psoc *psoc,
-						  void *vendor_handoff_context)
-{
-	if (glbl_cm_ops && glbl_cm_ops->mlme_cm_get_vendor_handoff_params_cb)
-		return glbl_cm_ops->mlme_cm_get_vendor_handoff_params_cb(psoc,
-							vendor_handoff_context);
-
-	return QDF_STATUS_E_FAILURE;
-}
-#endif
-
 #ifdef CONN_MGR_ADV_FEATURE
 QDF_STATUS mlme_cm_osif_roam_sync_ind(struct wlan_objmgr_vdev *vdev)
 {
@@ -548,20 +524,6 @@ QDF_STATUS mlme_cm_osif_pmksa_candidate_notify(struct wlan_objmgr_vdev *vdev,
 	    glbl_cm_ops->mlme_cm_pmksa_candidate_notify_cb)
 		ret = glbl_cm_ops->mlme_cm_pmksa_candidate_notify_cb(
 						vdev, bssid, index, preauth);
-
-	return ret;
-}
-
-QDF_STATUS mlme_cm_osif_send_keys(struct wlan_objmgr_vdev *vdev,
-				  uint8_t key_index, bool pairwise,
-				  enum wlan_crypto_cipher_type cipher_type)
-{
-	QDF_STATUS ret = QDF_STATUS_SUCCESS;
-
-	if (glbl_cm_ops && glbl_cm_ops->mlme_cm_send_keys_cb)
-		ret = glbl_cm_ops->mlme_cm_send_keys_cb(vdev, key_index,
-							pairwise,
-							cipher_type);
 
 	return ret;
 }
@@ -601,6 +563,17 @@ mlme_cm_osif_roam_complete(struct wlan_objmgr_vdev *vdev)
 
 	return ret;
 }
+
+void
+mlme_cm_osif_roam_rt_stats(struct roam_stats_event *roam_stats,
+			   uint8_t idx)
+{
+	if (glbl_cm_ops &&
+	    glbl_cm_ops->mlme_cm_roam_rt_stats_cb)
+		glbl_cm_ops->mlme_cm_roam_rt_stats_cb(roam_stats,
+						      idx);
+}
+
 #endif
 
 #ifdef WLAN_FEATURE_PREAUTH_ENABLE
@@ -836,3 +809,10 @@ mlme_twt_vdev_destroy_notification(struct wlan_objmgr_vdev *vdev)
 
 #endif
 
+#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
+void mlme_cm_osif_perfd_reset_cpufreq(void)
+{
+	if (glbl_cm_ops && glbl_cm_ops->mlme_cm_perfd_reset_cpufreq_ctrl_cb)
+		glbl_cm_ops->mlme_cm_perfd_reset_cpufreq_ctrl_cb();
+}
+#endif

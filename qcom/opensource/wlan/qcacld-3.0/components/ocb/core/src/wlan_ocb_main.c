@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2018-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -186,7 +185,7 @@ exit:
 
 /**
  * ocb_tsf_timer() - Process get TSF timer response
- * @evt: response event
+ * @evt: repsonse event
  *
  * Return: QDF_STATUS_SUCCESS on success
  */
@@ -225,7 +224,7 @@ static QDF_STATUS ocb_tsf_timer(struct ocb_rx_event *evt)
 
 /**
  * ocb_dcc_stats_response() - Process get DCC stats response
- * @evt: response event
+ * @evt: repsonse event
  *
  * Return: QDF_STATUS_SUCCESS on success
  */
@@ -263,7 +262,7 @@ static QDF_STATUS ocb_dcc_stats_response(struct ocb_rx_event *evt)
 
 /**
  * ocb_ndl_response() - Process NDL update response
- * @evt: response event
+ * @evt: repsonse event
  *
  * Return: QDF_STATUS_SUCCESS on success
  */
@@ -300,7 +299,7 @@ static QDF_STATUS ocb_ndl_response(struct ocb_rx_event *evt)
 
 /**
  * ocb_dcc_indication() - Process DCC stats indication
- * @evt: response event
+ * @evt: repsonse event
  *
  * Return: QDF_STATUS_SUCCESS on success
  */
@@ -555,7 +554,7 @@ QDF_STATUS ocb_pdev_obj_destroy_notification(struct wlan_objmgr_pdev *pdev,
 						       WLAN_UMAC_COMP_OCB,
 						       ocb_obj);
 	if (QDF_IS_STATUS_ERROR(status))
-		ocb_err("Failed to detach ocb pdev object");
+		ocb_err("Failed to detatch ocb pdev object");
 
 	qdf_mem_free(ocb_obj);
 

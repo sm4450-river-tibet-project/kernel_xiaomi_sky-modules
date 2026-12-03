@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -65,366 +65,114 @@ uint8_t *util_find_extn_eid(uint8_t eid, uint8_t extn_eid,
 	return NULL;
 }
 
-static QDF_STATUS
-util_parse_multi_link_ctrl(uint8_t *mlieseqpayload,
-			   qdf_size_t mlieseqpayloadlen,
-			   uint8_t **link_info,
-			   qdf_size_t *link_info_len)
+static
+uint8_t *util_parse_multi_link_ctrl(uint8_t *element,
+				    qdf_size_t len,
+				    qdf_size_t *link_info_len)
 {
-	qdf_size_t parsed_payload_len;
+	qdf_size_t parsed_ie_len = 0;
+	struct wlan_ie_multilink *mlie_fixed;
 	uint16_t mlcontrol;
-	uint16_t presence_bm;
-	uint16_t cinfo_len = 0;
-	uint16_t exp_cinfo_len = 0;
+	uint16_t presencebm;
 
-	/* This helper returns the location(s) and length(s) of (sub)field(s)
-	 * inferable after parsing the Multi Link element Control field. These
-	 * location(s) and length(s) is/are in reference to the payload section
-	 * of the Multi Link element (after defragmentation, if applicable).
-	 * Here, the payload is the point after the element ID extension of the
-	 * Multi Link element, and includes the payloads of all subsequent
-	 * fragments (if any) but not the headers of those fragments.
-	 *
-	 * Currently, the helper returns the location and length of the Link
-	 * Info field in the Multi Link element sequence. Other (sub)field(s)
-	 * can be added later as required.
-	 */
-
-	if (!mlieseqpayload) {
-		mlo_err("ML seq payload pointer is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
+	if (!element) {
+		mlo_err("Pointer to element is NULL");
+		return NULL;
 	}
 
-	if (!mlieseqpayloadlen) {
-		mlo_err("ML seq payload len is 0");
-		return QDF_STATUS_E_INVAL;
+	if (!len) {
+		mlo_err("Length is zero");
+		return NULL;
 	}
 
-	if (mlieseqpayloadlen < WLAN_ML_CTRL_SIZE) {
-		mlo_err_rl("ML seq payload len %zu < ML Control size %u",
-			   mlieseqpayloadlen, WLAN_ML_CTRL_SIZE);
-		return QDF_STATUS_E_PROTO;
+	if (len < sizeof(struct wlan_ie_multilink)) {
+		mlo_err_rl("Length %zu octets is smaller than required for the fixed portion of Multi-Link element (%zu octets)",
+			   len, sizeof(struct wlan_ie_multilink));
+		return NULL;
 	}
 
-	parsed_payload_len = 0;
+	mlie_fixed = (struct wlan_ie_multilink *)element;
+	mlcontrol = le16toh(mlie_fixed->mlcontrol);
+	presencebm = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
+				  WLAN_ML_CTRL_PBM_BITS);
 
-	qdf_mem_copy(&mlcontrol, mlieseqpayload, WLAN_ML_CTRL_SIZE);
-	mlcontrol = qdf_le16_to_cpu(mlcontrol);
-	parsed_payload_len += WLAN_ML_CTRL_SIZE;
+	parsed_ie_len += sizeof(*mlie_fixed);
 
-	presence_bm = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				   WLAN_ML_CTRL_PBM_BITS);
-
-	if (mlieseqpayloadlen <
-			(parsed_payload_len + WLAN_ML_BV_CINFO_LENGTH_SIZE)) {
-		mlo_err_rl("ML seq payload len %zu insufficient for common info length size %u after parsed payload len %zu.",
-			   mlieseqpayloadlen,
-			   WLAN_ML_BV_CINFO_LENGTH_SIZE,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	cinfo_len = *(mlieseqpayload + parsed_payload_len);
-
-	if (cinfo_len >
-			(mlieseqpayloadlen - parsed_payload_len)) {
-		mlo_err_rl("ML seq common info len %u larger than ML seq payload len %zu after parsed payload len %zu.",
-			   cinfo_len,
-			   mlieseqpayloadlen,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	parsed_payload_len += WLAN_ML_BV_CINFO_LENGTH_SIZE;
-
-	if (mlieseqpayloadlen <
-			(parsed_payload_len + QDF_MAC_ADDR_SIZE)) {
-		mlo_err_rl("ML seq payload len %zu insufficient for MAC address size %u after parsed payload len %zu.",
-			   mlieseqpayloadlen,
-			   QDF_MAC_ADDR_SIZE,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	parsed_payload_len += QDF_MAC_ADDR_SIZE;
+	/* Check if MLD MAC address is present */
+	if (presencebm & WLAN_ML_BV_CTRL_PBM_MLDMACADDR_P)
+		parsed_ie_len += QDF_MAC_ADDR_SIZE;
 
 	/* Check if Link ID info is present */
-	if (presence_bm & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BV_CINFO_LINKIDINFO_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for Link ID info size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_BV_CINFO_LINKIDINFO_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BV_CINFO_LINKIDINFO_SIZE;
-	}
+	if (presencebm & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P)
+		parsed_ie_len += WLAN_ML_BV_CINFO_LINKIDINFO_SIZE;
 
 	/* Check if BSS parameter change count is present */
-	if (presence_bm & WLAN_ML_BV_CTRL_PBM_BSSPARAMCHANGECNT_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BSSPARAMCHNGCNT_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for BSS parameter change count size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_BSSPARAMCHNGCNT_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BSSPARAMCHNGCNT_SIZE;
-	}
+	if (presencebm & WLAN_ML_BV_CTRL_PBM_BSSPARAMCHANGECNT_P)
+		parsed_ie_len += WLAN_ML_BV_CINFO_BSSPARAMCHNGCNT_SIZE;
 
 	/* Check if Medium Sync Delay Info is present */
-	if (presence_bm & WLAN_ML_BV_CTRL_PBM_MEDIUMSYNCDELAYINFO_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for Medium Sync Delay Info size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE;
-	}
+	if (presencebm & WLAN_ML_BV_CTRL_PBM_MEDIUMSYNCDELAYINFO_P)
+		parsed_ie_len += WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE;
 
 	/* Check if EML cap is present */
-	if (presence_bm & WLAN_ML_BV_CTRL_PBM_EMLCAP_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BV_CINFO_EMLCAP_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for EML cap size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_BV_CINFO_EMLCAP_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BV_CINFO_EMLCAP_SIZE;
-	}
+	if (presencebm & WLAN_ML_BV_CTRL_PBM_EMLCAP_P)
+		parsed_ie_len += WLAN_ML_BV_CINFO_EMLCAP_SIZE;
 
 	/* Check if MLD cap is present */
-	if (presence_bm & WLAN_ML_BV_CTRL_PBM_MLDCAPANDOP_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BV_CINFO_MLDCAPANDOP_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for MLD cap size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_BV_CINFO_MLDCAPANDOP_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BV_CINFO_MLDCAPANDOP_SIZE;
-	}
-
-	/* Check if MLD ID is present */
-	if (presence_bm & WLAN_ML_BV_CTRL_PBM_MLDID_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BV_CINFO_MLDID_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for MLD ID size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_BV_CINFO_MLDID_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BV_CINFO_MLDID_SIZE;
-	}
-
-	exp_cinfo_len = parsed_payload_len - WLAN_ML_CTRL_SIZE;
-	if (cinfo_len != exp_cinfo_len) {
-		mlo_err_rl("ML seq common info len %u doesn't match with expected common info len %u",
-			   cinfo_len, exp_cinfo_len);
-		return QDF_STATUS_E_PROTO;
-	}
+	if (presencebm & WLAN_ML_BV_CTRL_PBM_MLDCAP_P)
+		parsed_ie_len += WLAN_ML_BV_CINFO_MLDCAP_SIZE;
 
 	if (link_info_len) {
-		*link_info_len = mlieseqpayloadlen - parsed_payload_len;
-		mlo_debug("link_info_len:%zu, parsed_payload_len:%zu",
-			  *link_info_len, parsed_payload_len);
+		*link_info_len = len - parsed_ie_len;
+		mlo_debug("link_info_len:%zu, parsed_ie_len:%zu",
+			  *link_info_len, parsed_ie_len);
 	}
 
-	if (mlieseqpayloadlen == parsed_payload_len) {
-		mlo_debug("No Link Info field present");
-		if (link_info)
-			*link_info = NULL;
-		return QDF_STATUS_SUCCESS;
-	}
-
-	if (link_info)
-		*link_info = mlieseqpayload + parsed_payload_len;
-
-	return QDF_STATUS_SUCCESS;
+	return &element[parsed_ie_len];
 }
 
-static QDF_STATUS
-util_parse_prv_multi_link_ctrl(uint8_t *mlieseqpayload,
-			       qdf_size_t mlieseqpayloadlen,
-			       uint8_t **link_info,
-			       qdf_size_t *link_info_len)
+static
+uint8_t *util_parse_bvmlie_perstaprofile(uint8_t *subelement,
+					 qdf_size_t len,
+					 bool is_staprof_reqd,
+					 qdf_size_t *staprof_len,
+					 uint8_t *linkid,
+					 bool *is_macaddr_valid,
+					 struct qdf_mac_addr *macaddr)
 {
-	qdf_size_t parsed_payload_len;
-	uint16_t mlcontrol;
-	uint16_t presence_bm;
-	uint16_t cinfo_len = 0;
-	uint16_t exp_cinfo_len = 0;
-
-	/* This helper returns the location(s) and length(s) of (sub)field(s)
-	 * inferable after parsing the Multi Link element Control field. These
-	 * location(s) and length(s) is/are in reference to the payload section
-	 * of the Multi Link element (after defragmentation, if applicable).
-	 * Here, the payload is the point after the element ID extension of the
-	 * Multi Link element, and includes the payloads of all subsequent
-	 * fragments (if any) but not the headers of those fragments.
-	 *
-	 * Currently, the helper returns the location and length of the Link
-	 * Info field in the Multi Link element sequence. Other (sub)field(s)
-	 * can be added later as required.
-	 */
-
-	if (!mlieseqpayload) {
-		mlo_err("ML seq payload pointer is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	if (!mlieseqpayloadlen) {
-		mlo_err("ML seq payload len is 0");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (mlieseqpayloadlen < WLAN_ML_CTRL_SIZE) {
-		mlo_err_rl("ML seq payload len %zu < ML Control size %u",
-			   mlieseqpayloadlen, WLAN_ML_CTRL_SIZE);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	parsed_payload_len = 0;
-
-	qdf_mem_copy(&mlcontrol, mlieseqpayload, WLAN_ML_CTRL_SIZE);
-	mlcontrol = qdf_le16_to_cpu(mlcontrol);
-	parsed_payload_len += WLAN_ML_CTRL_SIZE;
-
-	presence_bm = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				   WLAN_ML_CTRL_PBM_BITS);
-
-	if (mlieseqpayloadlen <
-			(parsed_payload_len + WLAN_ML_PRV_CINFO_LENGTH_SIZE)) {
-		mlo_err_rl("ML seq payload len %zu insufficient for common info length size %u after parsed payload len %zu.",
-			   mlieseqpayloadlen,
-			   WLAN_ML_PRV_CINFO_LENGTH_SIZE,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	cinfo_len = *(mlieseqpayload + parsed_payload_len);
-	parsed_payload_len += WLAN_ML_PRV_CINFO_LENGTH_SIZE;
-
-	/* Check if MLD ID is present */
-	if (presence_bm & WLAN_ML_PRV_CTRL_PBM_MLDID_P) {
-		if (mlieseqpayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_PRV_CINFO_MLDID_SIZE)) {
-			mlo_err_rl("ML seq payload len %zu insufficient for MLD ID size %u after parsed payload len %zu.",
-				   mlieseqpayloadlen,
-				   WLAN_ML_PRV_CINFO_MLDID_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_PRV_CINFO_MLDID_SIZE;
-	}
-
-	exp_cinfo_len = parsed_payload_len - WLAN_ML_CTRL_SIZE;
-	if (cinfo_len != exp_cinfo_len) {
-		mlo_err_rl("ML seq common info len %u doesn't match with expected common info len %u",
-			   cinfo_len, exp_cinfo_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	if (link_info_len) {
-		*link_info_len = mlieseqpayloadlen - parsed_payload_len;
-		mlo_debug("link_info_len:%zu, parsed_payload_len:%zu",
-			  *link_info_len, parsed_payload_len);
-	}
-
-	if (mlieseqpayloadlen == parsed_payload_len) {
-		mlo_debug("No Link Info field present");
-		if (link_info)
-			*link_info = NULL;
-		return QDF_STATUS_SUCCESS;
-	}
-
-	if (link_info)
-		*link_info = mlieseqpayload + parsed_payload_len;
-
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS
-util_parse_bvmlie_perstaprofile_stactrl(uint8_t *subelempayload,
-					qdf_size_t subelempayloadlen,
-					uint8_t *linkid,
-					uint16_t *beaconinterval,
-					bool *is_beaconinterval_valid,
-					uint64_t *tsfoffset,
-					bool *is_tsfoffset_valid,
-					bool *is_complete_profile,
-					bool *is_macaddr_valid,
-					struct qdf_mac_addr *macaddr,
-					bool is_staprof_reqd,
-					uint8_t **staprof,
-					qdf_size_t *staprof_len)
-{
-	qdf_size_t parsed_payload_len = 0;
+	qdf_size_t subelement_len = 0;
+	struct wlan_ml_bv_linfo_perstaprof *perstaprof_fixed;
 	uint16_t stacontrol;
 	uint8_t completeprofile;
 	uint8_t nstrlppresent;
 	enum wlan_ml_bv_linfo_perstaprof_stactrl_nstrbmsz nstrbmsz;
 
-	/* This helper returns the location(s) and where required, the length(s)
-	 * of (sub)field(s) inferable after parsing the STA Control field in the
-	 * per-STA profile subelement. These location(s) and length(s) is/are in
-	 * reference to the payload section of the per-STA profile subelement
-	 * (after defragmentation, if applicable).  Here, the payload is the
-	 * point after the subelement length in the subelement, and includes the
-	 * payloads of all subsequent fragments (if any) but not the headers of
-	 * those fragments.
-	 *
-	 * Currently, the helper returns the link ID, MAC address, and STA
-	 * profile. More (sub)fields can be added when required.
-	 */
-
-	if (!subelempayload) {
-		mlo_err("Pointer to subelement payload is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
+	if (!subelement) {
+		mlo_err("Pointer to subelement is NULL");
+		return NULL;
 	}
 
-	if (!subelempayloadlen) {
-		mlo_err("Length of subelement payload is zero");
-		return QDF_STATUS_E_INVAL;
+	if (!len) {
+		mlo_err("Length is zero");
+		return NULL;
 	}
 
-	if (subelempayloadlen < WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_SIZE) {
-		mlo_err_rl("Subelement payload length %zu octets is smaller than STA control field of per-STA profile subelement %u octets",
-			   subelempayloadlen,
-			   WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_SIZE);
-		return QDF_STATUS_E_PROTO;
+	if (subelement[0] != WLAN_ML_BV_LINFO_SUBELEMID_PERSTAPROFILE) {
+		mlo_err_rl("Pointer to subelement does not point to per-STA profile");
+		return NULL;
 	}
 
-	parsed_payload_len = 0;
+	if (len < sizeof(struct wlan_ml_bv_linfo_perstaprof)) {
+		mlo_err_rl("len %zu octets is smaller than that required for the fixed portion of per-STA profile (%zu octets)",
+			   len, sizeof(struct wlan_ml_bv_linfo_perstaprof));
+		return NULL;
+	}
 
-	qdf_mem_copy(&stacontrol,
-		     subelempayload,
-		     WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_SIZE);
-	stacontrol = le16toh(stacontrol);
-	parsed_payload_len += WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_SIZE;
+	perstaprof_fixed = (struct wlan_ml_bv_linfo_perstaprof *)subelement;
+
+	subelement_len = sizeof(*perstaprof_fixed);
+
+	stacontrol = le16toh(perstaprof_fixed->stacontrol);
 
 	if (linkid) {
 		*linkid = QDF_GET_BITS(stacontrol,
@@ -437,20 +185,11 @@ util_parse_bvmlie_perstaprofile_stactrl(uint8_t *subelempayload,
 				       WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_IDX,
 				       WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_BITS);
 
-	if (completeprofile && is_complete_profile)
-		*is_complete_profile = true;
-
-	/* Check STA Info Length */
-	if (subelempayloadlen <
-		parsed_payload_len + WLAN_ML_BV_LINFO_PERSTAPROF_STAINFO_LENGTH_SIZE) {
-		mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain STA Info Length of size %u octets after parsed payload length of %zu octets.",
-			   subelempayloadlen,
-			   WLAN_ML_BV_LINFO_PERSTAPROF_STAINFO_LENGTH_SIZE,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	parsed_payload_len += WLAN_ML_BV_LINFO_PERSTAPROF_STAINFO_LENGTH_SIZE;
+	/*  We increment the measured length of the per-STA profile by checking
+	 *  for the presence of individual fields. We validate this length
+	 *  against the total length of the sublement only at the end, except in
+	 *  cases where we are actually about to access a given field.
+	 */
 
 	if (is_macaddr_valid)
 		*is_macaddr_valid = false;
@@ -459,105 +198,44 @@ util_parse_bvmlie_perstaprofile_stactrl(uint8_t *subelempayload,
 	if (QDF_GET_BITS(stacontrol,
 			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_MACADDRP_IDX,
 			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_MACADDRP_BITS)) {
-		if (subelempayloadlen <
-				(parsed_payload_len + QDF_MAC_ADDR_SIZE)) {
-			mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain MAC address of size %u octets after parsed payload length of %zu octets.",
-				   subelempayloadlen,
-				   QDF_MAC_ADDR_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
 		if (macaddr) {
+			/* Explicityly check if the length is sufficient to hold
+			 * the STA MAC address, since we are about to attempt to
+			 * access the STA MAC address.
+			 */
+			if (len < (subelement_len + QDF_MAC_ADDR_SIZE)) {
+				mlo_err_rl("len %zu octets is smaller than min size of per-STA profile required to accommodate STA MAC address (%zu octets)",
+					   len,
+					   (subelement_len + QDF_MAC_ADDR_SIZE));
+				return NULL;
+			}
+
 			qdf_mem_copy(macaddr->bytes,
-				     subelempayload + parsed_payload_len,
+				     subelement + subelement_len,
 				     QDF_MAC_ADDR_SIZE);
 
 			mlo_nofl_debug("Copied MAC address: " QDF_MAC_ADDR_FMT,
-				       subelempayload + parsed_payload_len);
+				       subelement + subelement_len);
 
 			if (is_macaddr_valid)
 				*is_macaddr_valid = true;
 		}
 
-		parsed_payload_len += QDF_MAC_ADDR_SIZE;
+		subelement_len += QDF_MAC_ADDR_SIZE;
 	}
 
 	/* Check Beacon Interval present bit */
 	if (QDF_GET_BITS(stacontrol,
 			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_BCNINTP_IDX,
-			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_BCNINTP_BITS)) {
-		if (subelempayloadlen <
-				(parsed_payload_len +
-				 WLAN_BEACONINTERVAL_LEN)) {
-			mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain Beacon Interval of size %u octets after parsed payload length of %zu octets.",
-				   subelempayloadlen,
-				   WLAN_BEACONINTERVAL_LEN,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		if (beaconinterval) {
-			qdf_mem_copy(beaconinterval,
-				     subelempayload + parsed_payload_len,
-				     WLAN_BEACONINTERVAL_LEN);
-			*beaconinterval = qdf_le16_to_cpu(*beaconinterval);
-
-			if (is_beaconinterval_valid)
-				*is_beaconinterval_valid = true;
-		}
-		parsed_payload_len += WLAN_BEACONINTERVAL_LEN;
-	}
-
-	/* Check TSF Offset present bit */
-	if (QDF_GET_BITS(stacontrol,
-			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_TSFOFFSETP_IDX,
-			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_TSFOFFSETP_BITS)) {
-		if (!completeprofile) {
-			mlo_err_rl("TSF offset is expected only for complete profiles");
-			return QDF_STATUS_E_PROTO;
-		}
-
-		if (subelempayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_TSF_OFFSET_SIZE)) {
-			mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain TSF Offset of size %u octets after parsed payload length of %zu octets.",
-				   subelempayloadlen,
-				   WLAN_ML_TSF_OFFSET_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		if (tsfoffset) {
-			qdf_mem_copy(tsfoffset,
-				     subelempayload + parsed_payload_len,
-				     WLAN_TIMESTAMP_LEN);
-			*tsfoffset = qdf_le64_to_cpu(*tsfoffset);
-
-			if (is_tsfoffset_valid)
-				*is_tsfoffset_valid = true;
-		}
-
-		parsed_payload_len += WLAN_ML_TSF_OFFSET_SIZE;
-	}
+			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_BCNINTP_BITS))
+		subelement_len += WLAN_BEACONINTERVAL_LEN;
 
 	/* Check DTIM Info present bit */
 	if (QDF_GET_BITS(stacontrol,
 			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_DTIMINFOP_IDX,
-			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_DTIMINFOP_BITS)) {
-		if (subelempayloadlen <
-				(parsed_payload_len +
-				 sizeof(struct wlan_ml_bv_linfo_perstaprof_stainfo_dtiminfo))) {
-			mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain DTIM Info of size %zu octets after parsed payload length of %zu octets.",
-				   subelempayloadlen,
-				   sizeof(struct wlan_ml_bv_linfo_perstaprof_stainfo_dtiminfo),
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len +=
+			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_DTIMINFOP_BITS))
+		subelement_len +=
 			sizeof(struct wlan_ml_bv_linfo_perstaprof_stainfo_dtiminfo);
-	}
 
 	/* Check NTSR Link pair present bit */
 	nstrlppresent =
@@ -573,50 +251,17 @@ util_parse_bvmlie_perstaprofile_stactrl(uint8_t *subelempayload,
 				     WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_BITS);
 
 		if (nstrbmsz == WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_1_OCTET) {
-			if (subelempayloadlen <
-					(parsed_payload_len + 1)) {
-				mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain NTSR Bitmap of size 1 octet after parsed payload length of %zu octets.",
-					   subelempayloadlen,
-					   parsed_payload_len);
-				return QDF_STATUS_E_PROTO;
-			}
-
-			parsed_payload_len += 1;
+			subelement_len += 1;
 		} else if (nstrbmsz == WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_2_OCTETS) {
-			if (subelempayloadlen <
-					(parsed_payload_len + 2)) {
-				mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain NTSR Bitmap  of size 2 octets after parsed payload length of %zu octets.",
-					   subelempayloadlen,
-					   parsed_payload_len);
-				return QDF_STATUS_E_PROTO;
-			}
-
-			parsed_payload_len += 2;
+			subelement_len += 2;
 		} else {
 			/* Though an invalid value cannot occur if only 1 bit is
 			 * used, we check for it in a generic manner in case the
 			 * number of bits is increased in the future.
 			 */
 			mlo_err_rl("Invalid NSTR Bitmap size %u", nstrbmsz);
-			return QDF_STATUS_E_PROTO;
+			return NULL;
 		}
-	}
-
-	/* Check BSS Parameters Change Count Present bit */
-	if (QDF_GET_BITS(stacontrol,
-			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_BSSPARAMCHNGCNTP_IDX,
-			 WLAN_ML_BV_LINFO_PERSTAPROF_STACTRL_BSSPARAMCHNGCNTP_BITS)) {
-		if (subelempayloadlen <
-				(parsed_payload_len +
-				 WLAN_ML_BSSPARAMCHNGCNT_SIZE)) {
-			mlo_err_rl("Length of subelement payload %zu octets not sufficient to contain BSS Parameters Change Count of size %u octets after parsed payload length of %zu octets.",
-				   subelempayloadlen,
-				   WLAN_ML_BSSPARAMCHNGCNT_SIZE,
-				   parsed_payload_len);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		parsed_payload_len += WLAN_ML_BSSPARAMCHNGCNT_SIZE;
 	}
 
 	/* Note: Some implementation versions of hostapd/wpa_supplicant may
@@ -624,108 +269,28 @@ util_parse_bvmlie_perstaprofile_stactrl(uint8_t *subelempayload,
 	 * indicate whether a STA profile is required to be found. This may be
 	 * revisited as upstreaming progresses.
 	 */
-	if (!is_staprof_reqd)
-		return QDF_STATUS_SUCCESS;
+	if (!is_staprof_reqd) {
+		if (len < subelement_len) {
+			mlo_err_rl("len %zu < subelement_len %zu",
+				   len,
+				   subelement_len);
+			return NULL;
+		}
 
-	if (subelempayloadlen == parsed_payload_len) {
-		mlo_err_rl("Subelement payload length %zu == parsed payload length %zu. Unable to get STA profile.",
-			   subelempayloadlen,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
+		return &subelement[subelement_len - 1];
+	}
+
+	if (len <= subelement_len) {
+		mlo_err_rl("len %zu <= subelement_len %zu",
+			   len,
+			   subelement_len);
+		return NULL;
 	}
 
 	if (staprof_len)
-		*staprof_len = subelempayloadlen - parsed_payload_len;
+		*staprof_len = len - subelement_len;
 
-	if (staprof)
-		*staprof = subelempayload + parsed_payload_len;
-
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS
-util_parse_prvmlie_perstaprofile_stactrl(uint8_t *subelempayload,
-					 qdf_size_t subelempayloadlen,
-					 uint8_t *linkid,
-					 bool is_staprof_reqd,
-					 uint8_t **staprof,
-					 qdf_size_t *staprof_len)
-{
-	qdf_size_t parsed_payload_len = 0;
-	uint16_t stacontrol;
-	uint8_t completeprofile;
-
-	/* This helper returns the location(s) and where required, the length(s)
-	 * of (sub)field(s) inferable after parsing the STA Control field in the
-	 * per-STA profile subelement. These location(s) and length(s) is/are in
-	 * reference to the payload section of the per-STA profile subelement
-	 * (after defragmentation, if applicable).  Here, the payload is the
-	 * point after the subelement length in the subelement, and includes the
-	 * payloads of all subsequent fragments (if any) but not the headers of
-	 * those fragments.
-	 *
-	 * Currently, the helper returns the link ID, MAC address, and STA
-	 * profile. More (sub)fields can be added when required.
-	 */
-
-	if (!subelempayload) {
-		mlo_err("Pointer to subelement payload is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	if (!subelempayloadlen) {
-		mlo_err("Length of subelement payload is zero");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (subelempayloadlen < WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_SIZE) {
-		mlo_err_rl("Subelement payload length %zu octets is smaller than STA control field of per-STA profile subelement %u octets",
-			   subelempayloadlen,
-			   WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_SIZE);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	parsed_payload_len = 0;
-
-	qdf_mem_copy(&stacontrol,
-		     subelempayload,
-		     WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_SIZE);
-	stacontrol = qdf_le16_to_cpu(stacontrol);
-	parsed_payload_len += WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_SIZE;
-
-	if (linkid) {
-		*linkid = QDF_GET_BITS(stacontrol,
-				       WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_LINKID_IDX,
-				       WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_LINKID_BITS);
-	}
-
-	/* Check if this a complete profile */
-	completeprofile = QDF_GET_BITS(stacontrol,
-				       WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_IDX,
-				       WLAN_ML_PRV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_BITS);
-
-	/* Note: Some implementation versions of hostapd/wpa_supplicant may
-	 * provide a per-STA profile without STA profile. Let the caller
-	 * indicate whether a STA profile is required to be found. This may be
-	 * revisited as upstreaming progresses.
-	 */
-	if (!is_staprof_reqd)
-		return QDF_STATUS_SUCCESS;
-
-	if (subelempayloadlen == parsed_payload_len) {
-		mlo_err_rl("Subelement payload length %zu == parsed payload length %zu. Unable to get STA profile.",
-			   subelempayloadlen,
-			   parsed_payload_len);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	if (staprof_len)
-		*staprof_len = subelempayloadlen - parsed_payload_len;
-
-	if (staprof)
-		*staprof = subelempayload + parsed_payload_len;
-
-	return QDF_STATUS_SUCCESS;
+	return &subelement[subelement_len];
 }
 
 static
@@ -768,26 +333,9 @@ QDF_STATUS util_parse_partner_info_from_linkinfo(uint8_t *linkinfo,
 	uint8_t linkid;
 	struct qdf_mac_addr macaddr;
 	bool is_macaddr_valid;
-	uint8_t *linkinfo_currpos;
-	qdf_size_t linkinfo_remlen;
-	bool is_subelemfragseq;
-	uint8_t subelemid;
-	qdf_size_t subelemseqtotallen;
-	qdf_size_t subelemseqpayloadlen;
-	qdf_size_t defragpayload_len;
-	QDF_STATUS ret;
-
-	/* This helper function parses partner info from the per-STA profiles
-	 * present (if any) in the Link Info field in the payload of a Multi
-	 * Link element (after defragmentation if required). The caller should
-	 * pass a copy of the payload so that inline defragmentation of
-	 * subelements can be carried out if required. The subelement
-	 * defragmentation (if applicable) in this Control Path helper is
-	 * required for maintainability, accuracy and eliminating current and
-	 * future per-field-access multi-level fragment boundary checks and
-	 * adjustments, given the complex format of Multi Link elements. It is
-	 * also most likely to be required mainly at the client side.
-	 */
+	uint8_t *currpos;
+	qdf_size_t currlen;
+	uint8_t *endofstainfo;
 
 	if (!linkinfo) {
 		mlo_err("linkinfo is NULL");
@@ -805,97 +353,41 @@ QDF_STATUS util_parse_partner_info_from_linkinfo(uint8_t *linkinfo,
 	}
 
 	partner_info->num_partner_links = 0;
-	linkinfo_currpos = linkinfo;
-	linkinfo_remlen = linkinfo_len;
+	currpos = linkinfo;
+	currlen = linkinfo_len;
 
-	while (linkinfo_remlen) {
-		if (linkinfo_remlen <  sizeof(struct subelem_header)) {
-			mlo_err_rl("Remaining length in link info %zu octets is smaller than subelement header length %zu octets",
-				   linkinfo_remlen,
-				   sizeof(struct subelem_header));
+	while (currlen) {
+		if (currlen <  MIN_IE_LEN) {
+			mlo_err_rl("currlen %zu is smaller than minimum IE length %u",
+				   currlen, MIN_IE_LEN);
 			return QDF_STATUS_E_PROTO;
 		}
 
-		subelemid = linkinfo_currpos[ID_POS];
-		is_subelemfragseq = false;
-		subelemseqtotallen = 0;
-		subelemseqpayloadlen = 0;
-
-		ret = wlan_get_subelem_fragseq_info(WLAN_ML_LINFO_SUBELEMID_FRAGMENT,
-						    linkinfo_currpos,
-						    linkinfo_remlen,
-						    &is_subelemfragseq,
-						    &subelemseqtotallen,
-						    &subelemseqpayloadlen);
-		if (QDF_IS_STATUS_ERROR(ret))
-			return ret;
-
-		if (is_subelemfragseq) {
-			if (!subelemseqpayloadlen) {
-				mlo_err_rl("Subelement fragment sequence payload is reported as 0, investigate");
-				return QDF_STATUS_E_FAILURE;
-			}
-
-			mlo_debug("Subelement fragment sequence found with payload len %zu",
-				  subelemseqpayloadlen);
-
-			ret = wlan_defrag_subelem_fragseq(true,
-							  WLAN_ML_LINFO_SUBELEMID_FRAGMENT,
-							  linkinfo_currpos,
-							  linkinfo_remlen,
-							  NULL,
-							  0,
-							  &defragpayload_len);
-			if (QDF_IS_STATUS_ERROR(ret))
-				return ret;
-
-			if (defragpayload_len != subelemseqpayloadlen) {
-				mlo_err_rl("Length of defragmented payload %zu octets is not equal to length of subelement fragment sequence payload %zu octets",
-					   defragpayload_len,
-					   subelemseqpayloadlen);
-				return QDF_STATUS_E_FAILURE;
-			}
-
-			/* Adjust linkinfo_remlen to reflect removal of all
-			 * subelement headers except the header of the lead
-			 * subelement.
-			 */
-			linkinfo_remlen -= (subelemseqtotallen -
-					    subelemseqpayloadlen -
-					    sizeof(struct subelem_header));
-		} else {
-			if (linkinfo_remlen <
-				(sizeof(struct subelem_header) +
-				 linkinfo_currpos[TAG_LEN_POS])) {
-				mlo_err_rl("Remaining length in link info %zu octets is smaller than total size of current subelement %zu octets",
-					   linkinfo_remlen,
-					   sizeof(struct subelem_header) +
-					   linkinfo_currpos[TAG_LEN_POS]);
-				return QDF_STATUS_E_PROTO;
-			}
-
-			subelemseqpayloadlen = linkinfo_currpos[TAG_LEN_POS];
+		if (currlen <  (MIN_IE_LEN + currpos[TAG_LEN_POS])) {
+			mlo_err_rl("currlen %zu is smaller than length of current IE %u",
+				   currlen, MIN_IE_LEN + currpos[TAG_LEN_POS]);
+			return QDF_STATUS_E_PROTO;
 		}
 
-		if (subelemid == WLAN_ML_LINFO_SUBELEMID_PERSTAPROFILE) {
+		if (currpos[ID_POS] ==
+				WLAN_ML_BV_LINFO_SUBELEMID_PERSTAPROFILE) {
 			is_macaddr_valid = false;
 
-			ret = util_parse_bvmlie_perstaprofile_stactrl(linkinfo_currpos +
-								      sizeof(struct subelem_header),
-								      subelemseqpayloadlen,
-								      &linkid,
-								      NULL,
-								      NULL,
-								      NULL,
-								      NULL,
-								      NULL,
-								      &is_macaddr_valid,
-								      &macaddr,
-								      false,
-								      NULL,
-								      NULL);
-			if (QDF_IS_STATUS_ERROR(ret)) {
-				return ret;
+			/* Per-STA profile fragmentation support may be added
+			 * once support for this is introduced in the standard.
+			 */
+			endofstainfo =
+				util_parse_bvmlie_perstaprofile(currpos,
+								currlen,
+								false,
+								NULL,
+								&linkid,
+								&is_macaddr_valid,
+								&macaddr);
+
+			if (!endofstainfo) {
+				mlo_err_rl("Error in parsing per-STA profile");
+				return QDF_STATUS_E_EMPTY;
 			}
 
 			if (is_macaddr_valid) {
@@ -919,164 +411,12 @@ QDF_STATUS util_parse_partner_info_from_linkinfo(uint8_t *linkinfo,
 			}
 		}
 
-		linkinfo_remlen -= (sizeof(struct subelem_header) +
-				    subelemseqpayloadlen);
-		linkinfo_currpos += (sizeof(struct subelem_header) +
-				     subelemseqpayloadlen);
+		currlen -= (MIN_IE_LEN + currpos[TAG_LEN_POS]);
+		currpos += (MIN_IE_LEN + currpos[TAG_LEN_POS]);
 	}
 
 	mlo_debug("Number of ML partner links found=%u",
 		  partner_info->num_partner_links);
-
-	return QDF_STATUS_SUCCESS;
-}
-
-static QDF_STATUS
-util_parse_probereq_info_from_linkinfo(uint8_t *linkinfo,
-				       qdf_size_t linkinfo_len,
-				       struct mlo_probereq_info *probereq_info)
-{
-	uint8_t linkid;
-	uint8_t *linkinfo_currpos;
-	qdf_size_t linkinfo_remlen;
-	bool is_subelemfragseq;
-	uint8_t subelemid;
-	qdf_size_t subelemseqtotallen;
-	qdf_size_t subelemseqpayloadlen;
-	qdf_size_t defragpayload_len;
-	QDF_STATUS ret;
-
-	/* This helper function parses probe request info from the per-STA prof
-	 * present (if any) in the Link Info field in the payload of a Multi
-	 * Link element (after defragmentation if required). The caller should
-	 * pass a copy of the payload so that inline defragmentation of
-	 * subelements can be carried out if required. The subelement
-	 * defragmentation (if applicable) in this Control Path helper is
-	 * required for maintainability, accuracy and eliminating current and
-	 * future per-field-access multi-level fragment boundary checks and
-	 * adjustments, given the complex format of Multi Link elements. It is
-	 * also most likely to be required mainly at the client side.
-	 */
-
-	if (!linkinfo) {
-		mlo_err("linkinfo is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	if (!linkinfo_len) {
-		mlo_err("linkinfo_len is zero");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	if (!probereq_info) {
-		mlo_err("ML probe req info is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	probereq_info->num_links = 0;
-	linkinfo_currpos = linkinfo;
-	linkinfo_remlen = linkinfo_len;
-
-	while (linkinfo_remlen) {
-		if (linkinfo_remlen <  sizeof(struct subelem_header)) {
-			mlo_err_rl("Remaining length in link info %zu octets is smaller than subelement header length %zu octets",
-				   linkinfo_remlen,
-				   sizeof(struct subelem_header));
-			return QDF_STATUS_E_PROTO;
-		}
-
-		subelemid = linkinfo_currpos[ID_POS];
-		is_subelemfragseq = false;
-		subelemseqtotallen = 0;
-		subelemseqpayloadlen = 0;
-
-		ret = wlan_get_subelem_fragseq_info(WLAN_ML_LINFO_SUBELEMID_FRAGMENT,
-						    linkinfo_currpos,
-						    linkinfo_remlen,
-						    &is_subelemfragseq,
-						    &subelemseqtotallen,
-						    &subelemseqpayloadlen);
-		if (QDF_IS_STATUS_ERROR(ret))
-			return ret;
-
-		if (is_subelemfragseq) {
-			if (!subelemseqpayloadlen) {
-				mlo_err_rl("Subelement fragment sequence payload is reported as 0, investigate");
-				return QDF_STATUS_E_FAILURE;
-			}
-
-			mlo_debug("Subelement fragment sequence found with payload len %zu",
-				  subelemseqpayloadlen);
-
-			ret = wlan_defrag_subelem_fragseq(true,
-							  WLAN_ML_LINFO_SUBELEMID_FRAGMENT,
-							  linkinfo_currpos,
-							  linkinfo_remlen,
-							  NULL,
-							  0,
-							  &defragpayload_len);
-			if (QDF_IS_STATUS_ERROR(ret))
-				return ret;
-
-			if (defragpayload_len != subelemseqpayloadlen) {
-				mlo_err_rl("Length of defragmented payload %zu octets is not equal to length of subelement fragment sequence payload %zu octets",
-					   defragpayload_len,
-					   subelemseqpayloadlen);
-				return QDF_STATUS_E_FAILURE;
-			}
-
-			/* Adjust linkinfo_remlen to reflect removal of all
-			 * subelement headers except the header of the lead
-			 * subelement.
-			 */
-			linkinfo_remlen -= (subelemseqtotallen -
-					    subelemseqpayloadlen -
-					    sizeof(struct subelem_header));
-		} else {
-			if (linkinfo_remlen <
-				(sizeof(struct subelem_header) +
-				 linkinfo_currpos[TAG_LEN_POS])) {
-				mlo_err_rl("Remaining length in link info %zu octets is smaller than total size of current subelement %zu octets",
-					   linkinfo_remlen,
-					   sizeof(struct subelem_header) +
-					   linkinfo_currpos[TAG_LEN_POS]);
-				return QDF_STATUS_E_PROTO;
-			}
-
-			subelemseqpayloadlen = linkinfo_currpos[TAG_LEN_POS];
-		}
-
-		if (subelemid == WLAN_ML_LINFO_SUBELEMID_PERSTAPROFILE) {
-			ret = util_parse_prvmlie_perstaprofile_stactrl(linkinfo_currpos +
-								      sizeof(struct subelem_header),
-								      subelemseqpayloadlen,
-								      &linkid,
-								      false,
-								      NULL,
-								      NULL);
-			if (QDF_IS_STATUS_ERROR(ret))
-				return ret;
-
-			if (probereq_info->num_links >=
-				QDF_ARRAY_SIZE(probereq_info->link_id)) {
-				mlo_err_rl("Insufficient size %zu of array for probe req link id",
-					   QDF_ARRAY_SIZE(probereq_info->link_id));
-				return QDF_STATUS_E_NOMEM;
-			}
-
-			probereq_info->link_id[probereq_info->num_links] = linkid;
-
-			probereq_info->num_links++;
-		}
-
-		linkinfo_remlen -= (sizeof(struct subelem_header) +
-				    subelemseqpayloadlen);
-		linkinfo_currpos += (sizeof(struct subelem_header) +
-				     subelemseqpayloadlen);
-	}
-
-	mlo_debug("Number of ML probe request links found=%u",
-		  probereq_info->num_links);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1091,7 +431,7 @@ QDF_STATUS util_get_noninheritlists(uint8_t *buff, qdf_size_t buff_len,
 	uint8_t *ninherit_ie;
 	qdf_size_t unparsed_len;
 
-	/* Note: This functionality provided by this helper may be combined with
+	/* Note: This funtionality provided by this helper may be combined with
 	 * other, older non-inheritance parsing helper functionality and exposed
 	 * as a common API as part of future efforts once the older
 	 * functionality can be made generic.
@@ -1246,7 +586,7 @@ QDF_STATUS util_eval_ie_in_noninheritlist(uint8_t *ie, qdf_size_t total_ie_len,
 	 * should ignore it.
 	 */
 
-	/* Note: The functionality provided by this helper may be combined with
+	/* Note: The funtionality provided by this helper may be combined with
 	 * other, older non-inheritance parsing helper functionality and exposed
 	 * as a common API as part of future efforts once the older
 	 * functionality can be made generic.
@@ -1390,7 +730,7 @@ QDF_STATUS util_validate_reportingsta_ie(const uint8_t *reportingsta_ie,
 
 	if ((reportingsta_ie[ID_POS] == WLAN_ELEMID_VENDOR) &&
 	    (reportingsta_ie_size < (PAYLOAD_START_POS + OUI_LEN))) {
-		mlo_err_rl("Total length %zu of element for reporting STA is smaller than minimum required to access vendor EID %u",
+		mlo_err_rl("Total length %zu of element for reporting STA is smaller than minimum required of %u to access vendor EID",
 			   reportingsta_ie_size, PAYLOAD_START_POS + OUI_LEN);
 		return QDF_STATUS_E_PROTO;
 	}
@@ -1484,141 +824,18 @@ QDF_STATUS util_validate_sta_prof_ie(const uint8_t *sta_prof_ie,
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef CONN_MGR_ADV_FEATURE
-/**
- * util_add_mlie_for_prb_rsp_gen - Add the basic variant Multi-Link element
- * when generating link specific probe response.
- * @reportingsta_ie: Pointer to the reportingsta ie
- * @reportingsta_ie_len: Length for reporting sta ie
- * @plink_frame_currpos: Pointer to Link frame current pos
- * @plink_frame_currlen: Current length of link frame.
- * @linkid: Link Id value
- *
- * Add the basic variant Multi-Link element when
- * generating link specific probe response.
- *
- * Return: QDF_STATUS_SUCCESS in the case of success, QDF_STATUS value giving
- * the reason for error in the case of failure
- */
-static QDF_STATUS
-util_add_mlie_for_prb_rsp_gen(const uint8_t *reportingsta_ie,
-			      qdf_size_t reportingsta_ie_len,
-			      uint8_t **plink_frame_currpos,
-			      qdf_size_t *plink_frame_currlen,
-			      uint8_t linkid)
-{
-	uint8_t mlie_len = 0;
-	uint8_t common_info_len = 0;
-	struct wlan_ie_multilink ml_ie_ff;
-	uint16_t mlcontrol;
-	uint16_t presencebm;
-	uint8_t *mlie_frame = NULL;
-	uint8_t link_id_offset = sizeof(struct wlan_ie_multilink) +
-				QDF_MAC_ADDR_SIZE +
-				WLAN_ML_BV_CINFO_LENGTH_SIZE;
-	uint8_t *link_frame_currpos = *plink_frame_currpos;
-	qdf_size_t link_frame_currlen = *plink_frame_currlen;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-
-	status = util_get_mlie_common_info_len((uint8_t *)reportingsta_ie,
-					       reportingsta_ie_len,
-					       &common_info_len);
-	if (QDF_IS_STATUS_ERROR(status) ||
-	    common_info_len > reportingsta_ie_len ||
-	    (reportingsta_ie_len - common_info_len <
-	     sizeof(struct wlan_ie_multilink))) {
-		mlo_err("Failed to parse common info, mlie len %d common info len %d",
-			reportingsta_ie_len, common_info_len);
-		return status;
-	}
-
-	/* common info len + bvmlie fixed fields */
-	mlie_len = common_info_len + sizeof(struct wlan_ie_multilink);
-
-	mlo_debug_rl("mlie_len %d, common_info_len %d, link_id_offset %d",
-		     mlie_len,
-		     common_info_len,
-		     link_id_offset);
-
-	mlie_frame = qdf_mem_malloc(mlie_len);
-	if (!mlie_frame)
-		return QDF_STATUS_E_NOMEM;
-
-	/* Copy ml ie fixed fields */
-	qdf_mem_copy(&ml_ie_ff,
-		     reportingsta_ie,
-		     sizeof(struct wlan_ie_multilink));
-
-	ml_ie_ff.elem_len = mlie_len - sizeof(struct ie_header);
-
-	mlcontrol = qdf_le16_to_cpu(ml_ie_ff.mlcontrol);
-	presencebm = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				  WLAN_ML_CTRL_PBM_BITS);
-	qdf_set_bit(WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P,
-		    (unsigned long *)&presencebm);
-
-	QDF_SET_BITS(ml_ie_ff.mlcontrol,
-		     WLAN_ML_CTRL_PBM_IDX,
-		     WLAN_ML_CTRL_PBM_BITS,
-		     presencebm);
-
-	qdf_mem_copy(mlie_frame,
-		     &ml_ie_ff,
-		     sizeof(struct wlan_ie_multilink));
-
-	qdf_mem_copy(mlie_frame + sizeof(struct wlan_ie_multilink),
-		     reportingsta_ie + sizeof(struct wlan_ie_multilink),
-		     mlie_len - sizeof(struct wlan_ie_multilink));
-
-	if (linkid == 0xFF || mlie_len <= link_id_offset) {
-		qdf_mem_free(mlie_frame);
-		mlo_err("Failed to process link id, link_id %d", linkid);
-		return QDF_STATUS_E_INVAL;
-	}
-	mlie_frame[link_id_offset] = (mlie_frame[link_id_offset] & ~0x0f) |
-				   (linkid & 0x0f);
-	qdf_mem_copy(link_frame_currpos,
-		     mlie_frame,
-		     mlie_len);
-
-	mlo_debug("Add mlie for link id %d", linkid);
-	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
-			   mlie_frame, mlie_len);
-
-	link_frame_currpos += mlie_len;
-	link_frame_currlen += mlie_len;
-	*plink_frame_currpos = link_frame_currpos;
-	*plink_frame_currlen = link_frame_currlen;
-	qdf_mem_free(mlie_frame);
-
-	return QDF_STATUS_SUCCESS;
-}
-#else
-static QDF_STATUS
-util_add_mlie_for_prb_rsp_gen(const uint8_t *reportingsta_ie,
-			      qdf_size_t reportingsta_ie_len,
-			      uint8_t **plink_frame_currpos,
-			      qdf_size_t *plink_frame_currlen,
-			      uint8_t linkid)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
-
 #define MLO_LINKSPECIFIC_ASSOC_REQ_FC0  0x00
 #define MLO_LINKSPECIFIC_ASSOC_REQ_FC1  0x00
 #define MLO_LINKSPECIFIC_ASSOC_RESP_FC0 0x10
 #define MLO_LINKSPECIFIC_ASSOC_RESP_FC1 0x00
-#define MLO_LINKSPECIFIC_PROBE_RESP_FC0 0x50
-#define MLO_LINKSPECIFIC_PROBE_RESP_FC1 0x00
 
 static
-QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
-				    uint8_t subtype,
-				    struct qdf_mac_addr link_addr,
-				    uint8_t *link_frame,
-				    qdf_size_t link_frame_maxsize,
-				    qdf_size_t *link_frame_len)
+QDF_STATUS util_gen_link_assoc_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
+					  uint8_t subtype,
+					  struct qdf_mac_addr link_addr,
+					  uint8_t *link_frame,
+					  qdf_size_t link_frame_maxsize,
+					  qdf_size_t *link_frame_len)
 {
 	/* Please see documentation for util_gen_link_assoc_req() and
 	 * util_gen_link_assoc_resp() for information on the inputs to and
@@ -1626,29 +843,17 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 	 * over this helper.
 	 */
 
-	/* Pointer to Multi-Link element/Multi-Link element fragment sequence */
-	uint8_t *mlieseq;
-	/* Total length of Multi-Link element sequence (including fragments if
+	/* Pointer to Multi-Link element */
+	uint8_t *mlie;
+	/* Total length of Multi-Link element sequence (including fragements if
 	 * any)
 	 */
 	qdf_size_t mlieseqlen;
 	/* Variant (i.e. type) of the Multi-Link element */
 	enum wlan_ml_variant variant;
+	/* Pointer to original copy of Multi-Link element */
+	uint8_t *orig_mlie_copy;
 
-	/* Length of the payload of the Multi-Link element (inclusive of
-	 * fragment payloads if any) without IE headers and element ID extension
-	 */
-	qdf_size_t mlieseqpayloadlen;
-	/* Pointer to copy of the payload of the Multi-Link element (inclusive
-	 * of fragment payloads if any) without IE headers and element ID
-	 * extension
-	 */
-	uint8_t *mlieseqpayload_copy;
-
-	/* Pointer to start of Link Info within the copy of the payload of the
-	 * Multi-Link element
-	 */
-	uint8_t *link_info;
 	/* Length of the Link Info */
 	qdf_size_t link_info_len;
 
@@ -1722,51 +927,9 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 	/* MAC address of reported STA */
 	struct qdf_mac_addr reportedmacaddr;
 
-	/* Pointer to per-STA profile */
-	uint8_t *persta_prof;
-	/* Length of the containing buffer which starts with the per-STA profile
-	 */
-	qdf_size_t persta_prof_bufflen;
-
 	/* Other variables for temporary purposes */
-
-	/* Variable into which API for determining fragment information will
-	 * indicate whether the element is the start of a fragment sequence or
-	 * not.
-	 */
-	bool is_elemfragseq;
-	/*  De-fragmented payload length returned by API for element
-	 *  defragmentation.
-	 */
-	qdf_size_t defragpayload_len;
-	/* Variable into which API for determining fragment information will
-	 * indicate whether the subelement is the start of a fragment sequence
-	 * or not.
-	 */
-	bool is_subelemfragseq;
-	/* Total length of the subelement fragment sequence, inclusive of
-	 * subelement header and the headers of fragments if any.
-	 */
-	qdf_size_t subelemseqtotallen;
-	/* Total length of the subelement fragment sequence payload, excluding
-	 * subelement header and fragment headers if any.
-	 */
-	qdf_size_t subelemseqpayloadlen;
-	/* Pointer to Beacon interval in STA info field */
-	uint16_t beaconinterval;
-	/* Whether Beacon interval value valid */
-	bool is_beaconinterval_valid;
-	/* TSF timer of the reporting AP */
-	uint64_t tsf;
-	/* TSF offset of the reproted AP */
-	uint64_t tsfoffset;
-	/* TSF offset value valid */
-	bool is_tsfoffset_valid;
-	/* If Complete Profile or not*/
-	bool is_completeprofile;
-	qdf_size_t tmplen;
+	uint8_t *sub_copy;
 	QDF_STATUS ret;
-	uint8_t linkid = 0xFF;
 
 	if (!frame) {
 		mlo_err("Pointer to original frame is NULL");
@@ -1781,8 +944,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 	if ((subtype != WLAN_FC0_STYPE_ASSOC_REQ) &&
 	    (subtype != WLAN_FC0_STYPE_REASSOC_REQ) &&
 	    (subtype != WLAN_FC0_STYPE_ASSOC_RESP) &&
-	    (subtype != WLAN_FC0_STYPE_REASSOC_RESP) &&
-	    (subtype != WLAN_FC0_STYPE_PROBE_RESP)) {
+	    (subtype != WLAN_FC0_STYPE_REASSOC_RESP)) {
 		mlo_err("802.11 frame subtype %u is invalid", subtype);
 		return QDF_STATUS_E_INVAL;
 	}
@@ -1808,15 +970,6 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		frame_iesection_offset = WLAN_ASSOC_REQ_IES_OFFSET;
 	} else if (subtype == WLAN_FC0_STYPE_REASSOC_REQ) {
 		frame_iesection_offset = WLAN_REASSOC_REQ_IES_OFFSET;
-	} else if (subtype == WLAN_FC0_STYPE_PROBE_RESP) {
-		frame_iesection_offset = WLAN_PROBE_RESP_IES_OFFSET;
-		if (frame_len < WLAN_TIMESTAMP_LEN) {
-			mlo_err("Frame length %zu is smaller than required timestamp length",
-				frame_len);
-			return QDF_STATUS_E_INVAL;
-		}
-		qdf_mem_copy(&tsf, frame, WLAN_TIMESTAMP_LEN);
-		tsf = qdf_le64_to_cpu(tsf);
 	} else {
 		/* This is a (re)association response */
 		frame_iesection_offset = WLAN_ASSOC_RSP_IES_OFFSET;
@@ -1845,15 +998,15 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 	frame_iesection = frame + frame_iesection_offset;
 
-	mlieseq = NULL;
+	mlie = NULL;
 	mlieseqlen = 0;
 
-	ret = util_find_mlie(frame_iesection, frame_iesection_len, &mlieseq,
+	ret = util_find_mlie(frame_iesection, frame_iesection_len, &mlie,
 			     &mlieseqlen);
 	if (QDF_IS_STATUS_ERROR(ret))
 		return ret;
 
-	if (!mlieseq) {
+	if (!mlie) {
 		/* The caller is supposed to have confirmed that a Multi-Link
 		 * element is present in the frame. Hence we treat this as a
 		 * case of invalid argument being passed to us.
@@ -1868,13 +1021,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink)) {
-		mlo_err_rl("Multi-Link element sequence length %zu octets is smaller than required for the fixed portion of Multi-Link element (%zu octets)",
-			   mlieseqlen, sizeof(struct wlan_ie_multilink));
-		return QDF_STATUS_E_PROTO;
-	}
-
-	ret = util_get_mlie_variant(mlieseq, mlieseqlen, (int *)&variant);
+	ret = util_get_mlie_variant(mlie, mlieseqlen, (int *)&variant);
 	if (QDF_IS_STATUS_ERROR(ret))
 		return ret;
 
@@ -1884,206 +1031,68 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		return QDF_STATUS_E_PROTO;
 	}
 
-	mlieseqpayloadlen = 0;
-	tmplen = 0;
-	is_elemfragseq = false;
-
-	ret = wlan_get_elem_fragseq_info(mlieseq,
-					 mlieseqlen,
-					 &is_elemfragseq,
-					 &tmplen,
-					 &mlieseqpayloadlen);
-	if (QDF_IS_STATUS_ERROR(ret))
-		return ret;
-
-	if (is_elemfragseq) {
-		if (tmplen != mlieseqlen) {
-			mlo_err_rl("Mismatch in values of element fragment sequence total length. Val per frag info determination: %zu octets, val per Multi-Link element search: %zu octets",
-				   tmplen, mlieseqlen);
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		if (!mlieseqpayloadlen) {
-			mlo_err_rl("Multi-Link element fragment sequence payload is reported as 0, investigate");
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlo_debug("Multi-Link element fragment sequence found with payload len %zu",
-			  mlieseqpayloadlen);
-	} else {
-		if (mlieseqlen > (sizeof(struct ie_header) + WLAN_MAX_IE_LEN)) {
-			mlo_err_rl("Expected presence of valid fragment sequence since Multi-Link element sequence length %zu octets is larger than frag threshold of %zu octets, however no valid fragment sequence found",
-				   mlieseqlen,
-				   sizeof(struct ie_header) + WLAN_MAX_IE_LEN);
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlieseqpayloadlen = mlieseqlen - (sizeof(struct ie_header) + 1);
+	/* Note: Multi-Link element fragmentation support will be added in a
+	 * later change. As of now, we temporarily return error if the
+	 * Multi-Link element sequence length is greater than the max length for
+	 * an IE.
+	 */
+	if (mlieseqlen > (sizeof(struct ie_header) + WLAN_MAX_IE_LEN)) {
+		mlo_err_rl("Element fragmentation is not yet supported for this API");
+		return QDF_STATUS_E_NOSUPPORT;
 	}
 
-	mlieseqpayload_copy = qdf_mem_malloc(mlieseqpayloadlen);
-
-	if (!mlieseqpayload_copy) {
-		mlo_err_rl("Could not allocate memory for Multi-Link element payload copy");
+	sub_copy = qdf_mem_malloc(mlieseqlen);
+	if (!sub_copy) {
+		mlo_err_rl("Could not allocate memory for Multi-Link element copy");
 		return QDF_STATUS_E_NOMEM;
 	}
 
-	if (is_elemfragseq) {
-		ret = wlan_defrag_elem_fragseq(false,
-					       mlieseq,
-					       mlieseqlen,
-					       mlieseqpayload_copy,
-					       mlieseqpayloadlen,
-					       &defragpayload_len);
-		if (QDF_IS_STATUS_ERROR(ret)) {
-			qdf_mem_free(mlieseqpayload_copy);
-			return ret;
-		}
+	orig_mlie_copy = sub_copy;
+	qdf_mem_copy(sub_copy, mlie, mlieseqlen);
 
-		if (defragpayload_len != mlieseqpayloadlen) {
-			mlo_err_rl("Length of de-fragmented payload %zu octets is not equal to length of Multi-Link element fragment sequence payload %zu octets",
-				   defragpayload_len, mlieseqpayloadlen);
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_FAILURE;
-		}
-	} else {
-		qdf_mem_copy(mlieseqpayload_copy,
-			     mlieseq + sizeof(struct ie_header) + 1,
-			     mlieseqpayloadlen);
-	}
-
-	link_info = NULL;
-	link_info_len = 0;
-
-	ret = util_parse_multi_link_ctrl(mlieseqpayload_copy,
-					 mlieseqpayloadlen,
-					 &link_info,
-					 &link_info_len);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
-	}
+	sub_copy = util_parse_multi_link_ctrl(sub_copy,
+					      mlieseqlen,
+					      &link_info_len);
 
 	/* As per the standard, the sender must include Link Info for
 	 * association request/response. Throw an error if we are unable to
 	 * obtain this.
 	 */
-	if (!link_info) {
-		mlo_err_rl("Unable to successfully obtain Link Info");
-		qdf_mem_free(mlieseqpayload_copy);
+	if (!sub_copy) {
+		mlo_err_rl("Unable to successfully parse Multi-Link element control and obtain Link Info");
+		qdf_mem_free(orig_mlie_copy);
 		return QDF_STATUS_E_PROTO;
 	}
 
-	mlo_debug("Dumping hex of link info after parsing Multi-Link element control");
+	mlo_debug("Dumping hex after parsing Multi-Link element control");
 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_MLO, QDF_TRACE_LEVEL_DEBUG,
-			   link_info, link_info_len);
+			   sub_copy, link_info_len);
+
+	sta_prof_remlen = 0;
+	is_reportedmacaddr_valid = false;
 
 	/* Note: We may have a future change to skip subelements which are not
 	 * Per-STA Profile, handle more than two links in MLO, handle cases
 	 * where we unexpectedly find more Per-STA Profiles than expected, etc.
 	 */
 
-	persta_prof = link_info;
-	persta_prof_bufflen = link_info_len;
-
-	is_subelemfragseq = false;
-	subelemseqtotallen = 0;
-	subelemseqpayloadlen = 0;
-
-	ret = wlan_get_subelem_fragseq_info(WLAN_ML_LINFO_SUBELEMID_FRAGMENT,
-					    persta_prof,
-					    persta_prof_bufflen,
-					    &is_subelemfragseq,
-					    &subelemseqtotallen,
-					    &subelemseqpayloadlen);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
-	}
-
-	if (is_subelemfragseq) {
-		if (!subelemseqpayloadlen) {
-			mlo_err_rl("Subelement fragment sequence payload is reported as 0, investigate");
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlo_debug("Subelement fragment sequence found with payload len %zu",
-			  subelemseqpayloadlen);
-
-		ret = wlan_defrag_subelem_fragseq(true,
-						  WLAN_ML_LINFO_SUBELEMID_FRAGMENT,
-						  persta_prof,
-						  persta_prof_bufflen,
-						  NULL,
-						  0,
-						  &defragpayload_len);
-		if (QDF_IS_STATUS_ERROR(ret)) {
-			qdf_mem_free(mlieseqpayload_copy);
-			return ret;
-		}
-
-		if (defragpayload_len != subelemseqpayloadlen) {
-			mlo_err_rl("Length of defragmented payload %zu octets is not equal to length of subelement fragment sequence payload %zu octets",
-				   defragpayload_len,
-				   subelemseqpayloadlen);
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_FAILURE;
-		}
-	} else {
-		if (persta_prof_bufflen <
-			(sizeof(struct subelem_header) +
-			 persta_prof[TAG_LEN_POS])) {
-			mlo_err_rl("Length of buffer containing per-STA profile %zu octets is smaller than total size of current subelement %zu octets",
-				   persta_prof_bufflen,
-				   sizeof(struct subelem_header) +
-						persta_prof[TAG_LEN_POS]);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		subelemseqpayloadlen = persta_prof[TAG_LEN_POS];
-	}
-
-	sta_prof_remlen = 0;
-	sta_prof_currpos = NULL;
-	is_reportedmacaddr_valid = false;
-	is_beaconinterval_valid = false;
-	is_completeprofile = false;
-	is_tsfoffset_valid = false;
-
 	/* Parse per-STA profile */
-	ret = util_parse_bvmlie_perstaprofile_stactrl(persta_prof +
-						      sizeof(struct subelem_header),
-						      subelemseqpayloadlen,
-						      &linkid,
-						      &beaconinterval,
-						      &is_beaconinterval_valid,
-						      &tsfoffset,
-						      &is_tsfoffset_valid,
-						      &is_completeprofile,
-						      &is_reportedmacaddr_valid,
-						      &reportedmacaddr,
-						      true,
-						      &sta_prof_currpos,
-						      &sta_prof_remlen);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
-	}
+	sta_prof_currpos =
+		util_parse_bvmlie_perstaprofile(sub_copy,
+						link_info_len,
+						true,
+						&sta_prof_remlen,
+						NULL,
+						&is_reportedmacaddr_valid,
+						&reportedmacaddr);
 
-	if (subtype == WLAN_FC0_STYPE_PROBE_RESP && !is_completeprofile) {
-		mlo_err("Complete profile information is not present in per-STA profile of probe response frame");
-		return QDF_STATUS_E_NOSUPPORT;
-	}
-
-	/* We double check for a NULL STA Profile, though the helper function
-	 * above would have taken care of this. We need to get a non-NULL STA
-	 * profile, because we need to get at least the expected fixed fields,
+	/* If we do not successfully find a STA Profile, we return an error.
+	 * This is because we need to get at least the expected fixed fields,
 	 * even if there is an (improbable) total inheritance.
 	 */
 	if (!sta_prof_currpos) {
-		mlo_err_rl("STA profile is NULL");
-		qdf_mem_free(mlieseqpayload_copy);
+		mlo_err_rl("Unable to find STA profile");
+		qdf_mem_free(orig_mlie_copy);
 		return QDF_STATUS_E_PROTO;
 	}
 
@@ -2093,7 +1102,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 	 */
 	if (!is_reportedmacaddr_valid) {
 		mlo_err_rl("Unable to get MAC address from per-STA profile");
-		qdf_mem_free(mlieseqpayload_copy);
+		qdf_mem_free(orig_mlie_copy);
 		return QDF_STATUS_E_PROTO;
 	}
 
@@ -2102,10 +1111,10 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 	link_frame_currlen = 0;
 
 	if (link_frame_maxsize < WLAN_MAC_HDR_LEN_3A) {
-		mlo_err("Insufficient space in link specific frame for 802.11 header. Required: %u octets, available: %zu octets",
+		mlo_err("Insufficent space in link specific frame for 802.11 header. Required: %u octets, available: %zu octets",
 			WLAN_MAC_HDR_LEN_3A, link_frame_maxsize);
 
-		qdf_mem_free(mlieseqpayload_copy);
+		qdf_mem_free(orig_mlie_copy);
 		return QDF_STATUS_E_NOMEM;
 	}
 
@@ -2121,7 +1130,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 				   sta_prof_remlen,
 				   WLAN_CAPABILITYINFO_LEN);
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_PROTO;
 		}
 
@@ -2131,11 +1140,11 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 		if ((link_frame_maxsize - link_frame_currlen) <
 				WLAN_CAPABILITYINFO_LEN) {
-			mlo_err("Insufficient space in link specific frame for Capability Info field. Required: %u octets, available: %zu octets",
+			mlo_err("Insufficent space in link specific frame for Capability Info field. Required: %u octets, available: %zu octets",
 				WLAN_CAPABILITYINFO_LEN,
 				(link_frame_maxsize - link_frame_currlen));
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_NOMEM;
 		}
 
@@ -2143,7 +1152,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 			     WLAN_CAPABILITYINFO_LEN);
 		link_frame_currpos += WLAN_CAPABILITYINFO_LEN;
 		link_frame_currlen += WLAN_CAPABILITYINFO_LEN;
-		mlo_debug("Added Capability Info field (%u octets) to link specific frame",
+		mlo_debug("Added Capablity Info field (%u octets) to link specific frame",
 			  WLAN_CAPABILITYINFO_LEN);
 
 		sta_prof_currpos += WLAN_CAPABILITYINFO_LEN;
@@ -2155,11 +1164,11 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 		if ((link_frame_maxsize - link_frame_currlen) <
 				WLAN_LISTENINTERVAL_LEN) {
-			mlo_err("Insufficient space in link specific frame for Listen Interval field. Required: %u octets, available: %zu octets",
+			mlo_err("Insufficent space in link specific frame for Listen Interval field. Required: %u octets, available: %zu octets",
 				WLAN_LISTENINTERVAL_LEN,
 				(link_frame_maxsize - link_frame_currlen));
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_NOMEM;
 		}
 
@@ -2177,12 +1186,12 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 			 */
 			if ((link_frame_maxsize - link_frame_currlen) <
 				QDF_MAC_ADDR_SIZE) {
-				mlo_err("Insufficient space in link specific frame for current AP address. Required: %u octets, available: %zu octets",
+				mlo_err("Insufficent space in link specific frame for current AP address. Required: %u octets, available: %zu octets",
 					QDF_MAC_ADDR_SIZE,
 					(link_frame_maxsize -
 						link_frame_currlen));
 
-				qdf_mem_free(mlieseqpayload_copy);
+				qdf_mem_free(orig_mlie_copy);
 				return QDF_STATUS_E_NOMEM;
 			}
 
@@ -2195,8 +1204,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 			mlo_debug("Reassoc req: Added Current AP address field (%u octets) to link specific frame",
 				  QDF_MAC_ADDR_SIZE);
 		}
-	} else if (subtype == WLAN_FC0_STYPE_ASSOC_RESP ||
-		   subtype == WLAN_FC0_STYPE_REASSOC_RESP) {
+	} else {
 		/* This is a (re)association response */
 		mlo_debug("Populating fixed fields for (re)assoc resp in link specific frame");
 
@@ -2207,7 +1215,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 				   WLAN_CAPABILITYINFO_LEN +
 					WLAN_STATUSCODE_LEN);
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_PROTO;
 		}
 
@@ -2217,11 +1225,11 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 		if ((link_frame_maxsize - link_frame_currlen) <
 			(WLAN_CAPABILITYINFO_LEN + WLAN_STATUSCODE_LEN)) {
-			mlo_err("Insufficient space in link specific frame for Capability Info and Status Code fields. Required: %u octets, available: %zu octets",
+			mlo_err("Insufficent space in link specific frame for Capability Info and Status Code fields. Required: %u octets, available: %zu octets",
 				WLAN_CAPABILITYINFO_LEN + WLAN_STATUSCODE_LEN,
 				(link_frame_maxsize - link_frame_currlen));
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_NOMEM;
 		}
 
@@ -2244,11 +1252,11 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		 */
 
 		if ((link_frame_maxsize - link_frame_currlen) < WLAN_AID_LEN) {
-			mlo_err("Insufficient space in link specific frame for AID field. Required: %u octets, available: %zu octets",
+			mlo_err("Insufficent space in link specific frame for AID field. Required: %u octets, available: %zu octets",
 				WLAN_AID_LEN,
 				(link_frame_maxsize - link_frame_currlen));
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_NOMEM;
 		}
 
@@ -2260,94 +1268,6 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		link_frame_currlen += WLAN_AID_LEN;
 		mlo_debug("Added AID field (%u octets) to link specific frame",
 			  WLAN_AID_LEN);
-	} else if (subtype == WLAN_FC0_STYPE_PROBE_RESP) {
-		/* This is a probe response */
-		mlo_debug("Populating fixed fields for probe response in link specific frame");
-
-		if ((link_frame_maxsize - link_frame_currlen) <
-				WLAN_TIMESTAMP_LEN) {
-			mlo_err("Insufficient space in link specific frame for Timestamp Info field. Required: %u octets, available: %zu octets",
-				WLAN_TIMESTAMP_LEN,
-				(link_frame_maxsize - link_frame_currlen));
-
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_NOMEM;
-		}
-
-		/* Per spec 11be_D2.1.1, the TSF Offset subfield of the STA Info
-		 * field indicates the offset (Toffset)between the TSF timer of
-		 * the reported AP (TA) and the TSF timer of the reporting
-		 * AP (TB) and is encoded as a 2s complement signed integer
-		 * with units of 2 µs. Toffset is calculated as
-		 * Toffset= Floor((TA – TB)/2).
-		 */
-		if (is_tsfoffset_valid)
-			tsf += tsfoffset * 2;
-
-		qdf_mem_copy(link_frame_currpos, &tsf, WLAN_TIMESTAMP_LEN);
-		link_frame_currpos += WLAN_TIMESTAMP_LEN;
-		link_frame_currlen += WLAN_TIMESTAMP_LEN;
-		mlo_debug("Added Timestamp Info field (%u octets) to link specific frame",
-			  WLAN_TIMESTAMP_LEN);
-
-		if (!is_beaconinterval_valid) {
-			mlo_err_rl("Beacon interval information not present in STA info field of per-STA profile");
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		/* Beacon Interval information copy this from
-		 * the STA info field.
-		 */
-		if ((link_frame_maxsize - link_frame_currlen) <
-				WLAN_BEACONINTERVAL_LEN) {
-			mlo_err("Insufficient space in link specific frame for Beacon Interval Info field. Required: %u octets, available: %zu octets",
-				WLAN_BEACONINTERVAL_LEN,
-				(link_frame_maxsize - link_frame_currlen));
-
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_NOMEM;
-		}
-
-		qdf_mem_copy(link_frame_currpos, &beaconinterval,
-			     WLAN_BEACONINTERVAL_LEN);
-		link_frame_currpos += WLAN_BEACONINTERVAL_LEN;
-		link_frame_currlen += WLAN_BEACONINTERVAL_LEN;
-		mlo_debug("Added Beacon Interval Info field (%u octets) to link specific frame",
-			  WLAN_BEACONINTERVAL_LEN);
-
-		if (sta_prof_remlen < WLAN_CAPABILITYINFO_LEN) {
-			mlo_err_rl("Remaining length of STA profile %zu octets is less than length of Capability Info %u",
-				   sta_prof_remlen,
-				   WLAN_CAPABILITYINFO_LEN);
-
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_PROTO;
-		}
-
-		/* Capability information is specific to the link. Copy this
-		 * from the STA profile.
-		 */
-
-		if ((link_frame_maxsize - link_frame_currlen) <
-				WLAN_CAPABILITYINFO_LEN) {
-			mlo_err("Insufficient space in link specific frame for Capability Info field. Required: %u octets, available: %zu octets",
-				WLAN_CAPABILITYINFO_LEN,
-				(link_frame_maxsize - link_frame_currlen));
-
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_NOMEM;
-		}
-
-		qdf_mem_copy(link_frame_currpos, sta_prof_currpos,
-			     WLAN_CAPABILITYINFO_LEN);
-		link_frame_currpos += WLAN_CAPABILITYINFO_LEN;
-		link_frame_currlen += WLAN_CAPABILITYINFO_LEN;
-		mlo_debug("Added Capability Info field (%u octets) to link specific frame",
-			  WLAN_CAPABILITYINFO_LEN);
-
-		sta_prof_currpos += WLAN_CAPABILITYINFO_LEN;
-		sta_prof_remlen -= WLAN_CAPABILITYINFO_LEN;
 	}
 
 	sta_prof_iesection = sta_prof_currpos;
@@ -2366,7 +1286,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 				       &ninherit_elemextlist,
 				       &ninherit_elemextlist_len);
 	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
+		qdf_mem_free(orig_mlie_copy);
 		return ret;
 	}
 
@@ -2381,16 +1301,15 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 					frame_iesection_len);
 
 	if ((subtype == WLAN_FC0_STYPE_ASSOC_REQ) ||
-	    (subtype == WLAN_FC0_STYPE_REASSOC_REQ) ||
-	    (subtype == WLAN_FC0_STYPE_PROBE_RESP)) {
+	    (subtype == WLAN_FC0_STYPE_REASSOC_REQ)) {
 		/* Sanity check that the SSID element is present for the
 		 * reporting STA. There is no stipulation in the standard for
 		 * the STA profile in this regard, so we do not check the STA
 		 * profile for the SSID element.
 		 */
 		if (!reportingsta_ie) {
-			mlo_err_rl("SSID element not found in reporting STA of the frame.");
-			qdf_mem_free(mlieseqpayload_copy);
+			mlo_err_rl("SSID element not found for reporting STA for (re)association request.");
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_PROTO;
 		}
 	} else {
@@ -2400,7 +1319,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		 */
 		if (reportingsta_ie) {
 			mlo_err_rl("SSID element found for reporting STA for (re)association response. It should not be present.");
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_PROTO;
 		}
 
@@ -2410,7 +1329,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 		if (sta_prof_ie) {
 			mlo_err_rl("SSID element found in STA profile for (re)association response. It should not be present.");
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_PROTO;
 		}
 	}
@@ -2420,7 +1339,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 	ret = util_validate_reportingsta_ie(reportingsta_ie, frame_iesection,
 					    frame_iesection_len);
 	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
+		qdf_mem_free(orig_mlie_copy);
 		return ret;
 	}
 
@@ -2436,25 +1355,13 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 					frame_iesection) == frame_iesection_len)
 				break;
 
-			/* Add BV ML IE for link specific probe response */
-			if (subtype == WLAN_FC0_STYPE_PROBE_RESP) {
-				ret = util_add_mlie_for_prb_rsp_gen(reportingsta_ie,
-								    reportingsta_ie[TAG_LEN_POS],
-								    &link_frame_currpos,
-								    &link_frame_currlen,
-								    linkid);
-				if (QDF_IS_STATUS_ERROR(ret)) {
-					qdf_mem_free(mlieseqpayload_copy);
-					return ret;
-				}
-			}
 			reportingsta_ie += reportingsta_ie_size;
 
 			ret = util_validate_reportingsta_ie(reportingsta_ie,
 							    frame_iesection,
 							    frame_iesection_len);
 			if (QDF_IS_STATUS_ERROR(ret)) {
-				qdf_mem_free(mlieseqpayload_copy);
+				qdf_mem_free(orig_mlie_copy);
 				return ret;
 			}
 
@@ -2496,7 +1403,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 							     &is_in_noninheritlist);
 
 			if (QDF_IS_STATUS_ERROR(ret)) {
-				qdf_mem_free(mlieseqpayload_copy);
+				qdf_mem_free(orig_mlie_copy);
 				return ret;
 			}
 
@@ -2525,21 +1432,21 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 					}
 				} else {
 					if (reportingsta_ie[ID_POS] == WLAN_ELEMID_EXTN_ELEM) {
-						mlo_err_rl("Insufficient space in link specific frame for IE with element ID : %u extension element ID : %u. Required: %zu octets, available: %zu octets",
+						mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u extension element ID : %u. Required: %zu octets, available: %zu octets",
 							   reportingsta_ie[ID_POS],
 							   reportingsta_ie[IDEXT_POS],
 							   reportingsta_ie_size,
 							   link_frame_maxsize -
 							   link_frame_currlen);
 					} else {
-						mlo_err_rl("Insufficient space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
+						mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
 							   reportingsta_ie[ID_POS],
 							   reportingsta_ie_size,
 							   link_frame_maxsize -
 							   link_frame_currlen);
 					}
 
-					qdf_mem_free(mlieseqpayload_copy);
+					qdf_mem_free(orig_mlie_copy);
 					return QDF_STATUS_E_NOMEM;
 				}
 			} else {
@@ -2572,7 +1479,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 							sta_prof_iesection,
 							sta_prof_iesection_len);
 			if (QDF_IS_STATUS_ERROR(ret)) {
-				qdf_mem_free(mlieseqpayload_copy);
+				qdf_mem_free(orig_mlie_copy);
 				return ret;
 			}
 
@@ -2585,14 +1492,67 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 			if ((reportingsta_ie[ID_POS] == WLAN_ELEMID_VENDOR) &&
 			    (sta_prof_iesection_remlen >= MIN_VENDOR_TAG_LEN)) {
-				/* If Vendor IE also presents in STA profile,
-				 * then ignore the Vendor IE which is for
-				 * reporting STA. It only needs to copy Vendor
-				 * IE from STA profile to link specific frame.
-				 * The copy happens when going through the
-				 * remaining IEs.
-				 */
-				;
+				if (!qdf_mem_cmp(reportingsta_ie +
+							PAYLOAD_START_POS,
+						 sta_prof_ie +
+							PAYLOAD_START_POS,
+						 OUI_LEN)) {
+					/* Same vendor IE, copy from STA profile
+					 */
+					if ((link_frame_currpos +
+							sta_prof_ie_size) <=
+						(link_frame +
+							link_frame_maxsize)) {
+						qdf_mem_copy(link_frame_currpos,
+							     sta_prof_ie,
+							     sta_prof_ie_size);
+
+						link_frame_currpos +=
+							sta_prof_ie_size;
+						link_frame_currlen +=
+							sta_prof_ie_size;
+
+						mlo_debug("Vendor IE (%zu octets) for reporting STA also present in STA profile. Copied IE from STA profile to link specific frame",
+							  sta_prof_ie_size);
+
+						sta_prof_ie[0] = 0;
+					} else {
+						mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
+							   sta_prof_ie[ID_POS],
+							   sta_prof_ie_size,
+							   link_frame_maxsize -
+							   link_frame_currlen);
+
+						qdf_mem_free(orig_mlie_copy);
+						return QDF_STATUS_E_NOMEM;
+					}
+				} else {
+					if ((link_frame_currpos +
+							reportingsta_ie_size) <=
+						(link_frame +
+							link_frame_maxsize)) {
+						qdf_mem_copy(link_frame_currpos,
+							     reportingsta_ie,
+							     reportingsta_ie_size);
+
+						link_frame_currpos +=
+							reportingsta_ie_size;
+						link_frame_currlen +=
+							reportingsta_ie_size;
+
+						mlo_debug("Vendor IE (%zu octets) present for reporting STA but not present in STA profile. Copied IE from reporting frame to link specific frame",
+							  reportingsta_ie_size);
+					} else {
+						mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
+							   reportingsta_ie[ID_POS],
+							   reportingsta_ie_size,
+							   link_frame_maxsize -
+							   link_frame_currlen);
+
+						qdf_mem_free(orig_mlie_copy);
+						return QDF_STATUS_E_NOMEM;
+					}
+				}
 			} else {
 				/* Copy IE from STA profile into link specific
 				 * frame.
@@ -2623,21 +1583,21 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 				} else {
 					if (sta_prof_ie[ID_POS] ==
 							WLAN_ELEMID_EXTN_ELEM) {
-						mlo_err_rl("Insufficient space in link specific frame for IE with element ID : %u extension element ID : %u. Required: %zu octets, available: %zu octets",
+						mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u extension element ID : %u. Required: %zu octets, available: %zu octets",
 							   sta_prof_ie[ID_POS],
 							   sta_prof_ie[IDEXT_POS],
 							   sta_prof_ie_size,
 							   link_frame_maxsize -
 							   link_frame_currlen);
 					} else {
-						mlo_err_rl("Insufficient space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
+						mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
 							   sta_prof_ie[ID_POS],
 							   sta_prof_ie_size,
 							   link_frame_maxsize -
 							   link_frame_currlen);
 					}
 
-					qdf_mem_free(mlieseqpayload_copy);
+					qdf_mem_free(orig_mlie_copy);
 					return QDF_STATUS_E_NOMEM;
 				}
 			}
@@ -2653,7 +1613,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 						    frame_iesection,
 						    frame_iesection_len);
 		if (QDF_IS_STATUS_ERROR(ret)) {
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return ret;
 		}
 
@@ -2679,7 +1639,7 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 						sta_prof_iesection_currpos,
 						sta_prof_iesection_remlen);
 		if (QDF_IS_STATUS_ERROR(ret)) {
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return ret;
 		}
 
@@ -2718,21 +1678,21 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 			sta_prof_ie[0] = 0;
 		} else {
 			if (sta_prof_ie[ID_POS] == WLAN_ELEMID_EXTN_ELEM) {
-				mlo_err_rl("Insufficient space in link specific frame for IE with element ID : %u extension element ID : %u. Required: %zu octets, available: %zu octets",
+				mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u extension element ID : %u. Required: %zu octets, available: %zu octets",
 					   sta_prof_ie[ID_POS],
 					   sta_prof_ie[IDEXT_POS],
 					   sta_prof_ie_size,
 					   link_frame_maxsize -
 					   link_frame_currlen);
 			} else {
-				mlo_err_rl("Insufficient space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
+				mlo_err_rl("Insufficent space in link specific frame for IE with element ID : %u. Required: %zu octets, available: %zu octets",
 					   sta_prof_ie[ID_POS],
 					   sta_prof_ie_size,
 					   link_frame_maxsize -
 					   link_frame_currlen);
 			}
 
-			qdf_mem_free(mlieseqpayload_copy);
+			qdf_mem_free(orig_mlie_copy);
 			return QDF_STATUS_E_NOMEM;
 		}
 
@@ -2754,16 +1714,6 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 
 		link_frame_hdr->i_fc[0] = MLO_LINKSPECIFIC_ASSOC_REQ_FC0;
 		link_frame_hdr->i_fc[1] = MLO_LINKSPECIFIC_ASSOC_REQ_FC1;
-	} else if (subtype == WLAN_FC0_STYPE_PROBE_RESP) {
-		qdf_mem_copy(link_frame_hdr->i_addr3, reportedmacaddr.bytes,
-			     QDF_MAC_ADDR_SIZE);
-		qdf_mem_copy(link_frame_hdr->i_addr2, reportedmacaddr.bytes,
-			     QDF_MAC_ADDR_SIZE);
-		qdf_mem_copy(link_frame_hdr->i_addr1, &link_addr,
-			     QDF_MAC_ADDR_SIZE);
-
-		link_frame_hdr->i_fc[0] = MLO_LINKSPECIFIC_PROBE_RESP_FC0;
-		link_frame_hdr->i_fc[1] = MLO_LINKSPECIFIC_PROBE_RESP_FC1;
 	} else {
 		/* This is a (re)association response */
 
@@ -2778,16 +1728,9 @@ QDF_STATUS util_gen_link_reqrsp_cmn(uint8_t *frame, qdf_size_t frame_len,
 		link_frame_hdr->i_fc[1] = MLO_LINKSPECIFIC_ASSOC_RESP_FC1;
 	}
 
-	mlo_debug("subtype:%u addr3:" QDF_MAC_ADDR_FMT " addr2:"
-		  QDF_MAC_ADDR_FMT " addr1:" QDF_MAC_ADDR_FMT,
-		  subtype,
-		  QDF_MAC_ADDR_REF(link_frame_hdr->i_addr3),
-		  QDF_MAC_ADDR_REF(link_frame_hdr->i_addr2),
-		  QDF_MAC_ADDR_REF(link_frame_hdr->i_addr1));
-
 	/* Seq num not used so not populated */
 
-	qdf_mem_free(mlieseqpayload_copy);
+	qdf_mem_free(orig_mlie_copy);
 
 	*link_frame_len = link_frame_currlen;
 
@@ -2801,7 +1744,7 @@ util_gen_link_assoc_req(uint8_t *frame, qdf_size_t frame_len, bool isreassoc,
 			qdf_size_t link_frame_maxsize,
 			qdf_size_t *link_frame_len)
 {
-	return util_gen_link_reqrsp_cmn(frame, frame_len,
+	return util_gen_link_assoc_reqrsp_cmn(frame, frame_len,
 			(isreassoc ? WLAN_FC0_STYPE_REASSOC_REQ :
 				WLAN_FC0_STYPE_ASSOC_REQ),
 			link_addr, link_frame, link_frame_maxsize,
@@ -2815,22 +1758,9 @@ util_gen_link_assoc_rsp(uint8_t *frame, qdf_size_t frame_len, bool isreassoc,
 			qdf_size_t link_frame_maxsize,
 			qdf_size_t *link_frame_len)
 {
-	return util_gen_link_reqrsp_cmn(frame, frame_len,
+	return util_gen_link_assoc_reqrsp_cmn(frame, frame_len,
 			(isreassoc ?  WLAN_FC0_STYPE_REASSOC_RESP :
 				WLAN_FC0_STYPE_ASSOC_RESP),
-			link_addr, link_frame, link_frame_maxsize,
-			link_frame_len);
-}
-
-QDF_STATUS
-util_gen_link_probe_rsp(uint8_t *frame, qdf_size_t frame_len,
-			struct qdf_mac_addr link_addr,
-			uint8_t *link_frame,
-			qdf_size_t link_frame_maxsize,
-			qdf_size_t *link_frame_len)
-{
-	return util_gen_link_reqrsp_cmn(frame, frame_len,
-			 WLAN_FC0_STYPE_PROBE_RESP,
 			link_addr, link_frame, link_frame_maxsize,
 			link_frame_len);
 }
@@ -2917,142 +1847,6 @@ util_find_mlie(uint8_t *buf, qdf_size_t buflen, uint8_t **mlieseq,
 	return QDF_STATUS_SUCCESS;
 }
 
-static inline QDF_STATUS
-util_validate_bv_mlie_min_seq_len(qdf_size_t mlieseqlen)
-{
-	qdf_size_t parsed_len = sizeof(struct wlan_ie_multilink);
-
-	if (mlieseqlen < parsed_len + WLAN_ML_BV_CINFO_LENGTH_SIZE) {
-		mlo_err_rl("ML seq payload of len %zu doesn't accommodate the mandatory BV ML IE Common info len field",
-			   mlieseqlen);
-		return QDF_STATUS_E_PROTO;
-	}
-	parsed_len += WLAN_ML_BV_CINFO_LENGTH_SIZE;
-
-	if (mlieseqlen < parsed_len + QDF_MAC_ADDR_SIZE) {
-		mlo_err_rl("ML seq payload of len %zu doesn't accommodate the mandatory MLD addr",
-			   mlieseqlen);
-		return QDF_STATUS_E_PROTO;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-util_get_mlie_common_info_len(uint8_t *mlieseq, qdf_size_t mlieseqlen,
-			      uint8_t *commoninfo_len)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	enum wlan_ml_variant variant;
-	uint16_t mlcontrol;
-
-	if (!mlieseq || !mlieseqlen || !commoninfo_len)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
-		return QDF_STATUS_E_INVAL;
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if (mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM ||
-	    mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK)
-		return QDF_STATUS_E_INVAL;
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_BASIC)
-		return QDF_STATUS_E_INVAL;
-
-	/* Common Info starts at mlieseq + sizeof(struct wlan_ie_multilink).
-	 * Check if there is sufficient space in the buffer for the Common Info
-	 * Length and MLD MAC address.
-	 */
-	if ((sizeof(struct wlan_ie_multilink) + WLAN_ML_BV_CINFO_LENGTH_SIZE +
-	    QDF_MAC_ADDR_SIZE) > mlieseqlen)
-		return QDF_STATUS_E_PROTO;
-
-	*commoninfo_len = *(mlieseq + sizeof(struct wlan_ie_multilink));
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-util_get_bvmlie_bssparamchangecnt(uint8_t *mlieseq, qdf_size_t mlieseqlen,
-				  bool *bssparamchangecntfound,
-				  uint8_t *bssparamchangecnt)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	enum wlan_ml_variant variant;
-	uint16_t mlcontrol;
-	uint16_t presencebitmap;
-	uint8_t *commoninfo;
-	uint8_t commoninfolen;
-	qdf_size_t mldcap_offset;
-
-	if (!mlieseq || !mlieseqlen || !bssparamchangecntfound ||
-	    !bssparamchangecnt)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	*bssparamchangecntfound = false;
-	*bssparamchangecnt = 0;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
-		return QDF_STATUS_E_INVAL;
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if (mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM ||
-	    mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK)
-		return QDF_STATUS_E_INVAL;
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_BASIC)
-		return QDF_STATUS_E_NOSUPPORT;
-
-	presencebitmap = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				      WLAN_ML_CTRL_PBM_BITS);
-
-	if (QDF_IS_STATUS_ERROR(util_validate_bv_mlie_min_seq_len(mlieseqlen)))
-		return QDF_STATUS_E_INVAL;
-
-	commoninfo = mlieseq + sizeof(struct wlan_ie_multilink);
-	commoninfolen = *(mlieseq + sizeof(struct wlan_ie_multilink));
-
-	mldcap_offset = WLAN_ML_BV_CINFO_LENGTH_SIZE;
-
-	mldcap_offset += QDF_MAC_ADDR_SIZE;
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P) {
-		mldcap_offset += WLAN_ML_BV_CINFO_LINKIDINFO_SIZE;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-	}
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_BSSPARAMCHANGECNT_P) {
-		if (commoninfolen < (mldcap_offset +
-				     WLAN_ML_BSSPARAMCHNGCNT_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset +
-				WLAN_ML_BSSPARAMCHNGCNT_SIZE) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-		*bssparamchangecntfound = true;
-		*bssparamchangecnt = *(commoninfo + mldcap_offset);
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
 QDF_STATUS
 util_get_mlie_variant(uint8_t *mlieseq, qdf_size_t mlieseqlen,
 		      int *variant)
@@ -3085,185 +1879,19 @@ util_get_mlie_variant(uint8_t *mlieseq, qdf_size_t mlieseqlen,
 }
 
 QDF_STATUS
-util_get_bvmlie_eml_cap(uint8_t *mlieseq, qdf_size_t mlieseqlen,
-			bool *eml_cap_found,
-			uint16_t *eml_cap)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	enum wlan_ml_variant variant;
-	uint16_t mlcontrol;
-	uint8_t eml_cap_offset;
-	uint8_t commoninfo_len;
-	uint16_t presencebitmap;
-
-	if (!mlieseq || !mlieseqlen || !eml_cap_found || !eml_cap)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	*eml_cap = 0;
-	*eml_cap_found = false;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
-		return QDF_STATUS_E_INVAL;
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if ((mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM) ||
-	    (mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK))
-		return QDF_STATUS_E_INVAL;
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_BASIC)
-		return QDF_STATUS_E_INVAL;
-
-	presencebitmap = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				      WLAN_ML_CTRL_PBM_BITS);
-
-	/* eml_cap_offset stores the offset of EML Capabilities within
-	 * Common Info
-	 */
-	eml_cap_offset = WLAN_ML_BV_CINFO_LENGTH_SIZE + QDF_MAC_ADDR_SIZE;
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P)
-		eml_cap_offset += WLAN_ML_BV_CINFO_LINKIDINFO_SIZE;
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_BSSPARAMCHANGECNT_P)
-		eml_cap_offset += WLAN_ML_BSSPARAMCHNGCNT_SIZE;
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_MEDIUMSYNCDELAYINFO_P)
-		eml_cap_offset += WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE;
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_EMLCAP_P) {
-		/* Common Info starts at
-		 * mlieseq + sizeof(struct wlan_ie_multilink).
-		 * Check if there is sufficient space in the buffer for
-		 * the Common Info Length.
-		 */
-		if (mlieseqlen < (sizeof(struct wlan_ie_multilink) +
-				  WLAN_ML_BV_CINFO_LENGTH_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		/* Check if the value indicated in the Common Info Length
-		 * subfield is sufficient to access the EML capabilities.
-		 */
-		commoninfo_len = *(mlieseq + sizeof(struct wlan_ie_multilink));
-		if (commoninfo_len < (eml_cap_offset +
-				      WLAN_ML_BV_CINFO_EMLCAP_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		/* Common Info starts at mlieseq + sizeof(struct
-		 * wlan_ie_multilink). Check if there is sufficient space in
-		 * Common Info for the EML capability.
-		 */
-		if (mlieseqlen < (sizeof(struct wlan_ie_multilink) +
-				  eml_cap_offset +
-				  WLAN_ML_BV_CINFO_EMLCAP_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		*eml_cap_found = true;
-		*eml_cap = qdf_le16_to_cpu(*(uint16_t *)(mlieseq +
-							 sizeof(struct wlan_ie_multilink) +
-							 eml_cap_offset));
-	}
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-util_get_bvmlie_msd_cap(uint8_t *mlieseq, qdf_size_t mlieseqlen,
-			bool *msd_cap_found,
-			uint16_t *msd_cap)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	enum wlan_ml_variant variant;
-	uint16_t mlcontrol;
-	uint8_t msd_cap_offset;
-	uint8_t commoninfo_len;
-	uint16_t presencebitmap;
-
-	if (!mlieseq || !mlieseqlen || !msd_cap_found || !msd_cap)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	*msd_cap = 0;
-	*msd_cap_found = false;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
-		return QDF_STATUS_E_INVAL;
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if ((mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM) ||
-	    (mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK))
-		return QDF_STATUS_E_INVAL;
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_BASIC)
-		return QDF_STATUS_E_INVAL;
-
-	presencebitmap = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				      WLAN_ML_CTRL_PBM_BITS);
-
-	/* msd_cap_offset stores the offset of MSD capabilities within
-	 * Common Info
-	 */
-	msd_cap_offset = WLAN_ML_BV_CINFO_LENGTH_SIZE + QDF_MAC_ADDR_SIZE;
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P)
-		msd_cap_offset += WLAN_ML_BV_CINFO_LINKIDINFO_SIZE;
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_BSSPARAMCHANGECNT_P)
-		msd_cap_offset += WLAN_ML_BSSPARAMCHNGCNT_SIZE;
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_MEDIUMSYNCDELAYINFO_P) {
-		/* Common Info starts at
-		 * mlieseq + sizeof(struct wlan_ie_multilink).
-		 * Check if there is sufficient space in the buffer for
-		 * the Common Info Length.
-		 */
-		if (mlieseqlen < (sizeof(struct wlan_ie_multilink) +
-				  WLAN_ML_BV_CINFO_LENGTH_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		/* Check if the value indicated in the Common Info Length
-		 * subfield is sufficient to access the MSD capabilities.
-		 */
-		commoninfo_len = *(mlieseq + sizeof(struct wlan_ie_multilink));
-		if (commoninfo_len < (msd_cap_offset +
-				      WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		/* Common Info starts at mlieseq + sizeof(struct
-		 * wlan_ie_multilink). Check if there is sufficient space in
-		 * Common Info for the MSD capability.
-		 */
-		if (mlieseqlen < (sizeof(struct wlan_ie_multilink) +
-				  msd_cap_offset +
-				  WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		*msd_cap_found = true;
-		*msd_cap = qdf_le16_to_cpu(*(uint16_t *)(mlieseq +
-							 sizeof(struct wlan_ie_multilink) +
-							 msd_cap_offset));
-	} else {
-		mlo_debug("MSD caps not found in assoc rsp");
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
 util_get_bvmlie_mldmacaddr(uint8_t *mlieseq, qdf_size_t mlieseqlen,
+			   bool *mldmacaddrfound,
 			   struct qdf_mac_addr *mldmacaddr)
 {
 	struct wlan_ie_multilink *mlie_fixed;
 	enum wlan_ml_variant variant;
 	uint16_t mlcontrol;
-	uint8_t commoninfo_len;
+	uint16_t presencebitmap;
 
-	if (!mlieseq || !mlieseqlen || !mldmacaddr)
+	if (!mlieseq || !mlieseqlen || !mldmacaddrfound || !mldmacaddr)
 		return QDF_STATUS_E_NULL_VALUE;
 
+	*mldmacaddrfound = false;
 	qdf_mem_zero(mldmacaddr, sizeof(*mldmacaddr));
 
 	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
@@ -3275,7 +1903,7 @@ util_get_bvmlie_mldmacaddr(uint8_t *mlieseq, qdf_size_t mlieseqlen,
 	    (mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK))
 		return QDF_STATUS_E_INVAL;
 
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
+	mlcontrol = le16toh(mlie_fixed->mlcontrol);
 
 	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
 			       WLAN_ML_CTRL_TYPE_BITS);
@@ -3283,25 +1911,23 @@ util_get_bvmlie_mldmacaddr(uint8_t *mlieseq, qdf_size_t mlieseqlen,
 	if (variant != WLAN_ML_VARIANT_BASIC)
 		return QDF_STATUS_E_INVAL;
 
-	/* Common Info starts at mlieseq + sizeof(struct wlan_ie_multilink).
-	 * Check if there is sufficient space in the buffer for the Common Info
-	 * Length and MLD MAC address.
-	 */
-	if ((sizeof(struct wlan_ie_multilink) + WLAN_ML_BV_CINFO_LENGTH_SIZE +
-	    QDF_MAC_ADDR_SIZE) > mlieseqlen)
-		return QDF_STATUS_E_PROTO;
+	presencebitmap = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
+				      WLAN_ML_CTRL_PBM_BITS);
 
-	/* Check if the value indicated in the Common Info Length subfield is
-	 * sufficient to access the MLD MAC address.
-	 */
-	commoninfo_len = *(mlieseq + sizeof(struct wlan_ie_multilink));
-	if (commoninfo_len < (WLAN_ML_BV_CINFO_LENGTH_SIZE + QDF_MAC_ADDR_SIZE))
-		return QDF_STATUS_E_PROTO;
+	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_MLDMACADDR_P) {
+		/* Common Info starts at mlieseq + sizeof(struct
+		 * wlan_ie_multilink). Check if there is sufficient space in
+		 * Common Info for the MLD MAC address.
+		 */
+		if ((sizeof(struct wlan_ie_multilink) + QDF_MAC_ADDR_SIZE) >
+				mlieseqlen)
+			return QDF_STATUS_E_PROTO;
 
-	qdf_mem_copy(mldmacaddr->bytes,
-		     mlieseq + sizeof(struct wlan_ie_multilink) +
-		     WLAN_ML_BV_CINFO_LENGTH_SIZE,
-		     QDF_MAC_ADDR_SIZE);
+		*mldmacaddrfound = true;
+		qdf_mem_copy(mldmacaddr->bytes,
+			     mlieseq + sizeof(struct wlan_ie_multilink),
+			     QDF_MAC_ADDR_SIZE);
+	}
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -3346,15 +1972,14 @@ util_get_bvmlie_primary_linkid(uint8_t *mlieseq, qdf_size_t mlieseqlen,
 
 	commoninfo = mlieseq + sizeof(struct wlan_ie_multilink);
 	commoninfolen = 0;
-	commoninfolen += WLAN_ML_BV_CINFO_LENGTH_SIZE;
-	if ((sizeof(struct wlan_ie_multilink) + commoninfolen) >
-			mlieseqlen)
-		return QDF_STATUS_E_PROTO;
 
-	commoninfolen += QDF_MAC_ADDR_SIZE;
-	if ((sizeof(struct wlan_ie_multilink) + commoninfolen) >
-			mlieseqlen)
-		return QDF_STATUS_E_PROTO;
+	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_MLDMACADDR_P) {
+		commoninfolen += QDF_MAC_ADDR_SIZE;
+
+		if ((sizeof(struct wlan_ie_multilink) + commoninfolen) >
+				mlieseqlen)
+			return QDF_STATUS_E_PROTO;
+	}
 
 	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P) {
 		linkidinfo = commoninfo + commoninfolen;
@@ -3374,109 +1999,7 @@ util_get_bvmlie_primary_linkid(uint8_t *mlieseq, qdf_size_t mlieseqlen,
 }
 
 QDF_STATUS
-util_get_bvmlie_mldcap(uint8_t *mlieseq, qdf_size_t mlieseqlen,
-		       bool *mldcapfound, uint16_t *mldcap)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	enum wlan_ml_variant variant;
-	uint16_t mlcontrol;
-	uint16_t presencebitmap;
-	uint8_t *commoninfo;
-	uint8_t commoninfo_len;
-	qdf_size_t mldcap_offset;
-
-	if (!mlieseq || !mlieseqlen || !mldcapfound || !mldcap)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	*mldcapfound = false;
-	*mldcap = 0;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
-		return QDF_STATUS_E_INVAL;
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if (mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM ||
-	    mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK)
-		return QDF_STATUS_E_INVAL;
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_BASIC)
-		return QDF_STATUS_E_NOSUPPORT;
-
-	presencebitmap = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				      WLAN_ML_CTRL_PBM_BITS);
-
-	if (QDF_IS_STATUS_ERROR(util_validate_bv_mlie_min_seq_len(mlieseqlen)))
-		return QDF_STATUS_E_INVAL;
-
-	commoninfo = mlieseq + sizeof(struct wlan_ie_multilink);
-	commoninfo_len = *(mlieseq + sizeof(struct wlan_ie_multilink));
-	/* mldcap_offset stores the offset of MLD Capabilities within
-	 * Common Info
-	 */
-	mldcap_offset = WLAN_ML_BV_CINFO_LENGTH_SIZE;
-	mldcap_offset += QDF_MAC_ADDR_SIZE;
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_LINKIDINFO_P) {
-		mldcap_offset += WLAN_ML_BV_CINFO_LINKIDINFO_SIZE;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-	}
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_BSSPARAMCHANGECNT_P) {
-		mldcap_offset += WLAN_ML_BSSPARAMCHNGCNT_SIZE;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-	}
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_MEDIUMSYNCDELAYINFO_P) {
-		mldcap_offset += WLAN_ML_BV_CINFO_MEDMSYNCDELAYINFO_SIZE;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-	}
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_EMLCAP_P) {
-		mldcap_offset += WLAN_ML_BV_CINFO_EMLCAP_SIZE;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-	}
-
-	if (presencebitmap & WLAN_ML_BV_CTRL_PBM_MLDCAPANDOP_P) {
-		/* Check if the value indicated in the Common Info Length
-		 * subfield is sufficient to access the MLD capabilities.
-		 */
-		if (commoninfo_len < (mldcap_offset +
-				      WLAN_ML_BV_CINFO_MLDCAPANDOP_SIZE))
-			return QDF_STATUS_E_PROTO;
-
-		if ((sizeof(struct wlan_ie_multilink) + mldcap_offset +
-					WLAN_ML_BV_CINFO_MLDCAPANDOP_SIZE) >
-				mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-
-		*mldcap = qdf_le16_to_cpu(*((uint16_t *)(commoninfo + mldcap_offset)));
-		*mldcapfound = true;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-util_get_bvmlie_persta_partner_info(uint8_t *mlieseq,
-				    qdf_size_t mlieseqlen,
+util_get_bvmlie_persta_partner_info(uint8_t *mlie, qdf_size_t mlielen,
 				    struct mlo_partner_info *partner_info)
 {
 	struct wlan_ie_multilink *mlie_fixed;
@@ -3485,22 +2008,16 @@ util_get_bvmlie_persta_partner_info(uint8_t *mlieseq,
 	uint8_t *linkinfo;
 	qdf_size_t linkinfo_len;
 	struct mlo_partner_info pinfo = {0};
-	qdf_size_t mlieseqpayloadlen;
-	uint8_t *mlieseqpayload_copy;
-	bool is_elemfragseq;
-	qdf_size_t defragpayload_len;
-
-	qdf_size_t tmplen;
 	QDF_STATUS ret;
 
-	if (!mlieseq) {
-		mlo_err("Pointer to Multi-Link element sequence is NULL");
+	if (!mlie) {
+		mlo_err("mlie is NULL");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
-	if (!mlieseqlen) {
-		mlo_err("Length of Multi-Link element sequence is zero");
-		return QDF_STATUS_E_INVAL;
+	if (!mlielen) {
+		mlo_err("mlielen is zero");
+		return QDF_STATUS_E_NULL_VALUE;
 	}
 
 	if (!partner_info) {
@@ -3510,13 +2027,23 @@ util_get_bvmlie_persta_partner_info(uint8_t *mlieseq,
 
 	partner_info->num_partner_links = 0;
 
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink)) {
-		mlo_err_rl("Multi-Link element sequence length %zu octets is smaller than required for the fixed portion of Multi-Link element (%zu octets)",
-			   mlieseqlen, sizeof(struct wlan_ie_multilink));
+	if (mlielen < sizeof(struct wlan_ie_multilink)) {
+		mlo_err_rl("mlielen %zu octets is smaller than required for the fixed portion of Multi-Link element (%zu octets)",
+			   mlielen, sizeof(struct wlan_ie_multilink));
 		return QDF_STATUS_E_INVAL;
 	}
 
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
+	/* Note: Multi-Link element fragmentation support will be added in a
+	 * later change once shared helper utilities for the same are available.
+	 * As of now, we temporarily return error if the mlielen is greater than
+	 * the max length for an IE.
+	 */
+	if (mlielen > (sizeof(struct ie_header) + WLAN_MAX_IE_LEN)) {
+		mlo_err_rl("Element fragmentation is not yet supported for this API");
+		return QDF_STATUS_E_NOSUPPORT;
+	}
+
+	mlie_fixed = (struct wlan_ie_multilink *)mlie;
 
 	if ((mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM) ||
 	    (mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK)) {
@@ -3535,91 +2062,20 @@ util_get_bvmlie_persta_partner_info(uint8_t *mlieseq,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	mlieseqpayloadlen = 0;
-	tmplen = 0;
-	is_elemfragseq = false;
-
-	ret = wlan_get_elem_fragseq_info(mlieseq,
-					 mlieseqlen,
-					 &is_elemfragseq,
-					 &tmplen,
-					 &mlieseqpayloadlen);
-	if (QDF_IS_STATUS_ERROR(ret))
-		return ret;
-
-	if (is_elemfragseq) {
-		if (tmplen != mlieseqlen) {
-			mlo_err_rl("Mismatch in values of element fragment sequence total length. Val per frag info determination: %zu octets, val passed as arg: %zu octets",
-				   tmplen, mlieseqlen);
-			return QDF_STATUS_E_INVAL;
-		}
-
-		if (!mlieseqpayloadlen) {
-			mlo_err_rl("Multi-Link element fragment sequence payload is reported as 0, investigate");
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlo_debug("Multi-Link element fragment sequence found with payload len %zu",
-			  mlieseqpayloadlen);
-	} else {
-		if (mlieseqlen > (sizeof(struct ie_header) + WLAN_MAX_IE_LEN)) {
-			mlo_err_rl("Expected presence of valid fragment sequence since Multi-Link element sequence length %zu octets is larger than frag threshold of %zu octets, however no valid fragment sequence found",
-				   mlieseqlen,
-				   sizeof(struct ie_header) + WLAN_MAX_IE_LEN);
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlieseqpayloadlen = mlieseqlen - (sizeof(struct ie_header) + 1);
-	}
-
-	mlieseqpayload_copy = qdf_mem_malloc(mlieseqpayloadlen);
-
-	if (!mlieseqpayload_copy) {
-		mlo_err_rl("Could not allocate memory for Multi-Link element payload copy");
-		return QDF_STATUS_E_NOMEM;
-	}
-
-	if (is_elemfragseq) {
-		ret = wlan_defrag_elem_fragseq(false,
-					       mlieseq,
-					       mlieseqlen,
-					       mlieseqpayload_copy,
-					       mlieseqpayloadlen,
-					       &defragpayload_len);
-		if (QDF_IS_STATUS_ERROR(ret)) {
-			qdf_mem_free(mlieseqpayload_copy);
-			return ret;
-		}
-
-		if (defragpayload_len != mlieseqpayloadlen) {
-			mlo_err_rl("Length of de-fragmented payload %zu octets is not equal to length of Multi-Link element fragment sequence payload %zu octets",
-				   defragpayload_len, mlieseqpayloadlen);
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_FAILURE;
-		}
-	} else {
-		qdf_mem_copy(mlieseqpayload_copy,
-			     mlieseq + sizeof(struct ie_header) + 1,
-			     mlieseqpayloadlen);
-	}
-
-	linkinfo = NULL;
 	linkinfo_len = 0;
+	linkinfo = util_parse_multi_link_ctrl(mlie, mlielen,
+					      &linkinfo_len);
 
-	ret = util_parse_multi_link_ctrl(mlieseqpayload_copy,
-					 mlieseqpayloadlen,
-					 &linkinfo,
-					 &linkinfo_len);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
+	if (!linkinfo) {
+		mlo_err_rl("Error in parsing Multi-Link element control");
+		return QDF_STATUS_E_INVAL;
 	}
 
-	/* In case Link Info is absent, the number of partner links will remain
-	 * zero.
+	/* In case Link Info is absent as indicated by the Link Info length
+	 * being 0, return success. The number of partner links will remain 0.
 	 */
-	if (!linkinfo) {
-		qdf_mem_free(mlieseqpayload_copy);
+	if (!linkinfo_len) {
+		mlo_warn_rl("Link Info is absent");
 		return QDF_STATUS_SUCCESS;
 	}
 
@@ -3627,235 +2083,10 @@ util_get_bvmlie_persta_partner_info(uint8_t *mlieseq,
 						    linkinfo_len,
 						    &pinfo);
 
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
-	}
-
-	qdf_mem_copy(partner_info, &pinfo, sizeof(*partner_info));
-
-	qdf_mem_free(mlieseqpayload_copy);
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-util_get_prvmlie_persta_link_id(uint8_t *mlieseq,
-				qdf_size_t mlieseqlen,
-				struct mlo_probereq_info *probereq_info)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	uint16_t mlcontrol;
-	enum wlan_ml_variant variant;
-	uint8_t *linkinfo;
-	qdf_size_t linkinfo_len;
-	struct mlo_probereq_info pinfo = {0};
-	qdf_size_t mlieseqpayloadlen;
-	uint8_t *mlieseqpayload_copy;
-	bool is_elemfragseq;
-	qdf_size_t defragpayload_len;
-
-	qdf_size_t tmplen;
-	QDF_STATUS ret;
-
-	if (!mlieseq) {
-		mlo_err("Pointer to Multi-Link element sequence is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	if (!mlieseqlen) {
-		mlo_err("Length of Multi-Link element sequence is zero");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (!probereq_info) {
-		mlo_err("probe request_info is NULL");
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	probereq_info->num_links = 0;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink)) {
-		mlo_err_rl("Multi-Link element sequence length %zu octets is smaller than required for the fixed portion of Multi-Link element (%zu octets)",
-			   mlieseqlen, sizeof(struct wlan_ie_multilink));
-		return QDF_STATUS_E_INVAL;
-	}
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if ((mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM) ||
-	    (mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK)) {
-		mlo_err("The element is not a Multi-Link element");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_PROBEREQ) {
-		mlo_err("The variant value %u does not correspond to Probe Request Variant value %u",
-			variant, WLAN_ML_VARIANT_PROBEREQ);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	mlieseqpayloadlen = 0;
-	tmplen = 0;
-	is_elemfragseq = false;
-
-	ret = wlan_get_elem_fragseq_info(mlieseq,
-					 mlieseqlen,
-					 &is_elemfragseq,
-					 &tmplen,
-					 &mlieseqpayloadlen);
 	if (QDF_IS_STATUS_ERROR(ret))
 		return ret;
 
-	if (is_elemfragseq) {
-		if (tmplen != mlieseqlen) {
-			mlo_err_rl("Mismatch in values of element fragment sequence total length. Val per frag info determination: %zu octets, val passed as arg: %zu octets",
-				   tmplen, mlieseqlen);
-			return QDF_STATUS_E_INVAL;
-		}
-
-		if (!mlieseqpayloadlen) {
-			mlo_err_rl("Multi-Link element fragment sequence payload is reported as 0, investigate");
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlo_debug("Multi-Link element fragment sequence found with payload len %zu",
-			  mlieseqpayloadlen);
-	} else {
-		if (mlieseqlen > (sizeof(struct ie_header) + WLAN_MAX_IE_LEN)) {
-			mlo_err_rl("Expected presence of valid fragment sequence since Multi-Link element sequence length %zu octets is larger than frag threshold of %zu octets, however no valid fragment sequence found",
-				   mlieseqlen,
-				   sizeof(struct ie_header) + WLAN_MAX_IE_LEN);
-			return QDF_STATUS_E_FAILURE;
-		}
-
-		mlieseqpayloadlen = mlieseqlen - (sizeof(struct ie_header) + 1);
-	}
-
-	mlieseqpayload_copy = qdf_mem_malloc(mlieseqpayloadlen);
-
-	if (!mlieseqpayload_copy) {
-		mlo_err_rl("Could not allocate memory for Multi-Link element payload copy");
-		return QDF_STATUS_E_NOMEM;
-	}
-
-	if (is_elemfragseq) {
-		ret = wlan_defrag_elem_fragseq(false,
-					       mlieseq,
-					       mlieseqlen,
-					       mlieseqpayload_copy,
-					       mlieseqpayloadlen,
-					       &defragpayload_len);
-		if (QDF_IS_STATUS_ERROR(ret)) {
-			qdf_mem_free(mlieseqpayload_copy);
-			return ret;
-		}
-
-		if (defragpayload_len != mlieseqpayloadlen) {
-			mlo_err_rl("Length of de-fragmented payload %zu octets is not equal to length of Multi-Link element fragment sequence payload %zu octets",
-				   defragpayload_len, mlieseqpayloadlen);
-			qdf_mem_free(mlieseqpayload_copy);
-			return QDF_STATUS_E_FAILURE;
-		}
-	} else {
-		qdf_mem_copy(mlieseqpayload_copy,
-			     mlieseq + sizeof(struct ie_header) + 1,
-			     mlieseqpayloadlen);
-	}
-
-	linkinfo = NULL;
-	linkinfo_len = 0;
-	ret = util_parse_prv_multi_link_ctrl(mlieseqpayload_copy,
-					     mlieseqpayloadlen,
-					     &linkinfo,
-					     &linkinfo_len);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
-	}
-
-	/* In case Link Info is absent, the number of links will remain
-	 * zero.
-	 */
-	if (!linkinfo) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return QDF_STATUS_SUCCESS;
-	}
-
-	ret = util_parse_probereq_info_from_linkinfo(linkinfo,
-						     linkinfo_len,
-						     &pinfo);
-
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		qdf_mem_free(mlieseqpayload_copy);
-		return ret;
-	}
-
-	qdf_mem_copy(probereq_info, &pinfo, sizeof(*probereq_info));
-
-	qdf_mem_free(mlieseqpayload_copy);
-
+	qdf_mem_copy(partner_info, &pinfo, sizeof(*partner_info));
 	return QDF_STATUS_SUCCESS;
 }
-
-QDF_STATUS
-util_get_prvmlie_mldid(uint8_t *mlieseq, qdf_size_t mlieseqlen,
-		       bool *mldidfound, uint8_t *mldid)
-{
-	struct wlan_ie_multilink *mlie_fixed;
-	enum wlan_ml_variant variant;
-	uint16_t mlcontrol;
-	uint16_t presencebitmap;
-	uint8_t *commoninfo;
-	qdf_size_t commoninfolen;
-
-	if (!mlieseq || !mlieseqlen || !mldidfound || !mldid)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	*mldidfound = false;
-	*mldid = 0;
-
-	if (mlieseqlen < sizeof(struct wlan_ie_multilink))
-		return QDF_STATUS_E_INVAL;
-
-	mlie_fixed = (struct wlan_ie_multilink *)mlieseq;
-
-	if (mlie_fixed->elem_id != WLAN_ELEMID_EXTN_ELEM ||
-	    mlie_fixed->elem_id_ext != WLAN_EXTN_ELEMID_MULTI_LINK)
-		return QDF_STATUS_E_INVAL;
-
-	mlcontrol = qdf_le16_to_cpu(mlie_fixed->mlcontrol);
-
-	variant = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_TYPE_IDX,
-			       WLAN_ML_CTRL_TYPE_BITS);
-
-	if (variant != WLAN_ML_VARIANT_PROBEREQ)
-		return QDF_STATUS_E_NOSUPPORT;
-
-	presencebitmap = QDF_GET_BITS(mlcontrol, WLAN_ML_CTRL_PBM_IDX,
-				      WLAN_ML_CTRL_PBM_BITS);
-
-	commoninfo = mlieseq + sizeof(struct wlan_ie_multilink);
-	commoninfolen = WLAN_ML_PRV_CINFO_LENGTH_SIZE;
-
-	if (presencebitmap & WLAN_ML_PRV_CTRL_PBM_MLDID_P) {
-		if ((sizeof(struct wlan_ie_multilink) + commoninfolen +
-		     WLAN_ML_PRV_CINFO_MLDID_SIZE) >
-		    mlieseqlen)
-			return QDF_STATUS_E_PROTO;
-
-		*mldid = *((uint8_t *)(commoninfo + commoninfolen));
-		commoninfolen += WLAN_ML_PRV_CINFO_MLDID_SIZE;
-
-		*mldidfound = true;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
 #endif

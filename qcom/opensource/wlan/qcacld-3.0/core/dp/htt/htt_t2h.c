@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -683,10 +683,10 @@ static void htt_t2h_lp_msg_handler(void *context, qdf_nbuf_t htt_t2h_msg,
 				(*(msg_word + 1));
 
 			peer = ol_txrx_peer_find_by_id(pdev->txrx_pdev,
-				 peer_id);
+						       peer_id);
 			if (!peer) {
 				qdf_print("invalid peer id %d", peer_id);
-				qdf_assert(0);
+					  qdf_assert(0);
 				break;
 			}
 			vdev = peer->vdev;
@@ -703,10 +703,11 @@ static void htt_t2h_lp_msg_handler(void *context, qdf_nbuf_t htt_t2h_msg,
 		default:
 		{
 			qdf_print("unhandled error type %d",
-			    HTT_RX_OFLD_PKT_ERR_MSG_SUB_TYPE_GET(*msg_word));
+				  HTT_RX_OFLD_PKT_ERR_MSG_SUB_TYPE_GET(*msg_word));
+			break;
+		}
+		}
 		break;
-		}
-		}
 	}
 #ifdef WLAN_CFR_ENABLE
 	case HTT_T2H_MSG_TYPE_CFR_DUMP_COMPL_IND:
@@ -739,7 +740,7 @@ static void htt_t2h_lp_msg_handler(void *context, qdf_nbuf_t htt_t2h_msg,
 /**
  * Generic Target to host Msg/event  handler  for low priority messages
  * Low priority message are handler in a different handler called from
- * this function . So that the most likely success path like Rx and
+ * this function . So that the most likely succes path like Rx and
  * Tx comp   has little code   foot print
  */
 void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
@@ -748,6 +749,7 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 	qdf_nbuf_t htt_t2h_msg = (qdf_nbuf_t) pkt->pPktContext;
 	uint32_t *msg_word;
 	enum htt_t2h_msg_type msg_type;
+	uint16_t *msdu_ids;
 
 	/* check for successful message reception */
 	if (pkt->Status != QDF_STATUS_SUCCESS) {
@@ -893,8 +895,7 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 		}
 
 		if (num_msdus & 0x1) {
-			struct htt_tx_compl_ind_base *compl =
-				(void *)msg_word;
+			msdu_ids = (uint16_t *)(msg_word + 1);
 
 			/*
 			 * Host CPU endianness can be different from FW CPU.
@@ -904,11 +905,9 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 			 * location payload[size-1], where the message
 			 * handler function expects to find it
 			 */
-			if (compl->payload[num_msdus] !=
-			    HTT_TX_COMPL_INV_MSDU_ID) {
-				compl->payload[num_msdus - 1] =
-					compl->payload[num_msdus];
-			}
+			msdu_ids = msdu_ids + (num_msdus - 1);
+			if (*(msdu_ids + 1) != HTT_TX_COMPL_INV_MSDU_ID)
+				*msdu_ids = *(msdu_ids + 1);
 		}
 
 		if (pdev->cfg.is_high_latency &&
@@ -1010,8 +1009,7 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 		}
 
 		if (num_msdus & 0x1) {
-			struct htt_tx_compl_ind_base *compl =
-				(void *)msg_word;
+			msdu_ids = (uint16_t *)(msg_word + 1);
 
 			/*
 			 * Host CPU endianness can be different from FW CPU.
@@ -1021,11 +1019,9 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 			 * location payload[size-1], where the message handler
 			 * function expects to find it
 			 */
-			if (compl->payload[num_msdus] !=
-			    HTT_TX_COMPL_INV_MSDU_ID) {
-				compl->payload[num_msdus - 1] =
-					compl->payload[num_msdus];
-			}
+			msdu_ids = msdu_ids + (num_msdus - 1);
+			if (*(msdu_ids + 1) != HTT_TX_COMPL_INV_MSDU_ID)
+				*msdu_ids = *(msdu_ids + 1);
 		}
 		ol_tx_inspect_handler(pdev->txrx_pdev, num_msdus,
 				      msg_word + 1);
@@ -1091,7 +1087,7 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 					(QDF_NBUF_CB_PADDR(_buf)),	\
 					(skb_end_pointer(_buf) -	\
 					(_buf)->data),			\
-					PCI_DMA_FROMDEVICE);		\
+					DMA_FROM_DEVICE);		\
 	} while (0)
 
 /**
@@ -1112,6 +1108,7 @@ void htt_t2h_msg_handler_fast(void *context, qdf_nbuf_t *cmpl_msdus,
 	enum htt_t2h_msg_type msg_type;
 	uint32_t msg_len;
 	struct ol_txrx_soc_t *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	uint16_t *msdu_ids;
 
 	for (i = 0; i < num_cmpls; i++) {
 		htt_t2h_msg = cmpl_msdus[i];
@@ -1237,8 +1234,7 @@ void htt_t2h_msg_handler_fast(void *context, qdf_nbuf_t *cmpl_msdus,
 			}
 
 			if (num_msdus & 0x1) {
-				struct htt_tx_compl_ind_base *compl =
-					(void *)msg_word;
+				msdu_ids = (uint16_t *)(msg_word + 1);
 
 				/*
 				 * Host CPU endianness can be different
@@ -1250,11 +1246,9 @@ void htt_t2h_msg_handler_fast(void *context, qdf_nbuf_t *cmpl_msdus,
 				 * payload[size-1],where the message
 				 * handler function expects to find it
 				 */
-				if (compl->payload[num_msdus] !=
-				    HTT_TX_COMPL_INV_MSDU_ID) {
-					compl->payload[num_msdus - 1] =
-						compl->payload[num_msdus];
-				}
+				msdu_ids = msdu_ids + (num_msdus - 1);
+				if (*(msdu_ids + 1) != HTT_TX_COMPL_INV_MSDU_ID)
+					*msdu_ids = *(msdu_ids + 1);
 			}
 			ol_tx_completion_handler(pdev->txrx_pdev, num_msdus,
 						 status, msg_word);
@@ -1389,8 +1383,7 @@ void htt_t2h_msg_handler_fast(void *context, qdf_nbuf_t *cmpl_msdus,
 			}
 
 			if (num_msdus & 0x1) {
-				struct htt_tx_compl_ind_base *compl =
-					(void *)msg_word;
+				msdu_ids = (uint16_t *)(msg_word + 1);
 
 				/*
 				 * Host CPU endianness can be different
@@ -1402,11 +1395,9 @@ void htt_t2h_msg_handler_fast(void *context, qdf_nbuf_t *cmpl_msdus,
 				 * payload[size-1], where the message
 				 * handler function expects to find it
 				 */
-				if (compl->payload[num_msdus] !=
-				    HTT_TX_COMPL_INV_MSDU_ID) {
-					compl->payload[num_msdus - 1] =
-					compl->payload[num_msdus];
-				}
+				msdu_ids = msdu_ids + (num_msdus - 1);
+				if (*(msdu_ids + 1) != HTT_TX_COMPL_INV_MSDU_ID)
+					*msdu_ids = *(msdu_ids + 1);
 			}
 			ol_tx_inspect_handler(pdev->txrx_pdev,
 					      num_msdus, msg_word + 1);

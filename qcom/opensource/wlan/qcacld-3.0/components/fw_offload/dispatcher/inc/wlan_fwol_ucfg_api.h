@@ -78,7 +78,7 @@ QDF_STATUS ucfg_fwol_init(void);
 /**
  * ucfg_fwol_deinit() - De initialize fwol_ctx context.
  *
- * This function De initializes fwol context.
+ * This function De initializes fwol contex.
  *
  * Return: QDF_STATUS_SUCCESS - in case of success else return error
  */
@@ -178,35 +178,35 @@ ucfg_fwol_is_neighbor_report_req_supported(struct wlan_objmgr_psoc *psoc,
 					   bool *neighbor_report_req);
 
 /**
- * ucfg_fwol_get_ie_allowlist() - Get IE allowlist param value
+ * ucfg_fwol_get_ie_whitelist() - Get IE whitelist param value
  * @psoc: Pointer to psoc object
- * @ie_allowlist: Pointer to return the IE allowlist param value
+ * @ie_whitelist: Pointer to return the IE whitelist param value
  *
  * Return: QDF Status
  */
 QDF_STATUS
-ucfg_fwol_get_ie_allowlist(struct wlan_objmgr_psoc *psoc, bool *ie_allowlist);
+ucfg_fwol_get_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool *ie_whitelist);
 
 /**
- * ucfg_fwol_set_ie_allowlist() - Set IE allowlist param value
+ * ucfg_fwol_set_ie_whitelist() - Set IE whitelist param value
  * @psoc: Pointer to psoc object
- * @ie_allowlist: Value to set IE allowlist param
+ * @ie_whitelist: Value to set IE whitelist param
  *
  * Return: QDF Status
  */
 QDF_STATUS
-ucfg_fwol_set_ie_allowlist(struct wlan_objmgr_psoc *psoc, bool ie_allowlist);
+ucfg_fwol_set_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool ie_whitelist);
 
 /**
- * ucfg_fwol_get_all_allowlist_params() - Get all IE allowlist param values
+ * ucfg_fwol_get_all_whitelist_params() - Get all IE whitelist param values
  * @psoc: Pointer to psoc object
- * @allowlist: Pointer to struct wlan_fwol_ie_allowlist
+ * @whitelist: Pointer to struct wlan_fwol_ie_whitelist
  *
  * Return: QDF Status
  */
 QDF_STATUS
-ucfg_fwol_get_all_allowlist_params(struct wlan_objmgr_psoc *psoc,
-				   struct wlan_fwol_ie_allowlist *allowlist);
+ucfg_fwol_get_all_whitelist_params(struct wlan_objmgr_psoc *psoc,
+				   struct wlan_fwol_ie_whitelist *whitelist);
 
 /** ucfg_fwol_get_ani_enabled() - Assigns the ani_enabled value
  * @psoc: pointer to the psoc object
@@ -455,18 +455,6 @@ QDF_STATUS ucfg_fwol_get_dhcp_max_num_clients(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS ucfg_fwol_get_tsf_sync_enable(struct wlan_objmgr_psoc *psoc,
 					 bool *tsf_sync_enable);
-
-#ifdef WLAN_FEATURE_TSF_ACCURACY
-/**
- * ucfg_fwol_get_tsf_accuracy_configs() - Get TSF accuracy configs
- * @psoc: pointer to the psoc object
- * @config: Pointer to hold TSF Accuracy Feature configs
- *
- * Return: QDF Status
- */
-QDF_STATUS ucfg_fwol_get_tsf_accuracy_configs(struct wlan_objmgr_psoc *psoc,
-					      struct wlan_fwol_tsf_accuracy_configs **config);
-#endif
 
 /**
  * ucfg_fwol_get_tsf_ptp_options() - Get TSF Plus feature options
@@ -821,20 +809,20 @@ ucfg_fwol_is_neighbor_report_req_supported(struct wlan_objmgr_psoc *psoc,
 }
 
 static inline QDF_STATUS
-ucfg_fwol_get_ie_allowlist(struct wlan_objmgr_psoc *psoc, bool *ie_allowlist)
+ucfg_fwol_get_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool *ie_whitelist)
 {
 	return QDF_STATUS_E_FAILURE;
 }
 
 static inline QDF_STATUS
-ucfg_fwol_set_ie_allowlist(struct wlan_objmgr_psoc *psoc, bool ie_allowlist)
+ucfg_fwol_set_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool ie_whitelist)
 {
 	return QDF_STATUS_E_FAILURE;
 }
 
 static inline QDF_STATUS
-ucfg_fwol_get_all_allowlist_params(struct wlan_objmgr_psoc *psoc,
-				   struct wlan_fwol_ie_allowlist *allowlist)
+ucfg_fwol_get_all_whitelist_params(struct wlan_objmgr_psoc *psoc,
+				   struct wlan_fwol_ie_whitelist *whitelist)
 {
 	return QDF_STATUS_E_FAILURE;
 }

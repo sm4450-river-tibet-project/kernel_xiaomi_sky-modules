@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -67,7 +67,6 @@ const char *get_e_roam_cmd_status_str(eRoamCmdStatus val)
 		CASE_RETURN_STR(eCSR_ROAM_NDP_STATUS_UPDATE);
 		CASE_RETURN_STR(eCSR_ROAM_CHANNEL_COMPLETE_IND);
 		CASE_RETURN_STR(eCSR_ROAM_SAE_COMPUTE);
-		CASE_RETURN_STR(eCSR_ROAM_CHANNEL_INFO_EVENT_IND);
 	default:
 		return "unknown";
 	}
@@ -303,16 +302,16 @@ bool csr_is_conn_state_wds(struct mac_context *mac, uint32_t sessionId)
 	       csr_is_conn_state_disconnected_wds(mac, sessionId);
 }
 
-enum csr_cfgdot11mode
+enum mlme_dot11_mode
 csr_get_vdev_dot11_mode(struct mac_context *mac,
 			enum QDF_OPMODE device_mode,
-			enum csr_cfgdot11mode curr_dot11_mode)
+			enum mlme_dot11_mode curr_dot11_mode)
 {
 	enum mlme_vdev_dot11_mode vdev_dot11_mode;
 	uint8_t dot11_mode_indx;
-	enum csr_cfgdot11mode dot11_mode = curr_dot11_mode;
 	uint32_t vdev_type_dot11_mode =
 				mac->mlme_cfg->dot11_mode.vdev_type_dot11_mode;
+	enum mlme_dot11_mode dot11_mode = curr_dot11_mode;
 
 	sme_debug("curr_dot11_mode %d, vdev_dot11 %08X, dev_mode %d",
 		  curr_dot11_mode, vdev_type_dot11_mode, device_mode);
@@ -345,21 +344,21 @@ csr_get_vdev_dot11_mode(struct mac_context *mac,
 	if (vdev_dot11_mode == MLME_VDEV_DOT11_MODE_AUTO)
 		dot11_mode = curr_dot11_mode;
 
-	if (CSR_IS_DOT11_MODE_11N(curr_dot11_mode) &&
+	if (IS_DOT11_MODE_HT(curr_dot11_mode) &&
 	    vdev_dot11_mode == MLME_VDEV_DOT11_MODE_11N)
-		dot11_mode = eCSR_CFG_DOT11_MODE_11N;
+		dot11_mode = MLME_DOT11_MODE_11N;
 
-	if (CSR_IS_DOT11_MODE_11AC(curr_dot11_mode) &&
+	if (IS_DOT11_MODE_VHT(curr_dot11_mode) &&
 	    vdev_dot11_mode == MLME_VDEV_DOT11_MODE_11AC)
-		dot11_mode = eCSR_CFG_DOT11_MODE_11AC;
+		dot11_mode = MLME_DOT11_MODE_11AC;
 
-	if (CSR_IS_DOT11_MODE_11AX(curr_dot11_mode) &&
+	if (IS_DOT11_MODE_HE(curr_dot11_mode) &&
 	    vdev_dot11_mode == MLME_VDEV_DOT11_MODE_11AX)
-		dot11_mode = eCSR_CFG_DOT11_MODE_11AX;
+		dot11_mode = MLME_DOT11_MODE_11AX;
 #ifdef WLAN_FEATURE_11BE
-	if (CSR_IS_DOT11_MODE_11BE(curr_dot11_mode) &&
+	if (IS_DOT11_MODE_EHT(curr_dot11_mode) &&
 	    vdev_dot11_mode == MLME_VDEV_DOT11_MODE_11BE)
-		dot11_mode = eCSR_CFG_DOT11_MODE_11BE;
+		dot11_mode = MLME_DOT11_MODE_11BE;
 #endif
 	sme_debug("INI vdev_dot11_mode %d new dot11_mode %d",
 		  vdev_dot11_mode, dot11_mode);
@@ -631,13 +630,6 @@ uint16_t csr_check_concurrent_channel_overlap(struct mac_context *mac_ctx,
 
 	if (mac_ctx->roam.configParam.cc_switch_mode ==
 			QDF_MCC_TO_SCC_SWITCH_DISABLE)
-		return 0;
-
-	op_mode = wlan_get_opmode_vdev_id(mac_ctx->pdev, vdev_id);
-	if (policy_mgr_is_ll_sap_present_in_current_mode(
-			mac_ctx->psoc,
-			policy_mgr_convert_device_mode_to_qdf_type(op_mode),
-			vdev_id))
 		return 0;
 
 	if (sap_ch_freq != 0) {
@@ -915,12 +907,12 @@ uint32_t csr_translate_to_wni_cfg_dot11_mode(struct mac_context *mac,
 			ret = MLME_DOT11_MODE_11N;
 		break;
 #endif
+	case eCSR_CFG_DOT11_MODE_ABG:
+		ret = MLME_DOT11_MODE_ABG;
+		break;
 	default:
 		sme_warn("doesn't expect %d as csrDo11Mode", csrDot11Mode);
-		if (BAND_2G == mac->mlme_cfg->gen.band)
-			ret = MLME_DOT11_MODE_11G;
-		else
-			ret = MLME_DOT11_MODE_11A;
+		ret = MLME_DOT11_MODE_ALL;
 		break;
 	}
 
@@ -1074,11 +1066,61 @@ bool csr_is_bssid_match(struct qdf_mac_addr *pProfBssid,
 	return fMatch;
 }
 
+void csr_release_profile(struct mac_context *mac,
+			 struct csr_roam_profile *pProfile)
+{
+	if (pProfile) {
+		if (pProfile->BSSIDs.bssid) {
+			qdf_mem_free(pProfile->BSSIDs.bssid);
+			pProfile->BSSIDs.bssid = NULL;
+		}
+		if (pProfile->SSIDs.SSIDList) {
+			qdf_mem_free(pProfile->SSIDs.SSIDList);
+			pProfile->SSIDs.SSIDList = NULL;
+		}
+
+		if (pProfile->ChannelInfo.freq_list) {
+			qdf_mem_free(pProfile->ChannelInfo.freq_list);
+			pProfile->ChannelInfo.freq_list = NULL;
+		}
+		if (pProfile->pRSNReqIE) {
+			qdf_mem_free(pProfile->pRSNReqIE);
+			pProfile->pRSNReqIE = NULL;
+		}
+		qdf_mem_zero(pProfile, sizeof(struct csr_roam_profile));
+	}
+}
+
+enum bss_type csr_translate_bsstype_to_mac_type(eCsrRoamBssType csrtype)
+{
+	enum bss_type ret;
+
+	switch (csrtype) {
+	case eCSR_BSS_TYPE_INFRASTRUCTURE:
+		ret = eSIR_INFRASTRUCTURE_MODE;
+		break;
+	case eCSR_BSS_TYPE_INFRA_AP:
+		ret = eSIR_INFRA_AP_MODE;
+		break;
+	case eCSR_BSS_TYPE_NDI:
+		ret = eSIR_NDI_MODE;
+		break;
+	case eCSR_BSS_TYPE_ANY:
+	default:
+		ret = eSIR_AUTO_MODE;
+		break;
+	}
+
+	return ret;
+}
+
 /* This function use the parameters to decide the CFG value. */
 /* CSR never sets MLME_DOT11_MODE_ALL to the CFG */
 /* So PE should not see MLME_DOT11_MODE_ALL when it gets the CFG value */
 enum csr_cfgdot11mode
-csr_get_cfg_dot11_mode_from_csr_phy_mode(bool is_ap, eCsrPhyMode phyMode)
+csr_get_cfg_dot11_mode_from_csr_phy_mode(struct csr_roam_profile *pProfile,
+					 eCsrPhyMode phyMode,
+					 bool fProprietary)
 {
 	uint32_t cfgDot11Mode = eCSR_CFG_DOT11_MODE_ABG;
 
@@ -1092,7 +1134,8 @@ csr_get_cfg_dot11_mode_from_csr_phy_mode(bool is_ap, eCsrPhyMode phyMode)
 		break;
 	case eCSR_DOT11_MODE_11g:
 	case eCSR_DOT11_MODE_11g_ONLY:
-		if (is_ap && (phyMode == eCSR_DOT11_MODE_11g_ONLY))
+		if (pProfile && (CSR_IS_INFRA_AP(pProfile))
+		    && (phyMode == eCSR_DOT11_MODE_11g_ONLY))
 			cfgDot11Mode = eCSR_CFG_DOT11_MODE_11G_ONLY;
 		else
 			cfgDot11Mode = eCSR_CFG_DOT11_MODE_11G;
@@ -1101,7 +1144,7 @@ csr_get_cfg_dot11_mode_from_csr_phy_mode(bool is_ap, eCsrPhyMode phyMode)
 			cfgDot11Mode = eCSR_CFG_DOT11_MODE_11N;
 		break;
 	case eCSR_DOT11_MODE_11n_ONLY:
-		if (is_ap)
+		if (pProfile && CSR_IS_INFRA_AP(pProfile))
 			cfgDot11Mode = eCSR_CFG_DOT11_MODE_11N_ONLY;
 		else
 			cfgDot11Mode = eCSR_CFG_DOT11_MODE_11N;
@@ -1215,6 +1258,40 @@ uint16_t sme_chn_to_freq(uint8_t chanNum)
 	}
 
 	return 0;
+}
+
+struct lim_channel_status *
+csr_get_channel_status(struct mac_context *mac, uint32_t chan_freq)
+{
+	uint8_t i;
+	struct lim_scan_channel_status *channel_status;
+	struct lim_channel_status *entry;
+
+	if (!mac->sap.acs_with_more_param)
+		return NULL;
+
+	channel_status = &mac->lim.scan_channel_status;
+	for (i = 0; i < channel_status->total_channel; i++) {
+		entry = &channel_status->channel_status_list[i];
+		if (entry->channelfreq == chan_freq)
+			return entry;
+	}
+	sme_err("Channel %d status info not exist", chan_freq);
+
+	return NULL;
+}
+
+void csr_clear_channel_status(struct mac_context *mac)
+{
+	struct lim_scan_channel_status *channel_status;
+
+	if (!mac->sap.acs_with_more_param)
+		return;
+
+	channel_status = &mac->lim.scan_channel_status;
+	channel_status->total_channel = 0;
+
+	return;
 }
 
 /**
@@ -1362,7 +1439,7 @@ QDF_STATUS csr_mlme_vdev_disconnect_all_p2p_client_event(uint8_t vdev_id)
 	if (!mac_ctx)
 		return QDF_STATUS_E_FAILURE;
 
-	return csr_roam_call_callback(mac_ctx, vdev_id, NULL,
+	return csr_roam_call_callback(mac_ctx, vdev_id, NULL, 0,
 				      eCSR_ROAM_DISCONNECT_ALL_P2P_CLIENTS,
 				      eCSR_ROAM_RESULT_NONE);
 }
@@ -1374,7 +1451,7 @@ QDF_STATUS csr_mlme_vdev_stop_bss(uint8_t vdev_id)
 	if (!mac_ctx)
 		return QDF_STATUS_E_FAILURE;
 
-	return csr_roam_call_callback(mac_ctx, vdev_id, NULL,
+	return csr_roam_call_callback(mac_ctx, vdev_id, NULL, 0,
 				      eCSR_ROAM_SEND_P2P_STOP_BSS,
 				      eCSR_ROAM_RESULT_NONE);
 }

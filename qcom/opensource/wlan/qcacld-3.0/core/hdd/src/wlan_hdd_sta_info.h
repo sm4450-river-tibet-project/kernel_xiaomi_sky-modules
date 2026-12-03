@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -86,8 +85,8 @@ enum dhcp_nego_status {
  * @STA_INFO_SOFTAP_REGISTER_STA:       Register a SoftAP STA
  * @STA_INFO_GET_CACHED_STATION_REMOTE: Get cached peer's info
  * @STA_INFO_HDD_GET_STATION_REMOTE:    Get remote peer's info
- * @STA_INFO_WLAN_HDD_CFG80211_GET_STATION: NL80211_CMD_GET_STATION handler for
- *                                          SoftAP
+ * @STA_INFO_WLAN_HDD_GET_STATION_REMOTE: NL80211_CMD_GET_STATION handler for
+ *                                        SoftAP
  * @STA_INFO_SOFTAP_DEAUTH_CURRENT_STA: Deauth current sta
  * @STA_INFO_SOFTAP_DEAUTH_ALL_STA:     Deauth all sta in the sta list
  * @STA_INFO_CFG80211_DEL_STATION:      CFG80211 del station handler
@@ -109,9 +108,6 @@ enum dhcp_nego_status {
  * @STA_INFO_ATTACH_DETACH:             Station info attach/detach
  * @STA_INFO_SHOW:     Station info show
  * @STA_INFO_SOFTAP_IPA_RX_PKT_CALLBACK: Update rx mcbc stats for IPA case
- * @STA_INFO_WLAN_HDD_CFG80211_DUMP_STATION: NL80211_CMD_GET_STATION dumpit
- *                                           handler for SoftAP
- * @STA_INFO_SON_GET_DATRATE_INFO: gets datarate info for a SON node
  *
  */
 /*
@@ -130,7 +126,7 @@ typedef enum {
 	STA_INFO_SOFTAP_REGISTER_STA = 8,
 	STA_INFO_GET_CACHED_STATION_REMOTE = 9,
 	STA_INFO_HDD_GET_STATION_REMOTE = 10,
-	STA_INFO_WLAN_HDD_CFG80211_GET_STATION = 11,
+	STA_INFO_WLAN_HDD_GET_STATION_REMOTE = 11,
 	STA_INFO_SOFTAP_DEAUTH_CURRENT_STA = 12,
 	STA_INFO_SOFTAP_DEAUTH_ALL_STA = 13,
 	STA_INFO_CFG80211_DEL_STATION = 14,
@@ -150,8 +146,7 @@ typedef enum {
 	STA_INFO_ATTACH_DETACH = 28,
 	STA_INFO_SHOW = 29,
 	STA_INFO_SOFTAP_IPA_RX_PKT_CALLBACK = 30,
-	STA_INFO_WLAN_HDD_CFG80211_DUMP_STATION = 31,
-	STA_INFO_SON_GET_DATRATE_INFO = 32,
+
 	STA_INFO_ID_MAX,
 } wlan_sta_info_dbgid;
 
@@ -182,8 +177,6 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * @nss: Number of spatial streams supported
  * @rate_flags: Rate Flags for this connection
  * @ecsa_capable: Extended CSA capabilities
- * @ext_cap: The first 4 bytes of Extended capabilities IE
- * @supported_band: sta band capabilities bitmap from supporting opclass
  * @max_phy_rate: Calcuated maximum phy rate based on mode, nss, mcs etc.
  * @tx_packets: The number of frames from host to firmware
  * @tx_bytes: Bytes send to current station
@@ -202,10 +195,7 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * @mode: Mode of the connection
  * @max_supp_idx: Max supported rate index of the station
  * @max_ext_idx: Max extended supported rate index of the station
- * @max_mcs_idx: Max supported mcs index from ht cap of the station
- * @max_real_mcs_idx: Max supported mcs index from biggest cap of the station.
- *                    For example, if station supports HE , first check he cap,
- *                    then vht cap and so on.
+ * @max_mcs_idx: Max supported mcs index of the station
  * @rx_mcs_map: VHT Rx mcs map
  * @tx_mcs_map: VHT Tx mcs map
  * @freq : Frequency of the current station
@@ -240,10 +230,6 @@ char *sta_info_string_from_dbgid(wlan_sta_info_dbgid id);
  * @pending_eap_frm_type: EAP frame type in tx queue without tx completion
  * @is_attached: Flag to check if the stainfo is attached/detached
  * @peer_rssi_per_chain: Average value of RSSI (dbm) per chain
- * @num_tx_rate_counts: Num tx rate count for current peer
- * @num_rx_rate_counts: Num rx rate count for current peer
- * @tx_pkt_per_mcs: Number of tx rate counts for each MCS
- * @rx_pkt_per_mcs: Number of rx rate counts for each MCS
  */
 struct hdd_station_info {
 	qdf_list_node_t sta_node;
@@ -258,8 +244,6 @@ struct hdd_station_info {
 	uint8_t   nss;
 	uint32_t  rate_flags;
 	uint8_t   ecsa_capable;
-	uint32_t ext_cap;
-	uint8_t supported_band;
 	uint32_t max_phy_rate;
 	uint32_t tx_packets;
 	uint64_t tx_bytes;
@@ -280,7 +264,6 @@ struct hdd_station_info {
 	uint8_t max_supp_idx;
 	uint8_t max_ext_idx;
 	uint8_t max_mcs_idx;
-	uint8_t max_real_mcs_idx;
 	uint8_t rx_mcs_map;
 	uint8_t tx_mcs_map;
 	uint32_t freq;
@@ -309,10 +292,6 @@ struct hdd_station_info {
 	unsigned long pending_eap_frm_type;
 	bool is_attached;
 	int32_t peer_rssi_per_chain[WMI_MAX_CHAINS];
-	uint32_t num_tx_rate_count;
-	uint32_t num_rx_rate_count;
-	uint32_t *tx_pkt_per_mcs;
-	uint32_t *rx_pkt_per_mcs;
 };
 
 /**
@@ -360,7 +339,7 @@ void hdd_take_sta_info_ref(struct hdd_sta_info_obj *sta_info_container,
 
 /**
  * hdd_get_front_sta_info_no_lock() - Get the first sta_info from the sta list
- * This API does not use any lock in it's implementation. It is the caller's
+ * This API doesnot use any lock in it's implementation. It is the caller's
  * directive to ensure concurrency safety.
  *
  * @sta_info_container: The station info container obj that stores and maintains
@@ -375,7 +354,7 @@ hdd_get_front_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
 
 /**
  * hdd_get_next_sta_info_no_lock() - Get the next sta_info from the sta list
- * This API does not use any lock in it's implementation. It is the caller's
+ * This API doesnot use any lock in it's implementation. It is the caller's
  * directive to ensure concurrency safety.
  *
  * @sta_info_container: The station info container obj that stores and maintains
@@ -391,6 +370,70 @@ hdd_get_next_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
 
 /* Abstract wrapper to check sta_info validity */
 #define __hdd_is_station_valid(sta_info) sta_info
+
+/**
+ * __hdd_take_ref_and_fetch_front_sta_info - Helper macro to lock, fetch front
+ * sta_info, take ref and unlock.
+ * @sta_info_container: The station info container obj that stores and maintains
+ *                      the sta_info obj.
+ * @sta_info: The station info structure that acts as the iterator object.
+ */
+#define __hdd_take_ref_and_fetch_front_sta_info(sta_info_container, sta_info, \
+						sta_info_dbgid) \
+	qdf_spin_lock_bh(&sta_info_container.sta_obj_lock), \
+	hdd_get_front_sta_info_no_lock(&sta_info_container, &sta_info), \
+	(sta_info) ? hdd_take_sta_info_ref(&sta_info_container, \
+					   sta_info, false, sta_info_dbgid) : \
+					(false), \
+	qdf_spin_unlock_bh(&sta_info_container.sta_obj_lock)
+
+/**
+ * __hdd_take_ref_and_fetch_next_sta_info - Helper macro to lock, fetch next
+ * sta_info, take ref and unlock.
+ * @sta_info_container: The station info container obj that stores and maintains
+ *                      the sta_info obj.
+ * @sta_info: The station info structure that acts as the iterator object.
+ */
+#define __hdd_take_ref_and_fetch_next_sta_info(sta_info_container, sta_info, \
+					       sta_info_dbgid) \
+	qdf_spin_lock_bh(&sta_info_container.sta_obj_lock), \
+	hdd_get_next_sta_info_no_lock(&sta_info_container, sta_info, \
+				      &sta_info), \
+	(sta_info) ? hdd_take_sta_info_ref(&sta_info_container, \
+					   sta_info, false, sta_info_dbgid) : \
+					(false), \
+	qdf_spin_unlock_bh(&sta_info_container.sta_obj_lock)
+
+/**
+ * hdd_for_each_sta_ref - Iterate over each station stored in the sta info
+ *                        container with ref taken
+ * @sta_info_container: The station info container obj that stores and maintains
+ *                      the sta_info obj.
+ * @sta_info: The station info structure that acts as the iterator object.
+ * @sta_info_dbgid: Debug ID of the caller API
+ *
+ * The sta_info will contain the structure that is fetched for that particular
+ * iteration.
+ *
+ *			     ***** NOTE *****
+ * Before the end of each iteration, dev_put(adapter->dev) must be
+ * called. Not calling this will keep hold of a reference, thus preventing
+ * unregister of the netdevice.
+ *
+ * Usage example:
+ *	    hdd_for_each_sta_ref(sta_info_container, sta_info, sta_info_dbgid) {
+ *		    <work involving station>
+ *		    <some more work>
+ *		    hdd_put_sta_info_ref(sta_info_container, sta_info, true,
+ *					 sta_info_dbgid)
+ *	    }
+ */
+#define hdd_for_each_sta_ref(sta_info_container, sta_info, sta_info_dbgid) \
+	for (__hdd_take_ref_and_fetch_front_sta_info(sta_info_container, \
+						     sta_info, sta_info_dbgid);\
+	     __hdd_is_station_valid(sta_info); \
+	     __hdd_take_ref_and_fetch_next_sta_info(sta_info_container, \
+						    sta_info, sta_info_dbgid))
 
 /**
  * __hdd_take_ref_and_fetch_front_sta_info_safe - Helper macro to lock, fetch
@@ -441,7 +484,7 @@ hdd_get_next_sta_info_no_lock(struct hdd_sta_info_obj *sta_info_container,
  * @sta_info_container: The station info container obj that stores and maintains
  *                      the sta_info obj.
  * @sta_info: The station info structure that acts as the iterator object.
- * @next_sta_info: A temporary node for maintaining del safe.
+ * @next_sta_info: A temporary node for maintaing del safe.
  * @sta_info_dbgid: Debug ID of the caller API
  *
  * The sta_info will contain the structure that is fetched for that particular
@@ -516,21 +559,6 @@ void hdd_sta_info_detach(struct hdd_sta_info_obj *sta_info_container,
  */
 QDF_STATUS hdd_sta_info_attach(struct hdd_sta_info_obj *sta_info_container,
 			       struct hdd_station_info *sta_info);
-
-/**
- * hdd_get_sta_info_by_id() - Find the sta_info structure by index
- * @sta_info_container: The station info container obj that stores and maintains
- *                      the sta_info obj.
- * @idx: The index which the sta_info has to be fetched.
- * @sta_info_dbgid: Debug ID of the caller API
- *
- * Return: Reference-counted Pointer to the hdd_station_info structure which
- *         contains the mac address passed
- */
-struct hdd_station_info *hdd_get_sta_info_by_id(
-				struct hdd_sta_info_obj *sta_info_container,
-				const int idx,
-				wlan_sta_info_dbgid sta_info_dbgid);
 
 /**
  * hdd_get_sta_info_by_mac() - Find the sta_info structure by mac addr
