@@ -38,7 +38,11 @@ KBUILD_OPTIONS += CONFIG_ICNSS2_DEBUG=y
 endif
 endif
 
-all: modules
+# all has no recipe of its own, so make's match-anything rule below would
+# supply one and forward the goal "all" to the kernel top level, building
+# Image. Recurse into modules explicitly instead.
+all:
+	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)
 
 %:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) $@ $(KBUILD_OPTIONS)

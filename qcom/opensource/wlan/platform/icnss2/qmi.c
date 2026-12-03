@@ -1147,7 +1147,7 @@ static int get_board_id_from_dtb(char *board_mem)
 		icnss_pr_err("%s:device board id read fail:ret=%d.\n", __func__, ret);
 		return ret;
 	}
-	strlcpy(board_mem, read_board_id, 16);
+	strscpy(board_mem, read_board_id, sizeof(board_mem));
 	icnss_pr_dbg("%s:device board id read success:%s,%s\n", __func__, read_board_id, board_mem);
 	return ret;
 }

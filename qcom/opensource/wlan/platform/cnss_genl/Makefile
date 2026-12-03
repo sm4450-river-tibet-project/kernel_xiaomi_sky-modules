@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-ifeq ($(CONFIG_ARCH_PARROT), y)
+# CONFIG_ARCH_PARROT was renamed to CONFIG_ARCH_RAVELIN; only the new name
+# exists in this tree. Accept either.
+ifneq ($(filter y,$(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_RAVELIN)),)
 include $(WLAN_PLATFORM_ROOT)/cnss_genl/parrot_gki_defconfig
 endif
 

@@ -23,7 +23,11 @@ endif
 WLAN_COMMON_ROOT ?= cmn
 WLAN_COMMON_INC ?= $(WLAN_ROOT)/$(WLAN_COMMON_ROOT)
 WLAN_FW_API ?= $(WLAN_ROOT)/../fw-api/
-WLAN_PROFILE ?= default
+# This device builds .adrastea and modules.load loads qca_cld3_adrastea.ko,
+# so the chip profile is adrastea. The generic default has no defconfig, and
+# including a missing profile silently yields an empty configuration: no
+# CONFIG_HIF_PCI and no hif/src/ce on the include path.
+WLAN_PROFILE ?= adrastea
 CONFIG_QCA_CLD_WLAN_PROFILE ?= $(WLAN_PROFILE)
 DEVNAME ?= wlan
 WLAN_PLATFORM_INC ?= $(WLAN_ROOT)/../platform/inc
@@ -53,7 +57,9 @@ endif
 
 WLAN_PLATFORM_ROOT := $(WLAN_ROOT)/../platform
 
-ifeq ($(CONFIG_ARCH_PARROT), y)
+# CONFIG_ARCH_PARROT was renamed to CONFIG_ARCH_RAVELIN; only the new name
+# exists in this tree. Accept either.
+ifneq ($(filter y,$(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_RAVELIN)),)
 CONFIG_QCA_CLD_WLAN_PROFILE=parrot_gki_$(WLAN_PROFILE)
 
 include \
@@ -3047,8 +3053,14 @@ INCS +=		$(COAP_WMI_INC)
 
 ccflags-y += $(INCS)
 
+# The kernel build itself disables these three warnings; this driver's -Werror
+# re-enabled them and newer clang reports more of them. Demote only these
+# three, so any other warning still fails the build.
 cppflags-y +=	-Wall\
-		-Werror
+		-Werror\
+		-Wno-error=unused-but-set-variable\
+		-Wno-error=unused-const-variable\
+		-Wno-error=tautological-constant-out-of-range-compare
 
 cppflags-$(CONFIG_THERMAL_STATS_SUPPORT) += -DTHERMAL_STATS_SUPPORT
 cppflags-$(CONFIG_PTT_SOCK_SVC_ENABLE) += -DPTT_SOCK_SVC_ENABLE
