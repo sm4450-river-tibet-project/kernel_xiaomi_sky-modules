@@ -29,6 +29,7 @@
 #define __SILEAD_FP_QCOM__
 
 #include <linux/of_irq.h>
+#include <linux/platform_device.h>
 
 #ifndef INIT_COMPLETION
 #define INIT_COMPLETION(x)  ((x).done = 0)

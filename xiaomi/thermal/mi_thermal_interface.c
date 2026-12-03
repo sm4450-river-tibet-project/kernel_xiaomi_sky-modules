@@ -448,7 +448,7 @@ static void screen_state_check(struct work_struct *work)
 	}
 
 	cookie = panel_event_notifier_register(PANEL_EVENT_NOTIFICATION_PRIMARY,
-			PANEL_EVENT_NOTIFIER_CLIENT_THERMAL, prim_panel,
+			PANEL_EVENT_NOTIFIER_CLIENT_ECM, prim_panel,
 			screen_state_callback, NULL);
 	if (IS_ERR_OR_NULL(cookie)) {
 		pr_err("%s: failed to register panel notifier\n", __func__);
