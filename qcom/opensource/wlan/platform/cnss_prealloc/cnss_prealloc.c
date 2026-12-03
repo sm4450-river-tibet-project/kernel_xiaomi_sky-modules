@@ -291,6 +291,13 @@ EXPORT_SYMBOL(wcnss_prealloc_put);
 void wcnss_prealloc_check_memory_leak(void) {}
 EXPORT_SYMBOL(wcnss_prealloc_check_memory_leak);
 
+/* No pool tables are kept in this implementation, so there is nothing to
+ * walk; qcacld's qdf_mem_check_prealloc_leaks() calls this under
+ * CNSS_MEM_PRE_ALLOC, which config_to_feature.h always defines.
+ */
+void wcnss_check_pool_lists(void) {}
+EXPORT_SYMBOL(wcnss_check_pool_lists);
+
 /* Not implemented. Make use of Linux SLAB features. */
 int wcnss_pre_alloc_reset(void) { return -EOPNOTSUPP; }
 EXPORT_SYMBOL(wcnss_pre_alloc_reset);
