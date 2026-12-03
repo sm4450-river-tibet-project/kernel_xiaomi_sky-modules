@@ -1002,7 +1002,10 @@ wlan_connectivity_mgmt_event(struct wlan_objmgr_psoc *psoc,
 			     enum wlan_main_tag tag)
 {
 	enum QDF_OPMODE opmode;
-	bool cache_sae_frame_cap, is_initial_connection;
+	bool is_initial_connection;
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
+	bool cache_sae_frame_cap;
+#endif
 	struct wlan_objmgr_vdev *vdev;
 	QDF_STATUS status;
 
@@ -1075,6 +1078,7 @@ wlan_connectivity_mgmt_event(struct wlan_objmgr_psoc *psoc,
 	 * Cache the SAE auth frames info in vdev mlme private and return in
 	 * case of roam preauth
 	 */
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	cache_sae_frame_cap =
 		wlan_psoc_nif_fw_ext2_cap_get(psoc,
 					      WLAN_ROAM_STATS_FRAME_INFO_PER_CANDIDATE);
@@ -1084,6 +1088,7 @@ wlan_connectivity_mgmt_event(struct wlan_objmgr_psoc *psoc,
 		wlan_cache_connectivity_log(psoc, vdev_id, &wlan_diag_event);
 		goto out;
 	}
+#endif
 
 	WLAN_HOST_DIAG_EVENT_REPORT(&wlan_diag_event, EVENT_WLAN_MGMT);
 

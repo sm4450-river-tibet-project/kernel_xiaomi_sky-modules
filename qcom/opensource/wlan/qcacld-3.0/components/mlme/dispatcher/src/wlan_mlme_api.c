@@ -7924,7 +7924,10 @@ void wlan_mlme_get_feature_info(struct wlan_objmgr_psoc *psoc,
 {
 	uint32_t roam_triggers;
 	int sap_max_num_clients = 0;
-	bool is_enable_idle_roam = false, is_bss_load_enabled = false;
+	bool is_bss_load_enabled = false;
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
+	bool is_enable_idle_roam = false;
+#endif
 
 	wlan_mlme_get_latency_enable(psoc,
 				     &mlme_feature_set->enable_wifi_optimizer);
@@ -7944,10 +7947,14 @@ void wlan_mlme_get_feature_info(struct wlan_objmgr_psoc *psoc,
 	mlme_feature_set->roaming_btm_trihgger =
 			roam_triggers & BIT(ROAM_TRIGGER_REASON_BTM);
 
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	wlan_mlme_get_enable_idle_roam(psoc, &is_enable_idle_roam);
 	mlme_feature_set->roaming_idle_trigger =
 			(roam_triggers & BIT(ROAM_TRIGGER_REASON_IDLE)) &&
 			is_enable_idle_roam;
+#else
+	mlme_feature_set->roaming_idle_trigger = false;
+#endif
 
 	mlme_feature_set->roaming_wtc_trigger =
 			roam_triggers & BIT(ROAM_TRIGGER_REASON_WTC_BTM);
