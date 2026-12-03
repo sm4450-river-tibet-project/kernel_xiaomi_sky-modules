@@ -1,14 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #ifndef _NET_CNSS2_H
 #define _NET_CNSS2_H
 
 #include <linux/pci.h>
-#include "cnss_utils.h"
 
 #define CNSS_MAX_FILE_NAME		20
 #define CNSS_MAX_TIMESTAMP_LEN		32
@@ -16,10 +15,11 @@
 #define CNSS_MAX_DEV_MEM_NUM		4
 #define CNSS_CHIP_VER_ANY		0
 
-enum cxpc_status {
-	CX_RET = 0,
-	CX_OFF,
-};
+/*
+ * Temporary change for compilation, will be removed
+ * after WLAN host driver switched to use new APIs
+ */
+#define CNSS_API_WITH_DEV
 
 enum cnss_bus_width_type {
 	CNSS_BUS_WIDTH_NONE,
@@ -82,8 +82,6 @@ struct cnss_wlan_runtime_ops {
 	int (*runtime_resume)(struct pci_dev *pdev);
 };
 
-typedef void (*wlan_tsf_handler_t)(void *, uint64_t);
-
 enum cnss_driver_status {
 	CNSS_UNINITIALIZED,
 	CNSS_INITIALIZED,
@@ -92,23 +90,12 @@ enum cnss_driver_status {
 	CNSS_FW_DOWN,
 	CNSS_HANG_EVENT,
 	CNSS_BUS_EVENT,
-	CNSS_SYS_REBOOT,
 };
 
 enum cnss_bus_event_type {
 	BUS_EVENT_PCI_LINK_DOWN = 0,
-	BUS_EVENT_PCI_LINK_RESUME_FAIL = 1,
 
 	BUS_EVENT_INVALID = 0xFFFF,
-};
-
-enum cnss_wfc_mode {
-	CNSS_WFC_MODE_OFF,
-	CNSS_WFC_MODE_ON,
-};
-
-struct cnss_wfc_cfg {
-	enum cnss_wfc_mode mode;
 };
 
 struct cnss_hang_event {
@@ -141,20 +128,13 @@ struct cnss_wlan_driver {
 	int  (*suspend_noirq)(struct pci_dev *pdev);
 	int  (*resume_noirq)(struct pci_dev *pdev);
 	void (*modem_status)(struct pci_dev *pdev, int state);
-	void (*update_status)(struct pci_dev *pdev,
-			      enum cnss_driver_status status);
+	void (*update_status)(struct pci_dev *pdev, uint32_t status);
 	int  (*update_event)(struct pci_dev *pdev,
 			     struct cnss_uevent_data *uevent);
 	struct cnss_wlan_runtime_ops *runtime_ops;
 	const struct pci_device_id *id_table;
 	u32 chip_version;
 	enum cnss_driver_mode (*get_driver_mode)(void);
-	int (*collect_driver_dump)(struct pci_dev *pdev,
-				   struct cnss_ssr_driver_dump_entry *input_array,
-				   size_t *num_entries_loaded);
-	int (*set_therm_cdev_state)(struct pci_dev *pci_dev,
-				    unsigned long thermal_state,
-				    int tcdev_id);
 };
 
 struct cnss_ce_tgt_pipe_cfg {
@@ -190,10 +170,6 @@ struct cnss_shadow_reg_v3_cfg {
 	u32 addr;
 };
 
-struct cnss_wlan_host_param {
-	const char *chip_name;
-};
-
 struct cnss_wlan_enable_cfg {
 	u32 num_ce_tgt_cfg;
 	struct cnss_ce_tgt_pipe_cfg *ce_tgt_cfg;
@@ -207,7 +183,6 @@ struct cnss_wlan_enable_cfg {
 	struct cnss_rri_over_ddr_cfg rri_over_ddr_cfg;
 	u32 num_shadow_reg_v3_cfg;
 	struct cnss_shadow_reg_v3_cfg *shadow_reg_v3_cfg;
-	bool send_msi_ce;
 };
 
 enum cnss_driver_mode {
@@ -219,6 +194,7 @@ enum cnss_driver_mode {
 	CNSS_CCPM,
 	CNSS_QVIT,
 	CNSS_CALIBRATION,
+	CNSS_DRIVER_MODE_MAX,
 };
 
 enum cnss_recovery_reason {
@@ -226,17 +202,6 @@ enum cnss_recovery_reason {
 	CNSS_REASON_LINK_DOWN,
 	CNSS_REASON_RDDM,
 	CNSS_REASON_TIMEOUT,
-	CNSS_REASON_FW_ASSERTION_FAIL,
-	CNSS_REASON_FATAL_ERROR,
-};
-
-enum cnss_fw_caps {
-	CNSS_FW_CAP_DIRECT_LINK_SUPPORT,
-	CNSS_FW_CAP_AUX_UC_SUPPORT,
-	CNSS_FW_CAP_CALDB_SEG_DDR_SUPPORT,
-	CNSS_FW_CAP_WLAN_DUMP_OVER_BT_SUPPORT,
-	CNSS_FW_CAP_BT_DUMP_OVER_WLAN_SUPPORT,
-	CNSS_FW_CAP_DIRECT_REFILL_SUPPORT,
 };
 
 enum cnss_remote_mem_type {
@@ -275,7 +240,6 @@ extern int cnss_get_fw_files_for_target(struct device *dev,
 					u32 target_type, u32 target_version);
 extern int cnss_get_platform_cap(struct device *dev,
 				 struct cnss_platform_cap *cap);
-extern bool cnss_smmu_s1_enabled(struct device *dev);
 extern struct iommu_domain *cnss_smmu_get_domain(struct device *dev);
 extern int cnss_smmu_map(struct device *dev,
 			 phys_addr_t paddr, uint32_t *iova_addr, size_t size);
@@ -306,12 +270,9 @@ extern int cnss_get_user_msi_assignment(struct device *dev, char *user_name,
 					uint32_t *user_base_data,
 					uint32_t *base_vector);
 extern int cnss_get_msi_irq(struct device *dev, unsigned int vector);
-extern bool cnss_is_one_msi(struct device *dev);
 extern void cnss_get_msi_address(struct device *dev, uint32_t *msi_addr_low,
 				 uint32_t *msi_addr_high);
 extern int cnss_wlan_hw_enable(void);
-extern int cnss_set_host_param(struct device *dev,
-			       struct cnss_wlan_host_param *param);
 extern int cnss_wlan_enable(struct device *dev,
 			    struct cnss_wlan_enable_cfg *config,
 			    enum cnss_driver_mode mode,
@@ -330,49 +291,8 @@ extern int cnss_get_mem_seg_count(enum cnss_remote_mem_type type, u32 *seg);
 extern int cnss_get_mem_segment_info(enum cnss_remote_mem_type type,
 				     struct cnss_mem_segment segment[],
 				     u32 segment_count);
-extern bool cnss_get_audio_shared_iommu_group_cap(struct device *dev);
-extern int cnss_get_direct_link_sid(struct device *dev, uint16_t *sid);
-extern int cnss_audio_smmu_map(struct device *dev, phys_addr_t paddr,
-			       dma_addr_t iova, size_t size);
-extern void cnss_audio_smmu_unmap(struct device *dev, dma_addr_t iova,
-				 size_t size);
-extern int cnss_get_fw_lpass_shared_mem(struct device *dev, dma_addr_t *iova,
-					size_t *size);
 extern int cnss_get_pci_slot(struct device *dev);
 extern int cnss_pci_get_reg_dump(struct device *dev, uint8_t *buffer,
 				 uint32_t len);
 extern struct kobject *cnss_get_wifi_kobj(struct device *dev);
-extern int cnss_send_buffer_to_afcmem(struct device *dev, const uint8_t *afcdb,
-				      uint32_t len, uint8_t slotid);
-extern int cnss_reset_afcmem(struct device *dev, uint8_t slotid);
-extern bool cnss_get_fw_cap(struct device *dev, enum cnss_fw_caps fw_cap);
-extern bool cnss_audio_is_direct_link_supported(struct device *dev);
-extern int cnss_register_tsf_captured_handler(struct device *dev,
-					      wlan_tsf_handler_t handler,
-					      void *ctx);
-extern int cnss_unregister_tsf_captured_handler(struct device *dev,
-						void *ctx);
-extern bool cnss_ipa_wlan_shared_smmu_supported(struct device *dev);
-extern int cnss_set_wfc_mode(struct device *dev, struct cnss_wfc_cfg cfg);
-extern int cnss_thermal_cdev_register(struct device *dev,
-				      unsigned long max_state,
-				      int tcdev_id);
-extern void cnss_thermal_cdev_unregister(struct device *dev, int tcdev_id);
-extern int cnss_get_curr_therm_cdev_state(struct device *dev,
-					  unsigned long *thermal_state,
-					  int tcdev_id);
-extern int cnss_update_time_sync_period(struct device *dev,
-					 uint32_t time_sync_period);
-extern int cnss_reset_time_sync_period(struct device *dev);
-extern int cnss_register_driver_async_data_cb(struct device *dev, void *cb_ctx,
-					      int (*cb)(void *ctx,
-					      uint16_t type, void *event,
-					      int event_len));
-extern void cnss_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
-						    unsigned int *cpumask);
-extern void cnss_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
-							 unsigned int *cpumask);
-extern int cnss_set_cxpc(struct device *dev, enum cxpc_status arg);
-extern int cnss_pci_get_iova_info(struct device *dev, u64 *addr, u64 *size);
-extern int cnss_set_vendor_wonder_priv_data(const void *priv_data);
 #endif /* _NET_CNSS2_H */
