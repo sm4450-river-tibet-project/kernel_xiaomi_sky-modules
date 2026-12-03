@@ -3,17 +3,7 @@ load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
 
 def define_offload(target, variant):
     kernel_build_variant = "{}_{}".format(target, variant)
-    include_base = "../../../{}".format(native.package_name())
-
-    deps_offload = select({
-	"//build/qcom_build_extensions:qtisocrepo_true": ["//soc-repo:all_headers"],
-	"//build/qcom_build_extensions:qtisocrepo_false": ["//msm-kernel:all_headers"],
-    })
-
-    kernel_build = select({
-	"//build/qcom_build_extensions:qtisocrepo_true": "//soc-repo:{}_base_kernel".format(kernel_build_variant),
-	"//build/qcom_build_extensions:qtisocrepo_false": "//msm-kernel:{}".format(kernel_build_variant),
-    })
+    include_base = "../../../../../{}".format(native.package_name())
 
     ddk_module(
         name = "{}_offload".format(kernel_build_variant),
@@ -34,10 +24,11 @@ def define_offload(target, variant):
             "rmnet_offload_udp.c",
             "rmnet_offload_udp.h",
         ],
-        kernel_build = kernel_build,
-        deps = deps_offload + [
-            "//vendor/qcom/opensource/datarmnet:{}_rmnet_core".format(kernel_build_variant),
-            "//vendor/qcom/opensource/datarmnet:rmnet_core_headers",
+        kernel_build = "//vendor/qcom/kernel:{}".format(kernel_build_variant),
+        deps = [
+            "//vendor/qcom/kernel:all_headers",
+            "//vendor/qcom/sm8750-modules/qcom/opensource/datarmnet:{}_rmnet_core".format(kernel_build_variant),
+            "//vendor/qcom/sm8750-modules/qcom/opensource/datarmnet:rmnet_core_headers",
         ],
         copts = ["-Wno-misleading-indentation"],
     )

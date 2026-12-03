@@ -3,17 +3,7 @@ load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
 
 def define_sch(target, variant):
     kernel_build_variant = "{}_{}".format(target, variant)
-    include_base = "../../../{}".format(native.package_name())
-
-    deps_sch = select({
-	"//build/qcom_build_extensions:qtisocrepo_true": ["//soc-repo:all_headers"],
-	"//build/qcom_build_extensions:qtisocrepo_false": ["//msm-kernel:all_headers"],
-    })
-
-    kernel_build = select({
-	"//build/qcom_build_extensions:qtisocrepo_true": "//soc-repo:{}_base_kernel".format(kernel_build_variant),
-	"//build/qcom_build_extensions:qtisocrepo_false": "//msm-kernel:{}".format(kernel_build_variant),
-    })
+    include_base = "../../../../../{}".format(native.package_name())
 
     ddk_module(
         name = "{}_sch".format(kernel_build_variant),
@@ -21,9 +11,9 @@ def define_sch(target, variant):
         srcs = [
             "rmnet_sch_main.c",
         ],
-        deps = deps_sch,
+        deps = ["//vendor/qcom/kernel:all_headers"],
         copts = ["-Wno-misleading-indentation"],
-        kernel_build = kernel_build,
+        kernel_build = "//vendor/qcom/kernel:{}".format(kernel_build_variant),
     )
 
     copy_to_dist_dir(

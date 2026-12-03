@@ -1,8 +1,6 @@
 obj-m += rmnet_mem.o
 
-# sky: headers were staged by a Soong genrule; add them for the plain-kbuild path
-ccflags-y := -I$(KBUILD_EXTMOD)/include/uapi/linux -I$(KBUILD_EXTMOD) \
-             $(call cc-option,-Wno-misleading-indentation)
+ccflags-y := $(call cc-option,-Wno-misleading-indentation)
         rmnet_mem-y := \
         rmnet_mem_main.o \
         rmnet_mem_nl.o \

@@ -1,11 +1,12 @@
 #By default build for CLD
+DATARMNET_CORE_PATH := datarmnet/core
+KBUILD_EXTRA := RMNET_CORE_INC_DIR=$(KERNEL_SRC)/$(M)/../../$(DATARMNET_CORE_PATH)
+
 RMNET_OFFLOAD_SELECT := CONFIG_RMNET_OFFLOAD=m
 KBUILD_OPTIONS += $(RMNET_OFFLOAD_SELECT)
 KBUILD_OPTIONS += $(KBUILD_EXTRA) # Extra config if any
-# Paths are injected by the Soong/Bazel build; default them for kbuild.
-DATARMNET_CORE_PATH ?= datarmnet/core
-DATARMNET_SHS_PATH ?= datarmnet-ext/shs
-KBUILD_EXTRA_SYMBOLS := $(CURDIR)/../../$(DATARMNET_CORE_PATH)/Module.symvers
+KBUILD_EXTRA_SYMBOLS := $(M)/../../$(DATARMNET_CORE_PATH)/Module.symvers
+KBUILD_OPTIONS += KBUILD_EXTRA_SYMBOLS=$(KBUILD_EXTRA_SYMBOLS)
 
 M ?= $(shell pwd)
 

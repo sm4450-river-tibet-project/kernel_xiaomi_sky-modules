@@ -1,4 +1,3 @@
-RMNET_CORE_INC_DIR ?= $(KBUILD_EXTMOD)/../../datarmnet/core
 obj-m += rmnet_perf_tether.o
 #Need core headers
 ccflags-y := -I$(RMNET_CORE_INC_DIR) \

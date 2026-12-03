@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2023-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include "rmnet_mem_nl.h"
 #include "rmnet_mem_priv.h"
+
+#define MAX_POOL 500
+#define DEF_PAGEO 3
 
 #define RMNET_MEM_NL_SUCCESS 400
 #define RMNET_MEM_NL_FAIL 401
+
+extern struct delayed_work pool_adjust_work;
+extern struct workqueue_struct *mem_wq;
+
 
 int rmnet_mem_nl_cmd_update_mode(struct sk_buff *skb, struct genl_info *info)
 {
@@ -16,9 +24,9 @@ int rmnet_mem_nl_cmd_update_mode(struct sk_buff *skb, struct genl_info *info)
 
 	if (info->attrs[RMNET_MEM_ATTR_MODE]) {
 		na = info->attrs[RMNET_MEM_ATTR_MODE];
-		if (nla_memcpy(&mem_info, na, sizeof(mem_info)) > 0)
+		if (nla_memcpy(&mem_info, na, sizeof(mem_info)) > 0) {
 			rm_err("%s(): modeinfo %u\n", __func__, mem_info.zone);
-
+		}
 		rm_err("%s(): mode %u\n", __func__, mode);
 
 		rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_SUCCESS, info);
@@ -41,9 +49,9 @@ int rmnet_mem_nl_cmd_update_pool_size(struct sk_buff *skb, struct genl_info *inf
 
 	if (info->attrs[RMNET_MEM_ATTR_POOL_SIZE]) {
 		na = info->attrs[RMNET_MEM_ATTR_POOL_SIZE];
-		if (nla_memcpy(&mem_info, na, sizeof(mem_info)) > 0)
+		if (nla_memcpy(&mem_info, na, sizeof(mem_info)) > 0) {
 			rm_err("%s(): modeinfo %u\n", __func__, mem_info.valid_mask);
-
+		}
 
 		for (i = 0; i < POOL_LEN; i++) {
 			if (mem_info.valid_mask & 1 << i &&
@@ -56,8 +64,9 @@ int rmnet_mem_nl_cmd_update_pool_size(struct sk_buff *skb, struct genl_info *inf
 				max_pool_size[i] = mem_info.poolsize[i];
 				update_flag = 1;
 				/* If greater mem demands grab mem immediately */
-				if (!increase && mem_info.poolsize[i] > static_pool_size[i])
+				if (!increase && mem_info.poolsize[i] > static_pool_size[i]) {
 					increase = 1;
+				}
 			}
 		}
 		rm_err(" poolsize %d %d\n", mem_info.poolsize[2], mem_info.poolsize[3]);
@@ -65,7 +74,7 @@ int rmnet_mem_nl_cmd_update_pool_size(struct sk_buff *skb, struct genl_info *inf
 		if (update_flag && mem_wq) {
 			jiffies = msecs_to_jiffies(RAMP_DOWN_DELAY);
 			cancel_delayed_work_sync(&pool_adjust_work);
-			queue_delayed_work(mem_wq, &pool_adjust_work, (increase) ? 0 : jiffies);
+			queue_delayed_work(mem_wq, &pool_adjust_work, (increase)? 0: jiffies);
 		}
 
 		rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_SUCCESS, info);
@@ -87,9 +96,9 @@ int rmnet_mem_nl_cmd_peak_pool_size(struct sk_buff *skb, struct genl_info *info)
 
 	if (info->attrs[RMNET_MEM_ATTR_POOL_SIZE]) {
 		na = info->attrs[RMNET_MEM_ATTR_POOL_SIZE];
-		if (nla_memcpy(&mem_info, na, sizeof(mem_info)) > 0)
+		if (nla_memcpy(&mem_info, na, sizeof(mem_info)) > 0) {
 			rm_err("%s(): modeinfo %u\n", __func__, mem_info.valid_mask);
-
+		}
 
 		rm_err("%s(): pbind pool_size %u\n", __func__, mem_info.poolsize[3]);
 
@@ -105,88 +114,5 @@ int rmnet_mem_nl_cmd_peak_pool_size(struct sk_buff *skb, struct genl_info *info)
 		rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_FAIL, info);
 	}
 
-	return 0;
-}
-
-int rmnet_mem_nl_cmd_config_set(struct sk_buff *skb, struct genl_info *info)
-{
-	uint32_t config;
-	struct nlattr *na;
-	int prev_config;
-
-	rmnet_mem_stats[RMNET_MEM_STAT_CONFIG_SET]++;
-	if (info->attrs[RMNET_MEM_ATTR_CONFIG]) {
-		na = info->attrs[RMNET_MEM_ATTR_CONFIG];
-		if (nla_memcpy(&config, na, sizeof(config)) > 0)
-			rm_err("%s(): config %u\n", __func__, config);
-
-		rm_err("%s(): Setting ipa config %u\n", __func__, config);
-		prev_config = ipa_config;
-
-		if (DISABLE_STATIC_REDUCTION_F & config &&
-		    !(DISABLE_STATIC_REDUCTION_F & prev_config)) {
-			ipa_config = config;
-			/* Disable new feature and expect bigger static pool */
-			if(static_pool_size[STATIC_F_O3] == MID_POOL_O3 || !static_pool_size[STATIC_F_O3] ) {
-				target_pool_size[STATIC_F_O3] = OLD_MID_POOL_O3;
-				max_pool_size[STATIC_F_O3] = OLD_MID_POOL_O3;
-				cancel_delayed_work_sync(&pool_adjust_work);
-				queue_delayed_work(mem_wq, &pool_adjust_work, 0);
-			}
-			else if(target_pool_size[STATIC_F_O3] == MID_POOL_O3) {
-				target_pool_size[STATIC_F_O3] = OLD_MID_POOL_O3;
-				max_pool_size[STATIC_F_O3] = OLD_MID_POOL_O3;
-			}
-			rm_err("setting config 2 %x max pool %d target max %d", 1, max_pool_size[STATIC_F_O3],  target_pool_size[STATIC_F_O3]);
-		}
-		rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_SUCCESS, info);
-	} else {
-		rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_FAIL, info);
-	}
-
-	return 0;
-}
-
-
-int rmnet_mem_nl_cmd_config_get(struct sk_buff *skb, struct genl_info *info)
-{
-	rmnet_mem_genl_send_int_to_userspace_no_info(ipa_config, info);
-	return 0;
-}
-
-int rmnet_mem_nl_cmd_set_lowmem_mode(struct sk_buff *skb, struct genl_info *info)
-{
-	uint32_t lowmem_mode;
-
-	if (!info->attrs[RMNET_MEM_ATTR_LOWMEM_MODE]) {
-		rm_err("RMNET_MEM: %s() - missing LOWMEM_MODE attribute\n", __func__);
-		rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_FAIL, info);
-		return 0;
-	}
-
-	lowmem_mode = nla_get_u32(info->attrs[RMNET_MEM_ATTR_LOWMEM_MODE]);
-
-	/* Update the global flag */
-	rmnet_lowmem_target_enabled = lowmem_mode ? 1 : 0;
-
-	if (rmnet_lowmem_target_enabled) {
-		/* Only update for VT targets */
-		rmnet_mem_cache_add_boundary = VT_CACHE_ADD_BOUNDARY;
-		rmnet_mem_pool_check_boundary = VT_POOL_CHECK_BOUNDARY;
-		rm_err("RMNET_MEM: LOW MEMORY MODE ENABLED - cache_boundary=%u, pool_boundary=%u", rmnet_mem_cache_add_boundary, rmnet_mem_pool_check_boundary);
-	} else {
-		/* Dont have to set the parameters for targets other than VT target.
-		Seems to be a redundant configuration. So logging the values for clarity. */
-		rm_err("RMNET_MEM: WARN: %s() - Parameters value: "
-		       "cache_add_boundary=%u (expected 3), pool_check_boundary=%u (expected 30), "
-		       "max_pool[O2]=%d (expected %d), max_pool[O3]=%d (expected %d), "
-		       "target_pool[O2]=%d (expected %d), target_pool[O3]=%d (expected %d)\n",
-		       __func__,
-		       rmnet_mem_cache_add_boundary, rmnet_mem_pool_check_boundary,
-		       max_pool_size[2], MAX_POOL_O2, max_pool_size[3], MAX_POOL_O3,
-		       target_pool_size[2], MID_POOL_O2, target_pool_size[3], MID_POOL_O3);
-	}
-
-	rmnet_mem_genl_send_int_to_userspace_no_info(RMNET_MEM_NL_SUCCESS, info);
 	return 0;
 }

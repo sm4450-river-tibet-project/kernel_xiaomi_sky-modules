@@ -3,21 +3,7 @@ load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
 
 def define_shs(target, variant):
     kernel_build_variant = "{}_{}".format(target, variant)
-    include_base = "../../../{}".format(native.package_name())
-
-    deps_shs = select({
-	"//build/qcom_build_extensions:qtisocrepo_true": [
-		"//soc-repo:all_headers",
-		"//soc-repo:{}/kernel/sched/walt/sched-walt".format(kernel_build_variant),
-	],
-	"//build/qcom_build_extensions:qtisocrepo_false": ["//msm-kernel:all_headers"],
-    })
-
-    kernel_build = select({
-	"//build/qcom_build_extensions:qtisocrepo_true": "//soc-repo:{}_base_kernel".format(kernel_build_variant),
-	"//build/qcom_build_extensions:qtisocrepo_false": "//msm-kernel:{}".format(kernel_build_variant),
-    })
-
+    include_base = "../../../../../{}".format(native.package_name())
 
     ddk_module(
         name = "{}_shs".format(kernel_build_variant),
@@ -42,11 +28,11 @@ def define_shs(target, variant):
             "rmnet_shs_wq_mem.c",
             "rmnet_shs_wq_mem.h",
         ],
-	kernel_build = kernel_build,
-	deps = deps_shs + [
-		":include_headers",
-		"//vendor/qcom/opensource/datarmnet:{}_rmnet_core".format(kernel_build_variant),
-		"//vendor/qcom/opensource/datarmnet:rmnet_core_headers",
+        kernel_build = "//vendor/qcom/kernel:{}".format(kernel_build_variant),
+        deps = [
+            "//vendor/qcom/kernel:all_headers",
+            "//vendor/qcom/sm8750-modules/qcom/opensource/datarmnet:{}_rmnet_core".format(kernel_build_variant),
+            "//vendor/qcom/sm8750-modules/qcom/opensource/datarmnet:rmnet_core_headers",
         ],
         copts = ["-Wno-misleading-indentation"],
     )

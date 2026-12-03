@@ -1,14 +1,13 @@
-ifneq (, $(filter y, $(CONFIG_ARCH_LAHAINA) $(CONFIG_ARCH_WAIPIO) $(CONFIG_ARCH_PARROT)))
-ccflags-y	+= -DRMNET_LA_PLATFORM
+ifneq (, $(filter y, $(CONFIG_ARCH_PINEAPPLE) $(CONFIG_ARCH_SUN) $(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_MONACO)))
+ccflags-y	+= -DCONFIG_RMNET_LA_PLATFORM
 endif
 
-ifeq ($(CONFIG_ARCH_SDXNIGHTJAR), y)
-ccflags-y	+= -DRMNET_TRACE_INCLUDE_LE
-endif
-
-ifeq ($(CONFIG_ARCH_SDXLEMUR), y)
-ccflags-y       += -Wframe-larger-than=2048
-endif
+ccflags-y += \
+	-DRMNET_TRACE_INCLUDE_PATH=$(srctree)/$(src) \
+	-I$(srctree)/$(src)/../../dataipa/drivers/platform/msm/include \
+	-I$(srctree)/$(src)/../../dataipa/drivers/platform/msm/include/uapi \
+	-I$(srctree)/$(src)/../../datarmnet-ext/mem \
+	-include $(srctree)/$(src)/../../dataipa/config/dataipa_vendor.h
 
 obj-m += rmnet_core.o
 
@@ -23,12 +22,9 @@ rmnet_core-y := \
 	rmnet_module.o \
 	rmnet_vnd.o
 
-# Low-latency transport backend. rmnet_ll_ipa.c and rmnet_ll_mhi.c both
-# define rmnet_ll_client, so exactly one may be built. This platform has
-# no IPA node in its device tree; MHI is the transport present here.
 rmnet_core-y += \
 	rmnet_ll.o \
-	rmnet_ll_mhi.o
+	rmnet_ll_ipa.o
 
 #DFC sources
 rmnet_core-y += \
@@ -39,7 +35,7 @@ rmnet_core-y += \
 	rmnet_qmap.o \
 	rmnet_ll_qmap.o
 
-ifneq (, $(filter y, $(CONFIG_ARCH_LAHAINA) $(CONFIG_ARCH_WAIPIO) $(CONFIG_ARCH_PARROT)))
+ifneq (, $(filter y, $(CONFIG_ARCH_PINEAPPLE) $(CONFIG_ARCH_SUN) $(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_MONACO)))
 obj-m += rmnet_ctl.o
 rmnet_ctl-y := \
 	rmnet_ctl_client.o \

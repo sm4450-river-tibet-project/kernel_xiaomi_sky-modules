@@ -1,8 +1,5 @@
-RMNET_CORE_INC_DIR ?= $(KBUILD_EXTMOD)/../../datarmnet/core
 obj-m += rmnet_wlan.o
-ccflags-y := -I$(KBUILD_EXTMOD)/include/uapi \
-             -I$(KBUILD_EXTMOD)/include \
-             -I$(RMNET_CORE_INC_DIR) \
+ccflags-y := -I$(RMNET_CORE_INC_DIR) \
 	$(call cc-option,-Wno-misleading-indentation)
 rmnet_wlan-y := \
 	rmnet_wlan_main.o \
