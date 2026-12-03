@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -257,7 +257,7 @@ void lim_send_sme_tdls_del_sta_ind(struct mac_context *mac, tpDphHashNode sta,
 				   uint16_t reasonCode);
 #endif
 
-/* / Function that checks for change in AP's capabilties on STA */
+/* / Function that checks for change in AP's capabilities on STA */
 void lim_detect_change_in_ap_capabilities(struct mac_context *,
 					  tpSirProbeRespBeacon,
 					  struct pe_session *);
@@ -519,6 +519,17 @@ void lim_set_twt_peer_capabilities(struct mac_context *mac_ctx,
 				   struct qdf_mac_addr *peer_mac,
 				   tDot11fIEhe_cap *he_cap,
 				   tDot11fIEhe_op *he_op);
+
+/**
+ * lim_set_twt_ext_capabilities() - Update twt caps for 11n devices
+ * @mac_ctx: Pointer to mac context
+ * @peer_mac: peer mac address
+ * @ext_cap: pointer to Extended capabilities IE
+ *
+ */
+void lim_set_twt_ext_capabilities(struct mac_context *mac_ctx,
+				  struct qdf_mac_addr *peer_mac,
+				  struct s_ext_cap *ext_cap);
 #else
 static inline
 void lim_fill_roamed_peer_twt_caps(struct mac_context *mac_ctx, uint8_t vdev_id,
@@ -531,18 +542,13 @@ void lim_set_twt_peer_capabilities(struct mac_context *mac_ctx,
 				    tDot11fIEhe_cap *he_cap,
 				    tDot11fIEhe_op *he_op)
 {}
-#endif
 
-/**
- * lim_get_basic_rates() - Get basic rates for the given frequency
- * @b_rates: Pointer to rates
- * @chan_freq: frequency for which rates are required
- *
- * This api will get basic rates for the given frequency
- *
- * Return: void
- */
-void lim_get_basic_rates(tSirMacRateSet *b_rates, uint32_t chan_freq);
+static inline
+void lim_set_twt_ext_capabilities(struct mac_context *mac_ctx,
+				  struct qdf_mac_addr *peer_mac,
+				  struct s_ext_cap *ext_cap)
+{}
+#endif
 
 /**
  * lim_fill_pe_session() - Lim fill pe session
@@ -559,6 +565,74 @@ QDF_STATUS
 lim_fill_pe_session(struct mac_context *mac_ctx,
 		    struct pe_session *session,
 		    struct bss_description *bss_desc);
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * lim_gen_link_specific_probe_rsp() - Generate link specific prb response
+ * @mac_ctx: Pointer to mac context
+ * @session_entry: pe session
+ * @rcvd_probe_resp: Pointer to received prb resp from AP.
+ * @probe_rsp: ptr to prb rsp
+ * @probe_rsp_len: length of prb rsp
+ * @rssi : rssi for link
+ *
+ * This api will generate link specific probe response
+ * and save in scan database.
+ *
+ * Return: qdf status
+ */
+QDF_STATUS
+lim_gen_link_specific_probe_rsp(struct mac_context *mac_ctx,
+				struct pe_session *session_entry,
+				tpSirProbeRespBeacon rcvd_probe_resp,
+				uint8_t *probe_rsp,
+				uint32_t probe_rsp_len,
+				int32_t rssi);
+/**
+ * lim_check_for_ml_probe_req() - check if ml probe req is sent
+ * @session: pe session
+ *
+ * Return qdf status
+ */
+QDF_STATUS lim_check_for_ml_probe_req(struct pe_session *session);
+#else
+static inline QDF_STATUS
+lim_gen_link_specific_probe_rsp(struct mac_context *mac_ctx,
+				struct pe_session *session_entry,
+				tpSirProbeRespBeacon rcvd_probe_resp,
+				uint8_t *probe_rsp,
+				uint32_t probe_rsp_len,
+				int32_t rssi)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+lim_check_for_ml_probe_req(struct pe_session *session)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
+
+#ifdef WLAN_FEATURE_SR
+
+/**
+ * lim_update_vdev_sr_elements() - Update VDEV variable with
+ * parsed values received in SRP IE
+ * @session_entry: pe session
+ * @sta_ds: STA node
+ *
+ * Return void
+ */
+void lim_update_vdev_sr_elements(struct pe_session *session_entry,
+				 tpDphHashNode sta_ds);
+#else
+static inline void
+lim_update_vdev_sr_elements(struct pe_session *session_entry,
+			    tpDphHashNode sta_ds)
+{
+}
+#endif
 
 #if defined(WLAN_FEATURE_ROAM_OFFLOAD) && defined(WLAN_FEATURE_11BE_MLO)
 /**

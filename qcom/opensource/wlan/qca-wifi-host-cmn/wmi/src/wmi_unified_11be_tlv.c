@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -101,6 +101,7 @@ uint8_t *vdev_start_add_mlo_params(uint8_t *buf_ptr,
 				  req->mlo_flags.mlo_enabled);
 	WMI_MLO_FLAGS_SET_ASSOC_LINK(mlo_params->mlo_flags.mlo_flags,
 				     req->mlo_flags.mlo_assoc_link);
+	mlo_params->mlo_flags.emlsr_support = req->mlo_flags.emlsr_support;
 
 	vdev_start_add_mlo_mcast_params(&mlo_params->mlo_flags.mlo_flags,
 					req);
@@ -139,46 +140,45 @@ uint8_t *vdev_start_add_ml_partner_links(uint8_t *buf_ptr,
 		 sizeof(wmi_partner_link_params));
 }
 
+size_t bcn_tmpl_mlo_param_size(struct beacon_tmpl_params *param)
+{
+	return WMI_TLV_HDR_SIZE;
+}
+
 uint8_t *bcn_tmpl_add_ml_partner_links(uint8_t *buf_ptr,
 				       struct beacon_tmpl_params *param)
 {
-	wmi_bcn_tmpl_ml_params *ml_partner_link;
-	struct mlo_bcn_templ_partner_links *ml_bcn_tmpl;
-	uint8_t i;
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
+	return buf_ptr + WMI_TLV_HDR_SIZE;
+}
 
-	if (param->mlo_partner.num_links > WLAN_UMAC_MLO_MAX_VDEVS) {
-		wmi_err("mlo_partner.num_link(%d) are greater than supported partner links(%d)",
-			param->mlo_partner.num_links, WLAN_UMAC_MLO_MAX_VDEVS);
-		return buf_ptr;
-	}
+size_t bcn_tmpl_ml_info_size(struct beacon_tmpl_params *param)
+{
+	return (WMI_TLV_HDR_SIZE + sizeof(wmi_bcn_tmpl_ml_info));
+}
+
+uint8_t *bcn_tmpl_add_ml_info(uint8_t *buf_ptr,
+			      struct beacon_tmpl_params *param)
+{
+	wmi_bcn_tmpl_ml_info *ml_info;
 
 	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
-		       (param->mlo_partner.num_links *
-			sizeof(wmi_bcn_tmpl_ml_params)));
-	buf_ptr += sizeof(uint32_t);
+		       sizeof(wmi_bcn_tmpl_ml_info));
+	buf_ptr += WMI_TLV_HDR_SIZE;
 
-	ml_bcn_tmpl = &param->mlo_partner;
-	ml_partner_link = (wmi_bcn_tmpl_ml_params *)buf_ptr;
-	for (i = 0; i < ml_bcn_tmpl->num_links; i++) {
-		WMITLV_SET_HDR(&ml_partner_link->tlv_header,
-			       WMITLV_TAG_STRUC_wmi_bcn_tmpl_ml_params,
-			       WMITLV_GET_STRUCT_TLVLEN(wmi_bcn_tmpl_ml_params)
-			       );
-		ml_partner_link->vdev_id = ml_bcn_tmpl->partner_info[i].vdev_id;
-		ml_partner_link->hw_link_id =
-			ml_bcn_tmpl->partner_info[i].hw_link_id;
-		ml_partner_link->beacon_interval =
-			ml_bcn_tmpl->partner_info[i].beacon_interval;
-		ml_partner_link->csa_switch_count_offset =
-			ml_bcn_tmpl->partner_info[i].csa_switch_count_offset;
-		ml_partner_link->ext_csa_switch_count_offset =
-			ml_bcn_tmpl->partner_info[i].ext_csa_switch_count_offset;
-		ml_partner_link++;
-	}
+	ml_info = (wmi_bcn_tmpl_ml_info *)buf_ptr;
 
-	return buf_ptr +
-		(param->mlo_partner.num_links *
-		 sizeof(wmi_bcn_tmpl_ml_params));
+	WMITLV_SET_HDR(&ml_info->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_bcn_tmpl_ml_info,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_bcn_tmpl_ml_info));
+
+	ml_info->hw_link_id = param->cu_ml_info.hw_link_id;
+	ml_info->cu_vdev_map_cat1_lo = param->cu_ml_info.cu_vdev_map_cat1_lo;
+	ml_info->cu_vdev_map_cat1_hi = param->cu_ml_info.cu_vdev_map_cat1_hi;
+	ml_info->cu_vdev_map_cat2_lo = param->cu_ml_info.cu_vdev_map_cat2_lo;
+	ml_info->cu_vdev_map_cat2_hi = param->cu_ml_info.cu_vdev_map_cat2_hi;
+
+	return buf_ptr + sizeof(wmi_bcn_tmpl_ml_info);
 }
 
 size_t peer_create_mlo_params_size(struct peer_create_params *req)
@@ -244,11 +244,26 @@ uint8_t *peer_assoc_add_mlo_params(uint8_t *buf_ptr,
 					   req->mlo_params.mlo_logical_link_index_valid);
 	WMI_MLO_FLAGS_SET_PEER_ID_VALID(mlo_params->mlo_flags.mlo_flags,
 					req->mlo_params.mlo_peer_id_valid);
+	mlo_params->mlo_flags.emlsr_support = req->mlo_params.emlsr_support;
+
+	mlo_params->mlo_flags.mlo_force_link_inactive =
+			req->mlo_params.mlo_force_link_inactive;
 
 	WMI_CHAR_ARRAY_TO_MAC_ADDR(req->mlo_params.mld_mac,
 				   &mlo_params->mld_macaddr);
 	mlo_params->logical_link_index = req->mlo_params.logical_link_index;
 	mlo_params->mld_peer_id = req->mlo_params.ml_peer_id;
+
+	mlo_params->ieee_link_id = req->mlo_params.ieee_link_id;
+	mlo_params->emlsr_trans_timeout_us = req->mlo_params.trans_timeout_us;
+	mlo_params->emlsr_trans_delay_us = req->mlo_params.emlsr_trans_delay_us;
+	mlo_params->emlsr_padding_delay_us = req->mlo_params.emlsr_pad_delay_us;
+
+	mlo_params->msd_dur_us = req->mlo_params.medium_sync_duration;
+	mlo_params->msd_ofdm_ed_thr =
+			req->mlo_params.medium_sync_ofdm_ed_thresh;
+	mlo_params->msd_max_num_txops =
+			req->mlo_params.medium_sync_max_txop_num;
 
 	return buf_ptr + sizeof(wmi_peer_assoc_mlo_params);
 }
@@ -279,6 +294,36 @@ uint8_t *peer_assoc_add_ml_partner_links(uint8_t *buf_ptr,
 	return buf_ptr +
 	       (req->ml_links.num_links *
 		sizeof(wmi_peer_assoc_mlo_partner_link_params));
+}
+
+size_t peer_delete_mlo_params_size(struct peer_delete_cmd_params *req)
+{
+	if (!req->hw_link_id_bitmap)
+		return WMI_TLV_HDR_SIZE;
+
+	return sizeof(wmi_peer_delete_mlo_params) + WMI_TLV_HDR_SIZE;
+}
+
+uint8_t *peer_delete_add_mlo_params(uint8_t *buf_ptr,
+				    struct peer_delete_cmd_params *req)
+{
+	wmi_peer_delete_mlo_params *mlo_params;
+
+	if (!req->hw_link_id_bitmap) {
+		WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
+		return buf_ptr + WMI_TLV_HDR_SIZE;
+	}
+
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
+		       sizeof(wmi_peer_delete_mlo_params));
+	buf_ptr += sizeof(uint32_t);
+
+	mlo_params = (wmi_peer_delete_mlo_params *)buf_ptr;
+	WMITLV_SET_HDR(&mlo_params->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_peer_delete_mlo_params,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_peer_delete_mlo_params));
+	mlo_params->mlo_hw_link_id_bitmap = req->hw_link_id_bitmap;
+	return buf_ptr + sizeof(wmi_peer_delete_mlo_params);
 }
 
 /**
@@ -393,9 +438,6 @@ send_mlo_link_set_active_cmd_tlv(wmi_unified_t wmi_handle,
 	case WMI_MLO_LINK_NO_FORCE:
 		num_vdev_bitmap = param->num_vdev_bitmap;
 		break;
-	default:
-		wmi_err("Invalid force reason: %d", force_mode);
-		return QDF_STATUS_E_INVAL;
 	}
 
 	len = sizeof(*cmd) +
@@ -526,6 +568,188 @@ extract_mlo_link_set_active_resp_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef WLAN_FEATURE_11BE
+size_t peer_assoc_t2lm_params_size(struct peer_assoc_params *req)
+{
+	size_t peer_assoc_t2lm_size = WMI_TLV_HDR_SIZE +
+		(req->t2lm_params.num_dir * T2LM_MAX_NUM_TIDS *
+		 (sizeof(wmi_peer_assoc_tid_to_link_map)));
+
+	return peer_assoc_t2lm_size;
+}
+
+static void peer_assoc_populate_t2lm_tlv(wmi_peer_assoc_tid_to_link_map *cmd,
+				  struct wlan_host_t2lm_of_tids *t2lm,
+				  uint8_t tid_num)
+{
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_peer_assoc_tid_to_link_map,
+		       WMITLV_GET_STRUCT_TLVLEN(
+				   wmi_peer_assoc_tid_to_link_map));
+
+	/* Populate TID number */
+	WMI_TID_TO_LINK_MAP_TID_NUM_SET(cmd->tid_to_link_map_info, tid_num);
+
+	/* Populate the direction */
+	WMI_TID_TO_LINK_MAP_DIR_SET(cmd->tid_to_link_map_info,
+				    t2lm->direction);
+
+	/* Populate the default link mapping value */
+	WMI_TID_TO_LINK_MAP_DEFAULT_MAPPING_SET(
+			cmd->tid_to_link_map_info,
+			t2lm->default_link_mapping);
+
+	/* Populate the T2LM provisioned links for the corresponding TID
+	 * number.
+	 */
+	WMI_TID_TO_LINK_MAP_LINK_MASK_SET(
+			cmd->tid_to_link_map_info,
+			t2lm->t2lm_provisioned_links[tid_num]);
+
+	wmi_debug("Add T2LM TLV: tid_to_link_map_info:%x",
+		  cmd->tid_to_link_map_info);
+}
+
+uint8_t *peer_assoc_add_tid_to_link_map(uint8_t *buf_ptr,
+					struct peer_assoc_params *req)
+{
+	struct wmi_host_tid_to_link_map_params *t2lm_params = &req->t2lm_params;
+	wmi_peer_assoc_tid_to_link_map *cmd;
+	uint8_t dir = 0;
+	uint8_t tid_num = 0;
+
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
+		       (req->t2lm_params.num_dir * T2LM_MAX_NUM_TIDS *
+		       sizeof(wmi_peer_assoc_tid_to_link_map)));
+	buf_ptr += sizeof(uint32_t);
+
+	for (dir = 0; dir < t2lm_params->num_dir; dir++) {
+		wmi_debug("Add T2LM TLV for peer: " QDF_MAC_ADDR_FMT " direction:%d",
+				QDF_MAC_ADDR_REF(t2lm_params->peer_macaddr),
+				t2lm_params->t2lm_info[dir].direction);
+		for (tid_num = 0; tid_num < T2LM_MAX_NUM_TIDS; tid_num++) {
+			cmd = (wmi_peer_assoc_tid_to_link_map *)buf_ptr;
+			peer_assoc_populate_t2lm_tlv(
+					cmd, &t2lm_params->t2lm_info[dir],
+					tid_num);
+			buf_ptr += sizeof(wmi_peer_assoc_tid_to_link_map);
+		}
+	}
+
+	return buf_ptr;
+}
+
+static QDF_STATUS send_mlo_peer_tid_to_link_map_cmd_tlv(
+		wmi_unified_t wmi_handle,
+		struct wmi_host_tid_to_link_map_params *params)
+{
+	wmi_peer_tid_to_link_map_fixed_param *cmd;
+	wmi_tid_to_link_map *t2lm;
+	wmi_buf_t buf;
+	uint8_t *buf_ptr;
+	QDF_STATUS ret = QDF_STATUS_SUCCESS;
+	uint32_t buf_len = 0;
+	uint8_t dir = 0;
+	uint8_t tid_num = 0;
+
+	buf_len = sizeof(wmi_peer_tid_to_link_map_fixed_param) +
+		WMI_TLV_HDR_SIZE + (params->num_dir * T2LM_MAX_NUM_TIDS *
+		 sizeof(wmi_tid_to_link_map));
+
+	buf = wmi_buf_alloc(wmi_handle, buf_len);
+	if (!buf) {
+		wmi_err("wmi buf alloc failed for mlo_peer_mac: "
+				QDF_MAC_ADDR_FMT,
+				QDF_MAC_ADDR_REF(params->peer_macaddr));
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	buf_ptr = (uint8_t *)wmi_buf_data(buf);
+	cmd = (wmi_peer_tid_to_link_map_fixed_param *)buf_ptr;
+
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_peer_tid_to_link_map_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN(
+			   wmi_peer_tid_to_link_map_fixed_param));
+
+	cmd->pdev_id = wmi_handle->ops->convert_pdev_id_host_to_target(
+			wmi_handle, params->pdev_id);
+
+	WMI_CHAR_ARRAY_TO_MAC_ADDR(params->peer_macaddr, &cmd->link_macaddr);
+
+	buf_ptr += sizeof(wmi_peer_tid_to_link_map_fixed_param);
+
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
+		       (params->num_dir * T2LM_MAX_NUM_TIDS *
+		       sizeof(wmi_tid_to_link_map)));
+	buf_ptr += sizeof(uint32_t);
+
+	for (dir = 0; dir < params->num_dir; dir++) {
+		wmi_debug("Add T2LM TLV for peer: " QDF_MAC_ADDR_FMT " direction:%d",
+				QDF_MAC_ADDR_REF(params->peer_macaddr),
+				params->t2lm_info[dir].direction);
+
+		for (tid_num = 0; tid_num < T2LM_MAX_NUM_TIDS; tid_num++) {
+			t2lm = (wmi_tid_to_link_map *)buf_ptr;
+
+			WMITLV_SET_HDR(&t2lm->tlv_header,
+				       WMITLV_TAG_STRUC_wmi_tid_to_link_map,
+				       WMITLV_GET_STRUCT_TLVLEN(
+					   wmi_tid_to_link_map));
+
+			/* Populate TID number */
+			WMI_TID_TO_LINK_MAP_TID_NUM_SET(
+					t2lm->tid_to_link_map_info, tid_num);
+
+			/* Populate the direction */
+			WMI_TID_TO_LINK_MAP_DIR_SET(
+					t2lm->tid_to_link_map_info,
+					params->t2lm_info[dir].direction);
+
+			/* Populate the default link mapping value */
+			WMI_TID_TO_LINK_MAP_DEFAULT_MAPPING_SET(
+					t2lm->tid_to_link_map_info,
+					params->t2lm_info[dir].default_link_mapping);
+
+			/* Populate the T2LM provisioned links for the
+			 * corresponding TID number.
+			 */
+			WMI_TID_TO_LINK_MAP_LINK_MASK_SET(
+					t2lm->tid_to_link_map_info,
+					params->t2lm_info[dir].t2lm_provisioned_links[tid_num]);
+
+			buf_ptr += sizeof(wmi_tid_to_link_map);
+
+			wmi_debug("Add T2LM TLV: tid_to_link_map_info:%x",
+				  t2lm->tid_to_link_map_info);
+		}
+	}
+
+	wmi_mtrace(WMI_MLO_PEER_TID_TO_LINK_MAP_CMDID, cmd->pdev_id, 0);
+	ret = wmi_unified_cmd_send(wmi_handle, buf, buf_len,
+				   WMI_MLO_PEER_TID_TO_LINK_MAP_CMDID);
+	if (ret) {
+		wmi_err("Failed to send T2LM command to FW: %d mlo_peer_mac: " QDF_MAC_ADDR_FMT,
+				ret, QDF_MAC_ADDR_REF(params->peer_macaddr));
+		wmi_buf_free(buf);
+	}
+
+	return ret;
+}
+#else
+size_t peer_assoc_t2lm_params_size(struct peer_assoc_params *req)
+{
+	return WMI_TLV_HDR_SIZE;
+}
+
+uint8_t *peer_assoc_add_tid_to_link_map(uint8_t *buf_ptr,
+					       struct peer_assoc_params *req)
+{
+	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
+	return buf_ptr + WMI_TLV_HDR_SIZE;
+}
+#endif /* WLAN_FEATURE_11BE */
+
 #ifdef WLAN_MLO_MULTI_CHIP
 QDF_STATUS mlo_setup_cmd_send_tlv(struct wmi_unified *wmi_handle,
 				  struct wmi_mlo_setup_params *param)
@@ -631,10 +855,10 @@ QDF_STATUS mlo_teardown_cmd_send_tlv(struct wmi_unified *wmi_handle,
 								wmi_handle,
 								param->pdev_id);
 	switch (param->reason) {
-	case WMI_HOST_MLO_TEARDOWN_REASON_SSR:
+	case WMI_MLO_TEARDOWN_REASON_SSR:
 		cmd->reason_code = WMI_MLO_TEARDOWN_SSR_REASON;
 		break;
-	case WMI_HOST_MLO_TEARDOWN_REASON_DOWN:
+	case WMI_MLO_TEARDOWN_REASON_DOWN:
 	default:
 		cmd->reason_code = WMI_MLO_TEARDOWN_SSR_REASON + 1;
 		break;
@@ -670,9 +894,9 @@ extract_mlo_setup_cmpl_event_tlv(struct wmi_unified *wmi_handle,
 								wmi_handle,
 								ev->pdev_id);
 	if (!ev->status)
-		params->status = WMI_HOST_MLO_SETUP_STATUS_SUCCESS;
+		params->status = WMI_MLO_SETUP_STATUS_SUCCESS;
 	else
-		params->status = WMI_HOST_MLO_SETUP_STATUS_FAILURE;
+		params->status = WMI_MLO_SETUP_STATUS_FAILURE;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -696,9 +920,9 @@ extract_mlo_teardown_cmpl_event_tlv(struct wmi_unified *wmi_handle,
 								wmi_handle,
 								ev->pdev_id);
 	if (!ev->status)
-		params->status = WMI_HOST_MLO_TEARDOWN_STATUS_SUCCESS;
+		params->status = WMI_MLO_TEARDOWN_STATUS_SUCCESS;
 	else
-		params->status = WMI_HOST_MLO_TEARDOWN_STATUS_FAILURE;
+		params->status = WMI_MLO_TEARDOWN_STATUS_FAILURE;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -731,4 +955,8 @@ void wmi_11be_attach_tlv(wmi_unified_t wmi_handle)
 		extract_mlo_link_set_active_resp_tlv;
 	ops->send_mlo_link_set_active_cmd =
 		send_mlo_link_set_active_cmd_tlv;
+#ifdef WLAN_FEATURE_11BE
+	ops->send_mlo_peer_tid_to_link_map =
+		send_mlo_peer_tid_to_link_map_cmd_tlv;
+#endif /* WLAN_FEATURE_11BE */
 }

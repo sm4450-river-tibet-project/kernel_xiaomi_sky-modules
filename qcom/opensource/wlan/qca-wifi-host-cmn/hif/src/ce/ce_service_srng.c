@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -225,7 +225,7 @@ ce_send_nolock_srng(struct CE_handle *copyeng,
 		hal_srng_access_end(scn->hal_soc, src_ring->srng_ctx);
 
 		/* src_ring->write index hasn't been updated event though
-		 * the register has allready been written to.
+		 * the register has already been written to.
 		 */
 		hif_record_ce_srng_desc_event(scn, CE_state->id, event_type,
 					      (union ce_srng_desc *)src_desc,
@@ -315,7 +315,7 @@ ce_sendlist_send_srng(struct CE_handle *copyeng,
 #endif
 /**
  * ce_recv_buf_enqueue_srng() - enqueue a recv buffer into a copy engine
- * @copyeng: copy engine handle
+ * @coyeng: copy engine handle
  * @per_recv_context: virtual address of the nbuf
  * @buffer: physical address of the nbuf
  *
@@ -446,13 +446,16 @@ ce_completed_recv_next_nolock_srng(struct CE_state *CE_state,
 	int nbytes;
 	struct ce_srng_dest_status_desc dest_status_info;
 
-	if (hal_srng_access_start(scn->hal_soc, status_ring->srng_ctx))
-		return QDF_STATUS_E_FAILURE;
+	if (hal_srng_access_start(scn->hal_soc, status_ring->srng_ctx)) {
+		status = QDF_STATUS_E_FAILURE;
+		goto done;
+	}
 
 	dest_status = hal_srng_dst_peek(scn->hal_soc, status_ring->srng_ctx);
 	if (!dest_status) {
+		status = QDF_STATUS_E_FAILURE;
 		hal_srng_access_end_reap(scn->hal_soc, status_ring->srng_ctx);
-		return QDF_STATUS_E_FAILURE;
+		goto done;
 	}
 
 	/*
@@ -789,7 +792,7 @@ static void ce_srng_src_ring_setup(struct hif_softc *scn, uint32_t ce_id,
 	}
 
 	src_ring->srng_ctx = hal_srng_setup(scn->hal_soc, CE_SRC, ce_id, 0,
-			&ring_params);
+					    &ring_params, 0);
 }
 
 #ifdef WLAN_WAR_CE_DISABLE_SRNG_TIMER_IRQ
@@ -832,7 +835,7 @@ static inline bool ce_is_status_ring_timer_thresh_war_needed(void)
  * @ring_params: pointer to initialized parameters
  *
  * For Napier & Hawkeye v1, the status ring timer interrupts do not work
- * As a work arround host configures the destination rings to be a proxy for
+ * As a workaround host configures the destination rings to be a proxy for
  * work needing to be done.
  *
  * The interrupts are setup such that if the destination ring is less than fully
@@ -841,7 +844,7 @@ static inline bool ce_is_status_ring_timer_thresh_war_needed(void)
  *
  * There is a timing bug in srng based copy engines such that a fully posted
  * srng based copy engine has 2 empty entries instead of just one.  The copy
- * engine data sturctures work with 1 empty entry, but the software frequently
+ * engine data structures work with 1 empty entry, but the software frequently
  * fails to post the last entry due to the race condition.
  */
 static void ce_srng_initialize_dest_timer_interrupt_war(
@@ -885,7 +888,7 @@ static void ce_srng_dest_ring_setup(struct hif_softc *scn,
 
 	/*Dest ring is also source ring*/
 	dest_ring->srng_ctx = hal_srng_setup(scn->hal_soc, CE_DST, ce_id, 0,
-			&ring_params);
+					     &ring_params, 0);
 }
 
 #ifdef WLAN_CE_INTERRUPT_THRESHOLD_CONFIG
@@ -934,7 +937,7 @@ static void ce_srng_status_ring_setup(struct hif_softc *scn, uint32_t ce_id,
 	}
 
 	status_ring->srng_ctx = hal_srng_setup(scn->hal_soc, CE_DST_STATUS,
-			ce_id, 0, &ring_params);
+					       ce_id, 0, &ring_params, 0);
 }
 
 static int ce_ring_setup_srng(struct hif_softc *scn, uint8_t ring_type,
@@ -1014,7 +1017,7 @@ static void ce_prepare_shadow_register_v2_cfg_srng(struct hif_softc *scn,
 			      num_shadow_registers_configured);
 
 	if (*num_shadow_registers_configured != 0) {
-		hif_err("hal shadow register configuration allready constructed");
+		hif_err("hal shadow register configuration already constructed");
 
 		/* return with original configuration*/
 		return;
@@ -1027,6 +1030,35 @@ static void ce_prepare_shadow_register_v2_cfg_srng(struct hif_softc *scn,
 	hal_get_shadow_config(scn->hal_soc, shadow_config,
 			      num_shadow_registers_configured);
 }
+
+#ifdef CONFIG_SHADOW_V3
+static void ce_prepare_shadow_register_v3_cfg_srng(struct hif_softc *scn,
+		struct pld_shadow_reg_v3_cfg **shadow_config,
+		int *num_shadow_registers_configured)
+{
+	if (!scn->hal_soc) {
+		hif_err("hal not initialized: not initializing shadow config");
+		return;
+	}
+
+	hal_get_shadow_v3_config(scn->hal_soc, shadow_config,
+				 num_shadow_registers_configured);
+
+	if (*num_shadow_registers_configured != 0) {
+		hif_err("hal shadow register configuration already constructed");
+
+		/* return with original configuration*/
+		return;
+	}
+	hal_construct_srng_shadow_regs(scn->hal_soc);
+	ce_construct_shadow_config_srng(scn);
+	hal_set_shadow_regs(scn->hal_soc);
+	hal_construct_shadow_regs(scn->hal_soc);
+	/* get updated configuration */
+	hal_get_shadow_v3_config(scn->hal_soc, shadow_config,
+				 num_shadow_registers_configured);
+}
+#endif
 
 #ifdef HIF_CE_LOG_INFO
 /**
@@ -1082,13 +1114,17 @@ static struct ce_ops ce_service_srng = {
 	.ce_send_entries_done_nolock = ce_send_entries_done_nolock_srng,
 	.ce_prepare_shadow_register_v2_cfg =
 		ce_prepare_shadow_register_v2_cfg_srng,
+#ifdef CONFIG_SHADOW_V3
+	.ce_prepare_shadow_register_v3_cfg =
+		ce_prepare_shadow_register_v3_cfg_srng,
+#endif
 #ifdef HIF_CE_LOG_INFO
 	.ce_get_index_info =
 		ce_get_index_info_srng,
 #endif
 };
 
-struct ce_ops *ce_services_srng(void)
+struct ce_ops *ce_services_srng()
 {
 	return &ce_service_srng;
 }

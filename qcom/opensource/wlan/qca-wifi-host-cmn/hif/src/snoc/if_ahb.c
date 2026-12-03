@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -43,7 +44,7 @@
 #endif
 
 #define HIF_IC_CE0_IRQ_OFFSET 4
-#define HIF_IC_MAX_IRQ 52
+#define HIF_IC_MAX_IRQ 53
 
 static uint16_t ic_irqnum[HIF_IC_MAX_IRQ];
 /* integrated chip irq names */
@@ -96,6 +97,7 @@ const char *ic_irqname[HIF_IC_MAX_IRQ] = {
 "host2tcl-input-ring3",
 "host2tcl-input-ring2",
 "host2tcl-input-ring1",
+"wbm2host-tx-completions-ring4",
 "wbm2host-tx-completions-ring3",
 "wbm2host-tx-completions-ring2",
 "wbm2host-tx-completions-ring1",
@@ -200,72 +202,20 @@ int hif_ahb_bus_configure(struct hif_softc *scn)
 	return hif_pci_bus_configure(scn);
 }
 
-/**
- * hif_configure_msi_ahb - Configure MSI interrupts
- * @sc : pointer to the hif context
- *
- * return: 0 for success. nonzero for failure.
- */
-
-int hif_configure_msi_ahb(struct hif_pci_softc *sc)
-{
-	return 0;
-}
-
-/**
- * hif_ahb_configure_legacy_irq() - Configure Legacy IRQ
- * @sc: pointer to the hif context.
- *
- * This function registers the irq handler and enables legacy interrupts
- *
- * return: 0 for success. nonzero for failure.
- */
-int hif_ahb_configure_legacy_irq(struct hif_pci_softc *sc)
-{
-	int ret = 0;
-	struct hif_softc *scn = HIF_GET_SOFTC(sc);
-	struct platform_device *pdev = (struct platform_device *)sc->pdev;
-	int irq = 0;
-
-	/* do not support MSI or MSI IRQ failed */
-	tasklet_init(&sc->intr_tq, wlan_tasklet, (unsigned long)sc);
-	qal_vbus_get_irq((struct qdf_pfm_hndl *)pdev, "legacy", &irq);
-	if (irq < 0) {
-		dev_err(&pdev->dev, "Unable to get irq\n");
-		ret = -EFAULT;
-		goto end;
-	}
-	ret = request_irq(irq, hif_pci_legacy_ce_interrupt_handler,
-				IRQF_DISABLED, "wlan_ahb", sc);
-	if (ret) {
-		dev_err(&pdev->dev, "ath_request_irq failed\n");
-		ret = -EFAULT;
-		goto end;
-	}
-	sc->irq = irq;
-
-	/* Use Legacy PCI Interrupts */
-	hif_write32_mb(sc, sc->mem + (SOC_CORE_BASE_ADDRESS |
-				PCIE_INTR_ENABLE_ADDRESS),
-			PCIE_INTR_FIRMWARE_MASK | PCIE_INTR_CE_MASK_ALL);
-	/* read once to flush */
-	hif_read32_mb(sc, sc->mem + (SOC_CORE_BASE_ADDRESS |
-				PCIE_INTR_ENABLE_ADDRESS));
-
-end:
-	return ret;
-}
-
 static void hif_ahb_get_soc_info_pld(struct hif_pci_softc *sc,
 				     struct device *dev)
 {
 	struct pld_soc_info info;
 	int ret = 0;
+	struct hif_softc *scn = HIF_GET_SOFTC(sc);
 
 	ret = pld_get_soc_info(dev, &info);
 	sc->mem = info.v_addr;
 	sc->ce_sc.ol_sc.mem    = info.v_addr;
 	sc->ce_sc.ol_sc.mem_pa = info.p_addr;
+	/* dev_mem_info[0] is for CMEM */
+	scn->cmem_start = info.dev_mem_info[0].start;
+	scn->cmem_size = info.dev_mem_info[0].size;
 }
 
 int hif_ahb_configure_irq_by_ceid(struct hif_softc *scn, int ce_id)
@@ -367,7 +317,7 @@ int hif_ahb_configure_grp_irq(struct hif_softc *scn,
 
 		ret = pfrm_request_irq(scn->qdf_dev->dev,
 				       irq, hif_ext_group_interrupt_handler,
-				       IRQF_TRIGGER_RISING,
+				       IRQF_TRIGGER_RISING | IRQF_SHARED,
 				       ic_irqname[hif_ext_group->irq[j]],
 				       hif_ext_group);
 		if (ret) {
@@ -427,63 +377,6 @@ irqreturn_t hif_ahb_interrupt_handler(int irq, void *context)
 }
 
 /**
- * hif_target_sync() : ensure the target is ready
- * @scn: hif control structure
- *
- * Informs fw that we plan to use legacy interupts so that
- * it can begin booting. Ensures that the fw finishes booting
- * before continuing. Should be called before trying to write
- * to the targets other registers for the first time.
- *
- * Return: none
- */
-int hif_target_sync_ahb(struct hif_softc *scn)
-{
-	int val = 0;
-	int limit = 0;
-
-	while (limit < 50) {
-		hif_write32_mb(scn, scn->mem +
-			(SOC_CORE_BASE_ADDRESS | PCIE_INTR_ENABLE_ADDRESS),
-			PCIE_INTR_FIRMWARE_MASK | PCIE_INTR_CE_MASK_ALL);
-		qdf_mdelay(10);
-		val = hif_read32_mb(scn, scn->mem +
-			(SOC_CORE_BASE_ADDRESS | PCIE_INTR_ENABLE_ADDRESS));
-		if (val == 0)
-			break;
-		limit++;
-	}
-	hif_write32_mb(scn, scn->mem +
-		(SOC_CORE_BASE_ADDRESS | PCIE_INTR_ENABLE_ADDRESS),
-		PCIE_INTR_FIRMWARE_MASK | PCIE_INTR_CE_MASK_ALL);
-	hif_write32_mb(scn, scn->mem + FW_INDICATOR_ADDRESS, FW_IND_HOST_READY);
-	if (HAS_FW_INDICATOR) {
-		int wait_limit = 500;
-		int fw_ind = 0;
-
-		while (1) {
-			fw_ind = hif_read32_mb(scn, scn->mem +
-					FW_INDICATOR_ADDRESS);
-			if (fw_ind & FW_IND_INITIALIZED)
-				break;
-			if (wait_limit-- < 0)
-				break;
-			hif_write32_mb(scn, scn->mem + (SOC_CORE_BASE_ADDRESS |
-				PCIE_INTR_ENABLE_ADDRESS),
-				PCIE_INTR_FIRMWARE_MASK);
-			qdf_mdelay(10);
-		}
-		if (wait_limit < 0) {
-			hif_info("FW signal timed out");
-			return -EIO;
-		}
-		hif_info("Got FW signal, retries = %x", 500-wait_limit);
-	}
-
-	return 0;
-}
-
-/**
  * hif_disable_bus() - Disable the bus
  * @scn : pointer to the hif context
  *
@@ -517,21 +410,15 @@ void hif_ahb_disable_bus(struct hif_softc *scn)
 		if (memres)
 			mem_pa_size = memres->end - memres->start + 1;
 
-		/* Should not be executed on 8074 platform */
-		if ((tgt_info->target_type != TARGET_TYPE_QCA8074) &&
-		    (tgt_info->target_type != TARGET_TYPE_QCA8074V2) &&
-		    (tgt_info->target_type != TARGET_TYPE_QCA9574) &&
-		    (tgt_info->target_type != TARGET_TYPE_QCA5018) &&
-		    (tgt_info->target_type != TARGET_TYPE_QCN6122) &&
-		    (tgt_info->target_type != TARGET_TYPE_QCA6018)) {
-			hif_ahb_clk_enable_disable(&pdev->dev, 0);
-
-			hif_ahb_device_reset(scn);
-		}
-		if (tgt_info->target_type == TARGET_TYPE_QCA5018) {
+		if (tgt_info->target_type == TARGET_TYPE_QCA5018 ||
+		    tgt_info->target_type == TARGET_TYPE_QCA5332) {
 			iounmap(sc->mem_ce);
 			sc->mem_ce = NULL;
 			scn->mem_ce = NULL;
+		}
+		if (sc->mem_cmem) {
+			iounmap(sc->mem_cmem);
+			sc->mem_cmem = NULL;
 		}
 		mem = (void __iomem *)sc->mem;
 		if (mem) {
@@ -539,6 +426,7 @@ void hif_ahb_disable_bus(struct hif_softc *scn)
 			pfrm_devm_release_mem_region(&pdev->dev, scn->mem_pa,
 						     mem_pa_size);
 			sc->mem = NULL;
+			pld_set_bar_addr(&pdev->dev, NULL);
 		}
 	}
 	scn->mem = NULL;
@@ -552,7 +440,7 @@ void hif_ahb_disable_bus(struct hif_softc *scn)
  * @type: bus type
  *
  * This function enables the radio bus by enabling necessary
- * clocks and waits for the target to get ready to proceed futher
+ * clocks and waits for the target to get ready to proceed further
  *
  * Return: QDF_STATUS
  */
@@ -586,8 +474,17 @@ QDF_STATUS hif_ahb_enable_bus(struct hif_softc *ol_sc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (target_type == TARGET_TYPE_QCN6122) {
+	if (target_type == TARGET_TYPE_QCN6122 ||
+	    target_type == TARGET_TYPE_QCN9160) {
 		hif_ahb_get_soc_info_pld(sc, dev);
+	}
+
+	/* 11BE SoC chipsets Need to call this function to get cmem addr */
+	if (target_type == TARGET_TYPE_QCA5332)
+		hif_ahb_get_soc_info_pld(sc, dev);
+
+	if (target_type == TARGET_TYPE_QCN6122 ||
+	    target_type == TARGET_TYPE_QCN9160) {
 		hif_update_irq_ops_with_pci(ol_sc);
 	} else {
 		status = pfrm_platform_get_resource(&pdev->dev,
@@ -623,6 +520,7 @@ QDF_STATUS hif_ahb_enable_bus(struct hif_softc *ol_sc,
 		}
 
 		sc->mem = mem;
+		pld_set_bar_addr(dev, mem);
 		ol_sc->mem = mem;
 		ol_sc->mem_pa = memres->start;
 	}
@@ -653,10 +551,11 @@ QDF_STATUS hif_ahb_enable_bus(struct hif_softc *ol_sc,
 	 * In QCA5018 CE region moved to SOC outside WCSS block.
 	 * Allocate separate I/O remap to access CE registers.
 	 */
-	if (tgt_info->target_type == TARGET_TYPE_QCA5018) {
+	if (tgt_info->target_type == TARGET_TYPE_QCA5018 ||
+	    tgt_info->target_type == TARGET_TYPE_QCA5332) {
 		struct hif_softc *scn = HIF_GET_SOFTC(sc);
 
-		sc->mem_ce = ioremap_nocache(HOST_CE_ADDRESS, HOST_CE_SIZE);
+		sc->mem_ce = ioremap(HOST_CE_ADDRESS, HOST_CE_SIZE);
 		if (IS_ERR(sc->mem_ce)) {
 			hif_err("CE: ioremap failed");
 			return QDF_STATUS_E_IO;
@@ -664,57 +563,29 @@ QDF_STATUS hif_ahb_enable_bus(struct hif_softc *ol_sc,
 		ol_sc->mem_ce = sc->mem_ce;
 	}
 
-	if ((tgt_info->target_type != TARGET_TYPE_QCA8074) &&
-			(tgt_info->target_type != TARGET_TYPE_QCA8074V2) &&
-			(tgt_info->target_type != TARGET_TYPE_QCA9574) &&
-			(tgt_info->target_type != TARGET_TYPE_QCA5018) &&
-			(tgt_info->target_type != TARGET_TYPE_QCN6122) &&
-			(tgt_info->target_type != TARGET_TYPE_QCA6018)) {
-		if (hif_ahb_enable_radio(sc, pdev, id) != 0) {
-			hif_err("error in enabling soc");
+	/*
+	 * In QCA5332 CMEM region is outside WCSS block.
+	 * Allocate separate I/O remap to access CMEM address.
+	 */
+	if (tgt_info->target_type == TARGET_TYPE_QCA5332) {
+		struct hif_softc *scn = HIF_GET_SOFTC(sc);
+
+		sc->mem_cmem = ioremap(HOST_CMEM_ADDRESS,
+					       HOST_CMEM_SIZE);
+		if (IS_ERR(sc->mem_cmem)) {
+			hif_err("CE: ioremap failed");
 			return QDF_STATUS_E_IO;
 		}
-
-		if (hif_target_sync_ahb(ol_sc) < 0) {
-			status = QDF_STATUS_E_IO;
-			goto err_target_sync;
-		}
+		ol_sc->mem_cmem = sc->mem_cmem;
 	}
+
 	hif_info("X - hif_type = 0x%x, target_type = 0x%x",
 		hif_type, target_type);
 
 	return QDF_STATUS_SUCCESS;
-err_target_sync:
-	if ((tgt_info->target_type != TARGET_TYPE_QCA8074) &&
-	    (tgt_info->target_type != TARGET_TYPE_QCA8074V2) &&
-	    (tgt_info->target_type != TARGET_TYPE_QCA9574) &&
-	    (tgt_info->target_type != TARGET_TYPE_QCN6122) &&
-	    (tgt_info->target_type != TARGET_TYPE_QCA5018) &&
-	    (tgt_info->target_type != TARGET_TYPE_QCA6018)) {
-		hif_err("Disabling target");
-		hif_ahb_disable_bus(ol_sc);
-	}
 err_cleanup1:
 	return status;
 }
-
-
-/**
- * hif_reset_soc() - reset soc
- *
- * @hif_ctx: HIF context
- *
- * This function resets soc and helds the
- * target in reset state
- *
- * Return: void
- */
-/* Function to reset SoC */
-void hif_ahb_reset_soc(struct hif_softc *hif_ctx)
-{
-	hif_ahb_device_reset(hif_ctx);
-}
-
 
 /**
  * hif_nointrs() - disable IRQ
@@ -802,6 +673,7 @@ void hif_ahb_irq_enable(struct hif_softc *scn, int ce_id)
 			if (tgt_info->target_type == TARGET_TYPE_QCA8074 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA8074V2 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA9574 ||
+			    tgt_info->target_type == TARGET_TYPE_QCA5332 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA5018 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA6018) {
 				/* Enable destination ring interrupts for
@@ -855,6 +727,7 @@ void hif_ahb_irq_disable(struct hif_softc *scn, int ce_id)
 			if (tgt_info->target_type == TARGET_TYPE_QCA8074 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA8074V2 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA9574 ||
+			    tgt_info->target_type == TARGET_TYPE_QCA5332 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA5018 ||
 			    tgt_info->target_type == TARGET_TYPE_QCA6018) {
 				/* Disable destination ring interrupts for
@@ -911,12 +784,51 @@ bool hif_ahb_needs_bmi(struct hif_softc *scn)
 	return !ce_srng_based(scn);
 }
 
+/**
+ * hif_display_ahb_irq_regs() - prints the host interrupt enable (IE) regs
+ * @scn: hif context
+ *
+ * Return: None
+ */
+
+void hif_display_ahb_irq_regs(struct hif_softc *scn)
+{
+	uint32_t regval;
+	void *mem = scn->mem_ce ? scn->mem_ce : scn->mem;
+	struct hif_target_info *tgt_info = &scn->target_info;
+
+	if (tgt_info->target_type == TARGET_TYPE_QCN6122 ||
+	    tgt_info->target_type == TARGET_TYPE_QCN9160) {
+		return;
+	}
+	if (scn->per_ce_irq) {
+		regval = hif_read32_mb(scn, mem + HOST_IE_ADDRESS);
+		hif_nofl_err("IRQ enable register value 0x%08x", regval);
+
+		regval = hif_read32_mb(scn, mem + HOST_IE_ADDRESS_2);
+		hif_nofl_err("IRQ enable register 2 value 0x%08x", regval);
+
+		if (tgt_info->target_type == TARGET_TYPE_QCA8074 ||
+		    tgt_info->target_type == TARGET_TYPE_QCA8074V2 ||
+		    tgt_info->target_type == TARGET_TYPE_QCA9574 ||
+		    tgt_info->target_type == TARGET_TYPE_QCA5332 ||
+		    tgt_info->target_type == TARGET_TYPE_QCA5018 ||
+		    tgt_info->target_type == TARGET_TYPE_QCA6018) {
+			regval = hif_read32_mb(scn, mem +
+					       HOST_IE_ADDRESS_3);
+			hif_nofl_err("IRQ enable register 3 value 0x%08x",
+				     regval);
+		}
+	}
+}
+
 void hif_ahb_display_stats(struct hif_softc *scn)
 {
 	if (!scn) {
 		hif_err("hif_scn null");
 		return;
 	}
+	hif_display_ahb_irq_regs(scn);
 	hif_display_ce_stats(scn);
 }
 

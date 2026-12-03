@@ -31,6 +31,8 @@
 #include <../../core/src/wlan_cm_roam_i.h>
 #include "wlan_cm_roam_api.h"
 #include "target_if_cm_roam_offload.h"
+#include <target_if_vdev_mgr_rx_ops.h>
+#include <target_if_psoc_wake_lock.h>
 
 struct wlan_cm_roam_rx_ops *
 target_if_cm_get_roam_rx_ops(struct wlan_objmgr_psoc *psoc)
@@ -52,21 +54,125 @@ target_if_cm_get_roam_rx_ops(struct wlan_objmgr_psoc *psoc)
 	return rx_ops;
 }
 
+#ifdef WLAN_VENDOR_HANDOFF_CONTROL
+static void target_if_cm_roam_register_vendor_handoff_rx_ops(
+					struct wlan_cm_roam_rx_ops *rx_ops)
+{
+	rx_ops->roam_vendor_handoff_event =
+					cm_roam_vendor_handoff_event_handler;
+}
+#else
+static inline void
+target_if_cm_roam_register_vendor_handoff_rx_ops(
+					struct wlan_cm_roam_rx_ops *rx_ops)
+{
+}
+#endif
+
 void
 target_if_cm_roam_register_rx_ops(struct wlan_cm_roam_rx_ops *rx_ops)
 {
 	rx_ops->roam_sync_event = cm_roam_sync_event_handler;
 	rx_ops->roam_sync_frame_event = cm_roam_sync_frame_event_handler;
 	rx_ops->roam_event_rx = cm_roam_event_handler;
-	rx_ops->btm_blacklist_event = cm_btm_blacklist_event_handler;
+	rx_ops->btm_denylist_event = cm_btm_denylist_event_handler;
 	rx_ops->vdev_disconnect_event = cm_vdev_disconnect_event_handler;
 	rx_ops->roam_scan_chan_list_event = cm_roam_scan_ch_list_event_handler;
 	rx_ops->roam_stats_event_rx = cm_roam_stats_event_handler;
 	rx_ops->roam_auth_offload_event = cm_roam_auth_offload_event_handler;
 	rx_ops->roam_pmkid_request_event_rx = cm_roam_pmkid_request_handler;
 	rx_ops->roam_candidate_frame_event = cm_roam_candidate_event_handler;
+	target_if_cm_roam_register_vendor_handoff_rx_ops(rx_ops);
 }
 
+int target_if_cm_roam_event(ol_scn_t scn, uint8_t *event, uint32_t len)
+{
+	QDF_STATUS qdf_status;
+	struct wmi_unified *wmi_handle;
+	struct roam_offload_roam_event *roam_event = NULL;
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_cm_roam_rx_ops *roam_rx_ops;
+
+	psoc = target_if_get_psoc_from_scn_hdl(scn);
+	if (!psoc) {
+		target_if_err("psoc is null");
+		return -EINVAL;
+	}
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		target_if_err("wmi_handle is null");
+		return -EINVAL;
+	}
+
+	roam_event = qdf_mem_malloc(sizeof(*roam_event));
+	if (!roam_event)
+		return -ENOMEM;
+
+	qdf_status = wmi_extract_roam_event(wmi_handle, event, len, roam_event);
+	if (QDF_IS_STATUS_ERROR(qdf_status)) {
+		target_if_err("parsing of event failed, %d", qdf_status);
+		qdf_status = QDF_STATUS_E_INVAL;
+		goto done;
+	}
+
+	roam_event->psoc = psoc;
+
+	/**
+	 * Stop the timer upon RSO stop status success. The timer shall continue
+	 * to run upon HO_FAIL status and would be stopped upon HO_FAILED event
+	 */
+	if ((roam_event->reason == ROAM_REASON_RSO_STATUS &&
+	     roam_event->notif_params == WMI_ROAM_SCAN_MODE_NONE) ||
+	    roam_event->reason == ROAM_REASON_HO_FAILED)
+		target_if_stop_rso_stop_timer(roam_event);
+
+	roam_rx_ops = target_if_cm_get_roam_rx_ops(psoc);
+	if (!roam_rx_ops || !roam_rx_ops->roam_event_rx) {
+		target_if_err("No valid roam rx ops");
+		qdf_status = QDF_STATUS_E_INVAL;
+		goto done;
+	}
+
+	/**
+	 * This can be called from IRQ context for WOW events such as
+	 * WOW_REASON_LOW_RSSI and WOW_REASON_HO_FAIL. There is no issue
+	 * currently, as these events are posted to schedular thread from
+	 * cm_roam_event_handler, to access umac which use mutex.
+	 * If any new ROAM event is added in IRQ context in future, avoid taking
+	 * mutex. If mutex/sleep is needed, post a message to scheduler thread.
+	 */
+	qdf_status = roam_rx_ops->roam_event_rx(roam_event);
+
+done:
+	qdf_mem_free(roam_event);
+	return qdf_status_to_os_return(qdf_status);
+}
+
+QDF_STATUS
+target_if_roam_register_common_events(struct wlan_objmgr_psoc *psoc)
+{
+	QDF_STATUS ret;
+	wmi_unified_t handle = get_wmi_unified_hdl_from_psoc(psoc);
+
+	if (!handle) {
+		target_if_err("handle is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Register for LFR2/3 common roam event */
+	ret = wmi_unified_register_event_handler(handle, wmi_roam_event_id,
+						 target_if_cm_roam_event,
+						 WMI_RX_SERIALIZER_CTX);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		target_if_err("wmi event registration failed, ret: %d", ret);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
 static void
 target_if_free_roam_synch_frame_ind(struct roam_synch_frame_ind *frame_ind)
 {
@@ -174,6 +280,8 @@ int target_if_cm_roam_sync_event(ol_scn_t scn, uint8_t *event,
 		return -EINVAL;
 	}
 
+	target_if_prevent_pm_during_roam_sync(psoc);
+
 	qdf_status = wmi_extract_roam_sync_event(wmi_handle, event,
 						 len, &sync_ind);
 	if (QDF_IS_STATUS_ERROR(qdf_status)) {
@@ -199,6 +307,9 @@ int target_if_cm_roam_sync_event(ol_scn_t scn, uint8_t *event,
 		status = -EINVAL;
 
 err:
+	if (status == -EINVAL)
+		target_if_allow_pm_after_roam_sync(psoc);
+
 	if (sync_ind && sync_ind->ric_tspec_data)
 		qdf_mem_free(sync_ind->ric_tspec_data);
 	if (sync_ind)
@@ -206,75 +317,12 @@ err:
 	return status;
 }
 
-int target_if_cm_roam_event(ol_scn_t scn, uint8_t *event, uint32_t len)
-{
-	QDF_STATUS qdf_status;
-	struct wmi_unified *wmi_handle;
-	struct roam_offload_roam_event *roam_event = NULL;
-	struct wlan_objmgr_psoc *psoc;
-	struct wlan_cm_roam_rx_ops *roam_rx_ops;
-
-	psoc = target_if_get_psoc_from_scn_hdl(scn);
-	if (!psoc) {
-		target_if_err("psoc is null");
-		return -EINVAL;
-	}
-
-	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
-	if (!wmi_handle) {
-		target_if_err("wmi_handle is null");
-		return -EINVAL;
-	}
-
-	roam_event = qdf_mem_malloc(sizeof(*roam_event));
-	if (!roam_event)
-		return -ENOMEM;
-
-	qdf_status = wmi_extract_roam_event(wmi_handle, event, len, roam_event);
-	if (QDF_IS_STATUS_ERROR(qdf_status)) {
-		target_if_err("parsing of event failed, %d", qdf_status);
-		qdf_status = QDF_STATUS_E_INVAL;
-		goto done;
-	}
-
-	roam_event->psoc = psoc;
-
-	/**
-	 * Stop the timer upon RSO stop status success. The timer shall continue
-	 * to run upon HO_FAIL status and would be stopped upon HO_FAILED event
-	 */
-	if (roam_event->reason == ROAM_REASON_RSO_STATUS ||
-	    roam_event->reason == ROAM_REASON_HO_FAILED)
-		target_if_stop_rso_stop_timer(roam_event);
-
-	roam_rx_ops = target_if_cm_get_roam_rx_ops(psoc);
-	if (!roam_rx_ops || !roam_rx_ops->roam_event_rx) {
-		target_if_err("No valid roam rx ops");
-		qdf_status = QDF_STATUS_E_INVAL;
-		goto done;
-	}
-
-	/**
-	 * This can be called from IRQ context for WOW events such as
-	 * WOW_REASON_LOW_RSSI and WOW_REASON_HO_FAIL. There is no issue
-	 * currently, as these events are posted to schedular thread from
-	 * cm_roam_event_handler, to access umac which use mutex.
-	 * If any new ROAM event is added in IRQ context in future, avoid taking
-	 * mutex. If mutex/sleep is needed, post a message to scheduler thread.
-	 */
-	qdf_status = roam_rx_ops->roam_event_rx(roam_event);
-
-done:
-	qdf_mem_free(roam_event);
-	return qdf_status_to_os_return(qdf_status);
-}
-
 static int
-target_if_cm_btm_blacklist_event(ol_scn_t scn, uint8_t *event, uint32_t len)
+target_if_cm_btm_denylist_event(ol_scn_t scn, uint8_t *event, uint32_t len)
 {
 	QDF_STATUS qdf_status;
 	int status = 0;
-	struct roam_blacklist_event *dst_list = NULL;
+	struct roam_denylist_event *dst_list = NULL;
 	struct wmi_unified *wmi_handle;
 	struct wlan_objmgr_psoc *psoc;
 	struct wlan_cm_roam_rx_ops *roam_rx_ops;
@@ -291,26 +339,26 @@ target_if_cm_btm_blacklist_event(ol_scn_t scn, uint8_t *event, uint32_t len)
 		return -EINVAL;
 	}
 
-	qdf_status = wmi_extract_btm_blacklist_event(wmi_handle, event, len,
-						     &dst_list);
+	qdf_status = wmi_extract_btm_denylist_event(wmi_handle, event, len,
+						    &dst_list);
 	if (QDF_IS_STATUS_ERROR(qdf_status)) {
 		target_if_err("parsing of event failed, %d", qdf_status);
 		return -EINVAL;
 	}
 
 	if (!dst_list) {
-		/* No APs to blacklist, just return */
-		target_if_err_rl("No APs in blacklist received");
+		/* No APs to denylist, just return */
+		target_if_err_rl("No APs in denylist received");
 		return 0;
 	}
 
 	roam_rx_ops = target_if_cm_get_roam_rx_ops(psoc);
-	if (!roam_rx_ops || !roam_rx_ops->btm_blacklist_event) {
+	if (!roam_rx_ops || !roam_rx_ops->btm_denylist_event) {
 		target_if_err("No valid roam rx ops");
 		status = -EINVAL;
 		goto done;
 	}
-	qdf_status = roam_rx_ops->btm_blacklist_event(psoc, dst_list);
+	qdf_status = roam_rx_ops->btm_denylist_event(psoc, dst_list);
 	if (QDF_IS_STATUS_ERROR(qdf_status))
 		status = -EINVAL;
 
@@ -362,7 +410,7 @@ target_if_cm_roam_vdev_disconnect_event_handler(ol_scn_t scn, uint8_t *event,
 	/**
 	 * This can be called from IRQ context for WOW events. There is no
 	 * issue currently as this event is posted to scheduler thread from
-	 * wma_handle_disconnect_reason(). Avoid aquiring mutex/sleep in this
+	 * wma_handle_disconnect_reason(). Avoid acquiring mutex/sleep in this
 	 * context in future and post a message to scheduler thread if needed.
 	 */
 	qdf_status = roam_rx_ops->vdev_disconnect_event(data);
@@ -600,6 +648,80 @@ target_if_roam_frame_event_handler(ol_scn_t scn, uint8_t *event,
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef WLAN_VENDOR_HANDOFF_CONTROL
+int target_if_get_roam_vendor_control_param_event_handler(ol_scn_t scn,
+							  uint8_t *event,
+							  uint32_t len)
+{
+	struct wlan_objmgr_psoc *psoc;
+	struct wmi_unified *wmi_handle;
+	struct roam_vendor_handoff_params *vendor_handoff_params = NULL;
+	struct wlan_cm_roam_rx_ops *roam_rx_ops;
+	QDF_STATUS qdf_status;
+	int ret = 0;
+
+	psoc = target_if_get_psoc_from_scn_hdl(scn);
+	if (!psoc) {
+		target_if_err("psoc is null");
+		return -EINVAL;
+	}
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		target_if_err("wmi_handle is null");
+		return -EINVAL;
+	}
+
+	qdf_status = wmi_extract_roam_vendor_control_param_event(wmi_handle,
+							event, len,
+							&vendor_handoff_params);
+	if (QDF_IS_STATUS_ERROR(qdf_status)) {
+		target_if_err("parsing of event failed, %d", qdf_status);
+		ret = -EINVAL;
+		goto done;
+	}
+
+	roam_rx_ops = target_if_cm_get_roam_rx_ops(psoc);
+	if (!roam_rx_ops || !roam_rx_ops->roam_vendor_handoff_event) {
+		target_if_err("No valid roam rx ops");
+		ret = -EINVAL;
+		goto done;
+	}
+
+	roam_rx_ops->roam_vendor_handoff_event(psoc, vendor_handoff_params);
+
+done:
+	if (vendor_handoff_params)
+		qdf_mem_free(vendor_handoff_params);
+
+	return ret;
+}
+
+static QDF_STATUS
+target_if_register_roam_vendor_control_param_event(wmi_unified_t handle)
+{
+	QDF_STATUS ret;
+
+	ret = wmi_unified_register_event_handler(handle,
+			wmi_get_roam_vendor_control_param_event_id,
+			target_if_get_roam_vendor_control_param_event_handler,
+			WMI_RX_SERIALIZER_CTX);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		target_if_err("wmi event(%u) registration failed, ret: %d",
+			      wmi_get_roam_vendor_control_param_event_id, ret);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+static inline QDF_STATUS
+target_if_register_roam_vendor_control_param_event(wmi_unified_t handle)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 QDF_STATUS
 target_if_roam_offload_register_events(struct wlan_objmgr_psoc *psoc)
 {
@@ -630,21 +752,14 @@ target_if_roam_offload_register_events(struct wlan_objmgr_psoc *psoc)
 		target_if_err("wmi event registration failed, ret: %d", ret);
 		return QDF_STATUS_E_FAILURE;
 	}
-	ret = wmi_unified_register_event_handler(handle, wmi_roam_event_id,
-						 target_if_cm_roam_event,
-						 WMI_RX_SERIALIZER_CTX);
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		target_if_err("wmi event registration failed, ret: %d", ret);
-		return QDF_STATUS_E_FAILURE;
-	}
 
 	ret = wmi_unified_register_event_handler(handle,
-					wmi_roam_blacklist_event_id,
-					target_if_cm_btm_blacklist_event,
+					wmi_roam_denylist_event_id,
+					target_if_cm_btm_denylist_event,
 					WMI_RX_SERIALIZER_CTX);
 	if (QDF_IS_STATUS_ERROR(ret)) {
 		target_if_err("wmi event(%u) registration failed, ret: %d",
-			      wmi_roam_blacklist_event_id, ret);
+			      wmi_roam_denylist_event_id, ret);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -697,6 +812,8 @@ target_if_roam_offload_register_events(struct wlan_objmgr_psoc *psoc)
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	target_if_register_roam_vendor_control_param_event(handle);
+
 	ret = wmi_unified_register_event_handler(handle,
 				wmi_roam_frame_event_id,
 				target_if_roam_frame_event_handler,
@@ -709,3 +826,4 @@ target_if_roam_offload_register_events(struct wlan_objmgr_psoc *psoc)
 
 	return QDF_STATUS_SUCCESS;
 }
+#endif /* WLAN_FEATURE_ROAM_OFFLOAD */

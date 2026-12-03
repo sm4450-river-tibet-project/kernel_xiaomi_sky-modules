@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1415,7 +1415,7 @@ static void wlan_hdd_ready_to_extwow(void *cookie, bool is_success)
 
 	request = osif_request_get(cookie);
 	if (!request) {
-		hdd_err("Obselete request");
+		hdd_err("obsolete request");
 		return;
 	}
 	priv = osif_request_priv(request);
@@ -1768,11 +1768,13 @@ static int hdd_get_dwell_time_6g(struct wlan_objmgr_psoc *psoc,
 
 	if (strncmp(command, "GETDWELLTIME 6G MAX", 19) == 0) {
 		status = ucfg_scan_cfg_get_active_6g_dwelltime(psoc, &val);
+		hdd_debug("active 6g dwelltime:%d", val);
 		if (QDF_IS_STATUS_SUCCESS(status))
 			*len = scnprintf(extra, n, "GETDWELLTIME 6G MAX %u\n",
 					 val);
 	} else if (strncmp(command, "GETDWELLTIME PASSIVE 6G MAX", 27) == 0) {
 		status = ucfg_scan_cfg_get_passive_6g_dwelltime(psoc, &val);
+		hdd_debug("passive 6g dwelltime:%d", val);
 		if (QDF_IS_STATUS_SUCCESS(status))
 			*len = scnprintf(extra, n,
 					 "GETDWELLTIME PASSIVE 6G MAX %u\n",
@@ -1845,23 +1847,27 @@ static int hdd_get_dwell_time(struct wlan_objmgr_psoc *psoc, uint8_t *command,
 
 	if (strncmp(command, "GETDWELLTIME ACTIVE MAX", 23) == 0) {
 		ucfg_scan_cfg_get_active_dwelltime(psoc, &val);
+		hdd_debug("active max dwelltime:%d", val);
 		*len = scnprintf(extra, n, "GETDWELLTIME ACTIVE MAX %u\n", val);
 		return 0;
 	}
 	if (strncmp(command, "GETDWELLTIME PASSIVE MAX", 24) == 0) {
 		ucfg_scan_cfg_get_passive_dwelltime(psoc, &val);
+		hdd_debug("passive dwelltime:%d", val);
 		*len = scnprintf(extra, n, "GETDWELLTIME PASSIVE MAX %u\n",
 				 val);
 		return 0;
 	}
 	if (strncmp(command, "GETDWELLTIME 2G MAX", 19) == 0) {
 		ucfg_scan_cfg_get_active_2g_dwelltime(psoc, &val);
+		hdd_debug("active 2g dwelltime:%d", val);
 		*len = scnprintf(extra, n, "GETDWELLTIME 2G MAX %u\n",
 				 val);
 		return 0;
 	}
 	if (strncmp(command, "GETDWELLTIME", 12) == 0) {
 		ucfg_scan_cfg_get_active_dwelltime(psoc, &val);
+		hdd_debug("active dwelltime:%d", val);
 		*len = scnprintf(extra, n, "GETDWELLTIME %u\n", val);
 		return 0;
 	}
@@ -2722,10 +2728,8 @@ static int drv_cmd_set_roam_trigger(struct hdd_adapter *adapter,
 		goto exit;
 	}
 
-	lookup_threshold = abs(rssi);
-
 	if (!cfg_in_range(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD,
-			  lookup_threshold)) {
+			  rssi)) {
 		hdd_err("Neighbor lookup threshold value %d is out of range (Min: %d Max: %d)",
 			  lookup_threshold,
 			  cfg_min(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD),
@@ -2734,11 +2738,13 @@ static int drv_cmd_set_roam_trigger(struct hdd_adapter *adapter,
 		goto exit;
 	}
 
+	lookup_threshold = abs(rssi);
+
 	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
 		   TRACE_CODE_HDD_SETROAMTRIGGER_IOCTL,
 		   adapter->vdev_id, lookup_threshold);
 
-	hdd_debug("Received Command to Set Roam trigger (Neighbor lookup threshold) = %d",
+	hdd_debug("Set Roam trigger: Neighbor lookup threshold = %d",
 		  lookup_threshold);
 
 	status = sme_set_neighbor_lookup_rssi_threshold(hdd_ctx->mac_handle,
@@ -2801,8 +2807,18 @@ static int drv_cmd_set_roam_scan_period(struct hdd_adapter *adapter,
 	int ret = 0;
 	uint8_t *value = command;
 	uint8_t roam_scan_period = 0;
-	uint16_t empty_scan_refresh_period =
-		cfg_default(CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD);
+	uint16_t empty_scan_refresh_period;
+	bool flag = false, val = false;
+
+	ucfg_mlme_get_connection_roaming_ini_present(hdd_ctx->psoc, &val);
+	if (val) {
+		flag = true;
+		empty_scan_refresh_period =
+			cfg_default(CFG_ROAM_SCAN_FIRST_TIMER) * 1000;
+	} else {
+		empty_scan_refresh_period =
+			cfg_default(CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD);
+	}
 
 	/* input refresh period is in terms of seconds */
 
@@ -2816,14 +2832,20 @@ static int drv_cmd_set_roam_scan_period(struct hdd_adapter *adapter,
 		 * If the input value is greater than max value of datatype,
 		 * then also kstrtou8 fails
 		 */
-		hdd_err("kstrtou8 failed Input value may be out of range[%d - %d]",
-			(cfg_min(CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD) / 1000),
-			(cfg_max(CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD) / 1000));
+		if (flag)
+			hdd_err("kstrtou8 failed Input value may be out of range[%d - %d]",
+				cfg_min(CFG_ROAM_SCAN_FIRST_TIMER),
+				cfg_max(CFG_ROAM_SCAN_FIRST_TIMER));
+		else
+			hdd_err("kstrtou8 failed Input value may be out of range[%d - %d]",
+				(cfg_min(CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD) / 1000),
+				(cfg_max(CFG_LFR_EMPTY_SCAN_REFRESH_PERIOD) / 1000));
 		ret = -EINVAL;
 		goto exit;
 	}
 
-	if (!ucfg_mlme_validate_scan_period(roam_scan_period * 1000)) {
+	if (!ucfg_mlme_validate_scan_period(hdd_ctx->psoc,
+					    roam_scan_period * 1000)) {
 		ret = -EINVAL;
 		goto exit;
 	}
@@ -3030,36 +3052,6 @@ exit:
 	return ret;
 }
 
-#ifdef FEATURE_WLAN_APF
-static void hdd_enable_active_apf_mode(struct hdd_adapter *adapter,
-				       struct hdd_context *hdd_ctx)
-{
-	sme_enable_active_apf_mode_ind(
-				hdd_ctx->mac_handle, adapter->device_mode,
-				adapter->mac_addr.bytes, adapter->vdev_id);
-}
-
-static void hdd_disable_active_apf_mode(struct hdd_adapter *adapter,
-					struct hdd_context *hdd_ctx)
-{
-	sme_disable_active_apf_mode_ind(
-				hdd_ctx->mac_handle, adapter->device_mode,
-				adapter->mac_addr.bytes, adapter->vdev_id);
-}
-#else
-static inline void
-hdd_enable_active_apf_mode(struct hdd_adapter *adapter,
-			   struct hdd_context *hdd_ctx)
-{
-}
-
-static inline void
-hdd_disable_active_apf_mode(struct hdd_adapter *adapter,
-			    struct hdd_context *hdd_ctx)
-{
-}
-#endif
-
 static int drv_cmd_set_suspend_mode(struct hdd_adapter *adapter,
 				    struct hdd_context *hdd_ctx,
 				    uint8_t *command,
@@ -3091,11 +3083,6 @@ static int drv_cmd_set_suspend_mode(struct hdd_adapter *adapter,
 	}
 
 	hdd_debug("idle_monitor:%d", idle_monitor);
-	if (idle_monitor == 0)
-		hdd_disable_active_apf_mode(adapter, hdd_ctx);
-	else if (idle_monitor == 1)
-		hdd_enable_active_apf_mode(adapter, hdd_ctx);
-
 	status = ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
 							       idle_monitor);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -3253,6 +3240,59 @@ struct roam_ch_priv {
 	struct roam_scan_ch_resp roam_ch;
 };
 
+/**
+ * hdd_dump_roam_scan_ch_list() - Function to dump roam scan chan list content
+ * @chan_list: pointer to channel list received from FW via an event
+ * WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID
+ * @num_channels: Number of channels
+ *
+ * Return: none
+ */
+static void
+hdd_dump_roam_scan_ch_list(uint32_t *chan_list, uint16_t num_channels)
+{
+	uint8_t i, j;
+	uint8_t ch_cache_str[128] = {0};
+
+	/* print channel list after sorting in ascending order */
+	for (i = 0, j = 0; i < num_channels; i++) {
+		if (j < sizeof(ch_cache_str))
+			j += snprintf(ch_cache_str + j,
+				      sizeof(ch_cache_str) - j, " %d",
+				      chan_list[i]);
+		else
+			break;
+	}
+
+	hdd_debug("No of freq:%d, freq list : %s", num_channels, ch_cache_str);
+}
+
+/**
+ * hdd_sort_roam_scan_ch_list() - Function to sort roam scan channel list in
+ * ascending order before sending it to supplicant
+ * @chan_list: pointer to channel list received from FW via an event
+ * WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID
+ * @num_channels: Number of channels
+ *
+ * Return: none
+ */
+static void
+hdd_sort_roam_scan_ch_list(uint32_t *chan_list, uint16_t num_channels)
+{
+	uint8_t i, j, swap = 0;
+
+	for (i = 0; i < (num_channels - 1) &&
+	     i < WNI_CFG_VALID_CHANNEL_LIST_LEN; i++) {
+		for (j = 0; j < (num_channels - i - 1); j++) {
+			if (chan_list[j] > chan_list[j + 1]) {
+				swap = chan_list[j];
+				chan_list[j] = chan_list[j + 1];
+				chan_list[j + 1] = swap;
+			}
+		}
+	}
+}
+
 void hdd_get_roam_scan_ch_cb(hdd_handle_t hdd_handle,
 			     struct roam_scan_ch_resp *roam_ch,
 			     void *context)
@@ -3267,7 +3307,7 @@ void hdd_get_roam_scan_ch_cb(hdd_handle_t hdd_handle,
 		  roam_ch->vdev_id, roam_ch->command_resp);
 	/**
 	 * If command response is set in the response message, then it is
-	 * getroamscanchannels command response else this event is asyncronous
+	 * getroamscanchannels command response else this event is asynchronous
 	 * event raised by firmware.
 	 */
 	if (!roam_ch->command_resp) {
@@ -3281,6 +3321,10 @@ void hdd_get_roam_scan_ch_cb(hdd_handle_t hdd_handle,
 			return;
 
 		freq = (uint32_t *)event;
+		hdd_sort_roam_scan_ch_list(roam_ch->chan_list,
+					   roam_ch->num_channels);
+		hdd_dump_roam_scan_ch_list(roam_ch->chan_list,
+					   roam_ch->num_channels);
 		for (i = 0; i < roam_ch->num_channels &&
 		     i < WNI_CFG_VALID_CHANNEL_LIST_LEN; i++) {
 			freq[i] = roam_ch->chan_list[i];
@@ -3298,6 +3342,9 @@ void hdd_get_roam_scan_ch_cb(hdd_handle_t hdd_handle,
 		return;
 	}
 	priv = osif_request_priv(request);
+
+	hdd_sort_roam_scan_ch_list(roam_ch->chan_list, roam_ch->num_channels);
+	hdd_dump_roam_scan_ch_list(roam_ch->chan_list, roam_ch->num_channels);
 
 	priv->roam_ch.num_channels = roam_ch->num_channels;
 	for (i = 0; i < priv->roam_ch.num_channels &&
@@ -3670,6 +3717,8 @@ static int drv_cmd_get_scan_channel_time(struct hdd_adapter *adapter,
 	char extra[32];
 	uint8_t len = 0;
 
+	hdd_debug("vdev_id: %u, scan channel time: %u", adapter->vdev_id, val);
+
 	/* value is interms of msec */
 	len = scnprintf(extra, sizeof(extra), "%s %d",
 			"GETSCANCHANNELTIME", val);
@@ -3740,6 +3789,8 @@ static int drv_cmd_get_scan_home_time(struct hdd_adapter *adapter,
 						    adapter->vdev_id);
 	char extra[32];
 	uint8_t len = 0;
+
+	hdd_debug("vdev_id: %u, scan home time: %u", adapter->vdev_id, val);
 
 	/* value is interms of msec */
 	len = scnprintf(extra, sizeof(extra), "%s %d",
@@ -4283,47 +4334,6 @@ exit:
 	return ret;
 }
 
-static int drv_cmd_set_roam_scan_control(struct hdd_adapter *adapter,
-					 struct hdd_context *hdd_ctx,
-					 uint8_t *command,
-					 uint8_t command_len,
-					 struct hdd_priv_data *priv_data)
-{
-	int ret = 0;
-	uint8_t *value = command;
-	uint8_t roam_scan_control = 0;
-
-	/* Move pointer to ahead of SETROAMSCANCONTROL<delimiter> */
-	value = value + command_len + 1;
-
-	/* Convert the value from ascii to integer */
-	ret = kstrtou8(value, 10, &roam_scan_control);
-	if (ret < 0) {
-		/*
-		 * If the input value is greater than max value of datatype,
-		 * then also kstrtou8 fails
-		 */
-		hdd_err("kstrtou8 failed");
-		ret = -EINVAL;
-		goto exit;
-	}
-
-	hdd_debug("Received Command to Set roam scan control = %d",
-		  roam_scan_control);
-
-	if (0 != roam_scan_control) {
-		ret = 0; /* return success but ignore param value "true" */
-		goto exit;
-	}
-
-	sme_set_roam_scan_control(hdd_ctx->mac_handle,
-				  adapter->vdev_id,
-				  roam_scan_control);
-
-exit:
-	return ret;
-}
-
 static int drv_cmd_set_okc_mode(struct hdd_adapter *adapter,
 				struct hdd_context *hdd_ctx,
 				uint8_t *command,
@@ -4397,28 +4407,6 @@ static int drv_cmd_set_okc_mode(struct hdd_adapter *adapter,
 		hdd_err("set pmkid modes failed");
 	}
 exit:
-	return ret;
-}
-
-static int drv_cmd_get_roam_scan_control(struct hdd_adapter *adapter,
-					 struct hdd_context *hdd_ctx,
-					 uint8_t *command,
-					 uint8_t command_len,
-					 struct hdd_priv_data *priv_data)
-{
-	int ret = 0;
-	bool roam_scan_control = sme_get_roam_scan_control(hdd_ctx->mac_handle);
-	char extra[32];
-	uint8_t len = 0;
-
-	len = scnprintf(extra, sizeof(extra), "%s %d",
-			command, roam_scan_control);
-	len = QDF_MIN(priv_data->total_len, len + 1);
-	if (copy_to_user(priv_data->buf, &extra, len)) {
-		hdd_err("failed to copy data to user buffer");
-		ret = -EFAULT;
-	}
-
 	return ret;
 }
 
@@ -4547,11 +4535,16 @@ static int drv_cmd_miracast(struct hdd_adapter *adapter,
 	case MIRACAST_CONN_OPT_ENABLED:
 	case MIRACAST_CONN_OPT_DISABLED:
 		{
-			wma_cli_set_command(
-				adapter->vdev_id,
-				WMI_PDEV_PARAM_POWER_COLLAPSE_ENABLE,
-				(filter_type == MIRACAST_CONN_OPT_ENABLED ?
-				 0 : 1), PDEV_CMD);
+			bool is_imps_enabled = true;
+
+			ucfg_mlme_is_imps_enabled(hdd_ctx->psoc,
+						  &is_imps_enabled);
+			if (!is_imps_enabled)
+				return 0;
+			hdd_set_idle_ps_config(
+				hdd_ctx,
+				filter_type ==
+				MIRACAST_CONN_OPT_ENABLED ? false : true);
 			return 0;
 		}
 	default:
@@ -4562,6 +4555,9 @@ static int drv_cmd_miracast(struct hdd_adapter *adapter,
 
 	/* Filtertype value should be either 0-Disabled, 1-Source, 2-sink */
 	hdd_ctx->miracast_value = filter_type;
+	ucfg_mlme_set_vdev_traffic_low_latency(hdd_ctx->psoc, adapter->vdev_id,
+					       filter_type !=
+					       MIRACAST_DISABLED);
 
 	ret_status = sme_set_miracast(hdd_ctx->mac_handle, filter_type);
 	if (QDF_STATUS_SUCCESS != ret_status) {
@@ -5300,8 +5296,10 @@ static int drv_cmd_tdls_off_channel(struct hdd_adapter *adapter,
 		return -EINVAL;
 
 	ch_freq = wlan_reg_legacy_chan_to_freq(hdd_ctx->pdev, channel);
-	reg_state = wlan_reg_get_channel_state_for_freq(hdd_ctx->pdev,
-							ch_freq);
+	reg_state = wlan_reg_get_channel_state_for_pwrmode(
+							hdd_ctx->pdev,
+							ch_freq,
+							REG_CURRENT_PWR_MODE);
 
 	if (reg_state == CHANNEL_STATE_DFS ||
 		reg_state == CHANNEL_STATE_DISABLE ||
@@ -5648,7 +5646,7 @@ static int hdd_parse_setantennamode_command(const uint8_t *value)
 /**
  * hdd_is_supported_chain_mask_2x2() - Verify if supported chain
  * mask is 2x2 mode
- * @hdd_ctx: Pointer to hdd contex
+ * @hdd_ctx: Pointer to hdd context
  *
  * Return: true if supported chain mask 2x2 else false
  */
@@ -5673,7 +5671,7 @@ static bool hdd_is_supported_chain_mask_2x2(struct hdd_context *hdd_ctx)
 /**
  * hdd_is_supported_chain_mask_1x1() - Verify if the supported
  * chain mask is 1x1
- * @hdd_ctx: Pointer to hdd contex
+ * @hdd_ctx: Pointer to hdd context
  *
  * Return: true if supported chain mask 1x1 else false
  */
@@ -5757,7 +5755,7 @@ wlan_hdd_soc_set_antenna_mode_cb(enum set_antenna_mode_status status,
 
 	request = osif_request_get(context);
 	if (!request) {
-		hdd_err("obselete request");
+		hdd_err("obsolete request");
 		return;
 	}
 
@@ -6169,15 +6167,12 @@ static int drv_cmd_set_channel_switch(struct hdd_adapter *adapter,
 		return status;
 	}
 
-	if ((chan_bw != 20) && (chan_bw != 40) && (chan_bw != 80) &&
-	    (chan_bw != 160)) {
+	if ((chan_bw != 20) && (chan_bw != 40) && (chan_bw != 80)) {
 		hdd_err("BW %d is not allowed for CHANNEL_SWITCH", chan_bw);
 		return -EINVAL;
 	}
 
-	if (chan_bw == 160)
-		width = CH_WIDTH_160MHZ;
-	else if (chan_bw == 80)
+	if (chan_bw == 80)
 		width = CH_WIDTH_80MHZ;
 	else if (chan_bw == 40)
 		width = CH_WIDTH_40MHZ;
@@ -6193,7 +6188,7 @@ static int drv_cmd_set_channel_switch(struct hdd_adapter *adapter,
 		chan_number = wlan_reg_legacy_chan_to_freq(hdd_ctx->pdev,
 							   chan_number);
 
-	status = hdd_softap_set_channel_change(dev, chan_number, width, false);
+	status = hdd_softap_set_channel_change(dev, chan_number, width, true);
 	if (status) {
 		hdd_err("Set channel change fail");
 		return status;
@@ -6318,36 +6313,6 @@ static void disconnect_sta_and_restart_sap(struct hdd_context *hdd_ctx,
 }
 
 /**
- * hdd_check_chan_and_fill_freq() - to validate chan and convert into freq
- * @pdev: The physical dev to cache the channels for
- * @in_chan: input as channel number or freq
- * @freq: frequency for input in_chan (output parameter)
- *
- * This function checks input "in_chan" is channel number, if yes then fills
- * appropriate frequency into "freq" out param. If the "in_param" is greater
- * than MAX_5GHZ_CHANNEL then gets the valid frequencies for legacy channels
- * else get the valid channel for 6Ghz frequency.
- *
- * Return: true if "in_chan" is valid channel/frequency; false otherwise
- */
-static bool hdd_check_chan_and_fill_freq(struct wlan_objmgr_pdev *pdev,
-					 uint32_t *in_chan, qdf_freq_t *freq)
-{
-	if (IS_CHANNEL_VALID(*in_chan)) {
-		*freq = wlan_reg_legacy_chan_to_freq(pdev, *in_chan);
-	} else if (WLAN_REG_IS_24GHZ_CH_FREQ(*in_chan) ||
-		   WLAN_REG_IS_5GHZ_CH_FREQ(*in_chan) ||
-		   WLAN_REG_IS_6GHZ_CHAN_FREQ(*in_chan)) {
-		*freq = *in_chan;
-		*in_chan = wlan_reg_freq_to_chan(pdev, *in_chan);
-	} else {
-		return false;
-	}
-
-	return true;
-}
-
-/**
  * hdd_parse_disable_chan_cmd() - Parse the channel list received
  * in command.
  * @adapter: pointer to hdd adapter
@@ -6356,13 +6321,11 @@ static bool hdd_check_chan_and_fill_freq(struct wlan_objmgr_pdev *pdev,
  * This function parses the channel list received in the command.
  * command should be a string having format
  * SET_DISABLE_CHANNEL_LIST <num of channels>
- * <channels separated by spaces>/<frequency separated by spaces>
- * If this command has frequency as input, this function first converts into
- * equivalent channel.
- * If the command comes multiple times then the channels received in the
- * command or channels converted from frequency will be compared with the
- * channels cached in the first command, if the channel list matches with
- * the cached channels, it returns success otherwise returns failure.
+ * <channels separated by spaces>.
+ * If the command comes multiple times than this function will compare
+ * the channels received in the command with the channels cached in the
+ * first command, if the channel list matches with the cached channels,
+ * it returns success otherwise returns failure.
  *
  * Return: 0 on success, Error code on failure
  */
@@ -6374,7 +6337,6 @@ static int hdd_parse_disable_chan_cmd(struct hdd_adapter *adapter, uint8_t *ptr)
 	int j, i, temp_int, ret = 0, num_channels;
 	qdf_freq_t *chan_freq_list = NULL;
 	bool is_command_repeated = false;
-	qdf_freq_t freq = 0;
 
 	if (!hdd_ctx) {
 		hdd_err("HDD Context is NULL");
@@ -6474,16 +6436,15 @@ static int hdd_parse_disable_chan_cmd(struct hdd_adapter *adapter, uint8_t *ptr)
 			goto parse_failed;
 		}
 
-		if (!hdd_check_chan_and_fill_freq(hdd_ctx->pdev, &temp_int,
-						  &freq)) {
+		if (!IS_CHANNEL_VALID(temp_int)) {
 			hdd_err("Invalid channel number received");
 			ret = -EINVAL;
 			goto parse_failed;
 		}
 
-		hdd_debug("channel[%d] = %d Frequency[%d] = %d", j, temp_int,
-			  j, freq);
-		chan_freq_list[j] = freq;
+		hdd_debug("channel[%d] = %d", j, temp_int);
+		chan_freq_list[j] = wlan_reg_legacy_chan_to_freq(hdd_ctx->pdev,
+								 temp_int);
 	}
 
 	/*extra arguments check*/
@@ -6503,7 +6464,7 @@ static int hdd_parse_disable_chan_cmd(struct hdd_adapter *adapter, uint8_t *ptr)
 	 * If command is received first time, cache the channels to
 	 * be disabled else compare the channels received in the
 	 * command with the cached channels, if channel list matches
-	 * return success otherewise return failure.
+	 * return success otherwise return failure.
 	 */
 	if (!is_command_repeated) {
 		for (j = 0; j < num_channels; j++)
@@ -6943,9 +6904,7 @@ static const struct hdd_drv_cmd hdd_drv_cmds[] = {
 	{"SETFASTROAM",               drv_cmd_set_fast_roam, true},
 	{"SETFASTTRANSITION",         drv_cmd_set_fast_transition, true},
 	{"FASTREASSOC",               drv_cmd_fast_reassoc, true},
-	{"SETROAMSCANCONTROL",        drv_cmd_set_roam_scan_control, true},
 	{"SETOKCMODE",                drv_cmd_set_okc_mode, true},
-	{"GETROAMSCANCONTROL",        drv_cmd_get_roam_scan_control, false},
 	{"BTCOEXMODE",                drv_cmd_bt_coex_mode, true},
 	{"SCAN-ACTIVE",               drv_cmd_scan_active, false},
 	{"SCAN-PASSIVE",              drv_cmd_scan_passive, false},

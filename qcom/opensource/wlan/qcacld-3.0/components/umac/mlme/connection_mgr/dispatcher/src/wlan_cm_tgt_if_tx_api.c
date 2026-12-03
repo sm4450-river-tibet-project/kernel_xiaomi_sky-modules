@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -29,8 +29,6 @@
 #include "wlan_cm_tgt_if_tx_api.h"
 #include "wlan_mlme_public_struct.h"
 #include "wma.h"
-#include "wlan_cm_roam_api.h"
-#include "target_if.h"
 
 static inline
 struct wlan_cm_roam_tx_ops *wlan_cm_roam_get_tx_ops_from_vdev(
@@ -209,127 +207,70 @@ QDF_STATUS wlan_cm_tgt_send_roam_rt_stats_config(struct wlan_objmgr_psoc *psoc,
 	return status;
 }
 
-QDF_STATUS wlan_cm_tgt_send_roam_ho_delay_config(struct wlan_objmgr_psoc *psoc,
-						 uint8_t vdev_id,
-						 uint16_t roam_ho_delay)
+#ifdef FEATURE_RX_LINKSPEED_ROAM_TRIGGER
+QDF_STATUS wlan_cm_tgt_send_roam_linkspeed_state(struct wlan_objmgr_psoc *psoc,
+						 struct roam_disable_cfg *req)
 {
 	QDF_STATUS status;
 	struct wlan_cm_roam_tx_ops *roam_tx_ops;
 	struct wlan_objmgr_vdev *vdev;
 
-	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, req->vdev_id,
 						    WLAN_MLME_NB_ID);
 	if (!vdev)
 		return QDF_STATUS_E_INVAL;
 
 	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
-	if (!roam_tx_ops || !roam_tx_ops->send_roam_ho_delay_config) {
-		mlme_err("vdev %d send_roam_ho_delay_config is NULL", vdev_id);
+	if (!roam_tx_ops || !roam_tx_ops->send_roam_linkspeed_state) {
+		mlme_err("vdev %d send_roam_linkspeed_state is NULL",
+			 req->vdev_id);
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 		return QDF_STATUS_E_INVAL;
 	}
 
-	status = roam_tx_ops->send_roam_ho_delay_config(vdev, vdev_id,
-							roam_ho_delay);
+	status = roam_tx_ops->send_roam_linkspeed_state(vdev,
+							req->vdev_id, req->cfg);
 	if (QDF_IS_STATUS_ERROR(status))
-		mlme_debug("vdev %d fail to send roam HO delay config",
-			   vdev_id);
+		mlme_debug("vdev %d fail to send roam linkspeed state",
+			   req->vdev_id);
 
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 
 	return status;
 }
+#endif
+#endif
 
+#ifdef WLAN_VENDOR_HANDOFF_CONTROL
 QDF_STATUS
-wlan_cm_tgt_exclude_rm_partial_scan_freq(struct wlan_objmgr_psoc *psoc,
-					 uint8_t vdev_id,
-					 uint8_t exclude_rm_partial_scan_freq)
+wlan_cm_tgt_send_roam_vendor_handoff_config(struct wlan_objmgr_psoc *psoc,
+					    struct vendor_handoff_cfg *req)
 {
 	QDF_STATUS status;
 	struct wlan_cm_roam_tx_ops *roam_tx_ops;
 	struct wlan_objmgr_vdev *vdev;
 
-	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, req->vdev_id,
 						    WLAN_MLME_NB_ID);
 	if (!vdev)
 		return QDF_STATUS_E_INVAL;
 
 	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
-	if (!roam_tx_ops || !roam_tx_ops->send_exclude_rm_partial_scan_freq) {
-		mlme_err("vdev %d send_exclude_rm_partial_scan_freq is NULL",
-			 vdev_id);
+	if (!roam_tx_ops || !roam_tx_ops->send_roam_vendor_handoff_config) {
+		mlme_err("vdev %d send_roam_vendor_handoff_config is NULL",
+			 req->vdev_id);
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 		return QDF_STATUS_E_INVAL;
 	}
 
-	status = roam_tx_ops->send_exclude_rm_partial_scan_freq(
-					vdev, exclude_rm_partial_scan_freq);
+	status = roam_tx_ops->send_roam_vendor_handoff_config(vdev,
+							      req->vdev_id,
+							      req->param_id);
 	if (QDF_IS_STATUS_ERROR(status))
-		mlme_debug("vdev %d fail to exclude roam partial scan freq",
-			   vdev_id);
+		mlme_debug("vdev %d fail to send roam vendor handoff config",
+			   req->vdev_id);
 
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-
-	return status;
-}
-
-QDF_STATUS wlan_cm_tgt_send_roam_full_scan_6ghz_on_disc(
-					struct wlan_objmgr_psoc *psoc,
-					uint8_t vdev_id,
-					uint8_t roam_full_scan_6ghz_on_disc)
-{
-	QDF_STATUS status;
-	struct wlan_cm_roam_tx_ops *roam_tx_ops;
-	struct wlan_objmgr_vdev *vdev;
-
-	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
-						    WLAN_MLME_NB_ID);
-	if (!vdev)
-		return QDF_STATUS_E_INVAL;
-
-	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
-	if (!roam_tx_ops || !roam_tx_ops->send_roam_full_scan_6ghz_on_disc) {
-		mlme_err("vdev %d send_roam_full_scan_6ghz_on_disc is NULL",
-			 vdev_id);
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	status = roam_tx_ops->send_roam_full_scan_6ghz_on_disc(
-					vdev, roam_full_scan_6ghz_on_disc);
-	if (QDF_IS_STATUS_ERROR(status))
-		mlme_debug("vdev %d fail to send inclusion of 6 GHz channels",
-			   vdev_id);
-
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-
-	return status;
-}
-
-QDF_STATUS
-wlan_cm_tgt_send_roam_scan_offload_rssi_params(
-		struct wlan_objmgr_vdev *vdev,
-		struct wlan_roam_offload_scan_rssi_params *roam_rssi_params)
-{
-	QDF_STATUS status;
-	uint8_t vdev_id;
-	struct wlan_cm_roam_tx_ops *roam_tx_ops;
-
-	vdev_id = wlan_vdev_get_id(vdev);
-
-	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
-	if (!roam_tx_ops || !roam_tx_ops->send_roam_scan_offload_rssi_params) {
-		mlme_err("vdev %d send_roam_scan_offload_rssi_params is NULL",
-			 vdev_id);
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	status = roam_tx_ops->send_roam_scan_offload_rssi_params(
-						vdev, roam_rssi_params);
-	if (QDF_IS_STATUS_ERROR(status))
-		mlme_debug("vdev %d fail to send roam scan offload RSSI params",
-			   vdev_id);
 
 	return status;
 }
@@ -487,37 +428,6 @@ QDF_STATUS wlan_cm_tgt_send_roam_update_req(struct wlan_objmgr_psoc *psoc,
 	return status;
 }
 
-QDF_STATUS
-wlan_cm_tgt_send_roam_freqs(struct wlan_objmgr_psoc *psoc,
-			    uint8_t vdev_id,
-			    struct wlan_roam_scan_channel_list *req)
-{
-	QDF_STATUS status;
-	struct wlan_cm_roam_tx_ops *roam_tx_ops;
-	struct wlan_objmgr_vdev *vdev;
-
-	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
-						    WLAN_MLME_NB_ID);
-	if (!vdev)
-		return QDF_STATUS_E_INVAL;
-
-	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
-	if (!roam_tx_ops || !roam_tx_ops->send_roam_frequencies) {
-		mlme_err("CM_RSO: vdev %d send_roam_frequencies is NULL",
-			 vdev_id);
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	status = roam_tx_ops->send_roam_frequencies(vdev, req);
-	if (QDF_IS_STATUS_ERROR(status))
-		mlme_err("CM_RSO: vdev %d fail to send roam freqs", vdev_id);
-
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-
-	return status;
-}
-
 QDF_STATUS wlan_cm_tgt_send_roam_abort_req(struct wlan_objmgr_psoc *psoc,
 					   uint8_t vdev_id)
 {
@@ -605,15 +515,16 @@ QDF_STATUS wlan_cm_tgt_send_roam_triggers(struct wlan_objmgr_psoc *psoc,
 
 	return status;
 }
+#endif
 
-QDF_STATUS wlan_cm_tgt_send_idle_params(struct wlan_objmgr_psoc *psoc,
-					uint8_t vdev_id,
-					struct wlan_roam_idle_params *params)
+#ifdef WLAN_FEATURE_11BE_MLO
+QDF_STATUS wlan_cm_tgt_send_roam_mlo_config(struct wlan_objmgr_psoc *psoc,
+					    uint8_t vdev_id,
+					    struct wlan_roam_mlo_config *req)
 {
+	QDF_STATUS status;
 	struct wlan_cm_roam_tx_ops *roam_tx_ops;
 	struct wlan_objmgr_vdev *vdev;
-	struct wmi_unified *wmi_handle;
-	QDF_STATUS status;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
 						    WLAN_MLME_NB_ID);
@@ -621,28 +532,20 @@ QDF_STATUS wlan_cm_tgt_send_idle_params(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 
 	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
-	if (!roam_tx_ops || !roam_tx_ops->send_roam_idle_trigger) {
-		mlme_err("CM_RSO: vdev %d send_roam_idle_trigger is NULL",
+	if (!roam_tx_ops || !roam_tx_ops->send_roam_mlo_config) {
+		mlme_err("CM_RSO: vdev %d send_roam_mlo_config is NULL",
 			 vdev_id);
-		status = QDF_STATUS_E_INVAL;
-		goto release_ref;
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+		return QDF_STATUS_E_INVAL;
 	}
 
-	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
-	if (!wmi_handle) {
-		mlme_debug("Invalid WMI handle");
-		status = QDF_STATUS_E_INVAL;
-		goto release_ref;
-	}
-
-	status = roam_tx_ops->send_roam_idle_trigger(wmi_handle,
-						     ROAM_SCAN_OFFLOAD_UPDATE_CFG,
-						     params);
+	status = roam_tx_ops->send_roam_mlo_config(vdev, req);
 	if (QDF_IS_STATUS_ERROR(status))
-		mlme_err("CM_RSO: vdev %d failed to send idle params", vdev_id);
+		mlme_err("CM_RSO: vdev %d fail to send roam mlo config",
+			 vdev_id);
 
-release_ref:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+
 	return status;
 }
 #endif

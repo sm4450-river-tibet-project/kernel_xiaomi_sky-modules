@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -57,7 +57,8 @@ static void wlan_hdd_get_channel_info(struct hdd_context *hdd_ctx,
 	chan_info->band_center_freq2 = 0;
 	chan_info->info = 0;
 	if (CHANNEL_STATE_DFS ==
-	    wlan_reg_get_channel_state_for_freq(hdd_ctx->pdev, chan_freq))
+	    wlan_reg_get_channel_state_for_pwrmode(hdd_ctx->pdev, chan_freq,
+						   REG_CURRENT_PWR_MODE))
 		WMI_SET_CHANNEL_FLAG(chan_info,
 				     WMI_CHAN_FLAG_DFS);
 	hdd_update_channel_bw_info(hdd_ctx, chan_freq,
@@ -436,7 +437,7 @@ void hdd_lpass_notify_start(struct hdd_context *hdd_ctx,
 
 void hdd_lpass_notify_stop(struct hdd_context *hdd_ctx)
 {
-	hdd_debug("Sending Lpass stop notifcation");
+	hdd_debug("Sending Lpass stop notification");
 	wlan_hdd_send_status_pkg(NULL, NULL, 0, 0);
 }
 

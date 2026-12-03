@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021, 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -176,7 +176,9 @@ typedef int (*__qdf_os_intr)(void *);
 typedef dma_addr_t __qdf_dma_addr_t;
 typedef size_t __qdf_dma_size_t;
 typedef dma_addr_t __qdf_dma_context_t;
+typedef struct napi_struct __qdf_napi_struct;
 typedef struct net_device *__qdf_netdev_t;
+typedef struct net_device_stats __qdf_net_dev_stats;
 typedef struct cpumask __qdf_cpu_mask;
 typedef __le16 __qdf_le16_t;
 typedef __le32 __qdf_le32_t;
@@ -248,6 +250,7 @@ enum qdf_bus_type {
  * @drv: Pointer to driver
  * @drv_hdl: Pointer to driver handle
  * @drv_name: Pointer to driver name
+ * @cnss_pdev: Pointer to platform device
  * @irq: IRQ
  * @dev: Pointer to device
  * @res: QDF resource
@@ -262,6 +265,7 @@ struct __qdf_device {
 	void *drv;
 	void *drv_hdl;
 	char *drv_name;
+	void *cnss_pdev;
 	int irq;
 	struct device *dev;
 	__qdf_resource_t res;

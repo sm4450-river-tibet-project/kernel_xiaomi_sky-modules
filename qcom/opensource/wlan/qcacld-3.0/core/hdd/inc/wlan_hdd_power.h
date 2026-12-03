@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012, 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -374,25 +374,6 @@ void hdd_disable_ns_offload(struct hdd_adapter *adapter,
  */
 void hdd_ipv6_notifier_work_queue(struct work_struct *work);
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
-/**
- * wlan_hdd_cfg80211_get_txpower() - cfg80211 get power handler function
- * @wiphy: Pointer to wiphy structure.
- * @wdev: Pointer to wireless_dev structure.
- * @link_id: Link index
- * @dbm: dbm
- *
- * This is the cfg80211 get txpower handler function which invokes
- * the internal function @__wlan_hdd_cfg80211_get_txpower with
- * SSR protection.
- *
- * Return: 0 for success, error number on failure.
- */
-int wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
-				  struct wireless_dev *wdev,
-				  unsigned int link_id,
-				  int *dbm);
-#else
 /**
  * wlan_hdd_cfg80211_get_txpower() - cfg80211 get power handler function
  * @wiphy: Pointer to wiphy structure.
@@ -408,7 +389,6 @@ int wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
 int wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
 				  struct wireless_dev *wdev,
 				  int *dbm);
-#endif
 
 /**
  * wlan_hdd_cfg80211_set_txpower() - set TX power
@@ -559,7 +539,7 @@ void wlan_hdd_inc_suspend_stats(struct hdd_context *hdd_ctx,
 /*
  * Unit-test suspend/resume is a testing feature that allows putting firmware
  * into WoW suspend irrespective of Apps suspend status. It emulates the chain
- * of events that occur durring normal system-level suspend/resume, such as
+ * of events that occur during normal system-level suspend/resume, such as
  * initiating all of the suspend/resume stages in the correct order, and
  * enabling/disabling appropriate copy engine irqs.
  */
@@ -639,25 +619,6 @@ static inline void wlan_hdd_rx_thread_resume(struct hdd_context *hdd_ctx) {}
 static inline int wlan_hdd_rx_thread_suspend(struct hdd_context *hdd_ctx)
 {
 	return 0;
-}
-#endif
-
-#ifdef FEATURE_WLAN_FULL_POWER_DOWN_SUPPORT
-/**
- * wlan_hdd_is_full_power_down_enable()- Check wlan full power down
- * @hdd_ctx: HDD context
- *
- * check whether the wlan full power down is enabled or not.
- *
- * Return: true if wlan full power enabled else false
- */
-bool
-wlan_hdd_is_full_power_down_enable(struct hdd_context *hdd_ctx);
-#else
-static inline bool
-wlan_hdd_is_full_power_down_enable(struct hdd_context *hdd_ctx)
-{
-	return false;
 }
 #endif
 

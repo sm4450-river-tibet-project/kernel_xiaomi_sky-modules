@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -56,8 +56,7 @@
 #if (defined(QCA_WIFI_QCA8074) || defined(QCA_WIFI_QCA6290) || \
 	defined(QCA_WIFI_QCA6018) || defined(QCA_WIFI_QCA5018) || \
 	defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_QCA5332) || \
-	defined(QCA_WIFI_QCA9574)) && !defined(QCA_WIFI_SUPPORT_SRNG) && \
-	!defined(QCA_WIFI_WCN6450)
+	defined(QCA_WIFI_QCA9574)) && !defined(QCA_WIFI_SUPPORT_SRNG)
 #define QCA_WIFI_SUPPORT_SRNG
 #endif
 
@@ -886,6 +885,34 @@ static struct service_to_pipe target_service_to_ce_map_qcn9000[] = {
 };
 #endif
 
+#if (defined(QCA_WIFI_QCA5332))
+static struct service_to_pipe target_service_to_ce_map_qca5332[] = {
+	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_VO_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_BK_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_BK_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_BE_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_BE_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_VI_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_VI_SVC, PIPEDIR_IN, 2, },
+	{ WMI_CONTROL_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_CONTROL_SVC, PIPEDIR_IN, 2, },
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_OUT, 0, },
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_IN, 1, },
+	{ HTC_RAW_STREAMS_SVC, PIPEDIR_OUT, 0},
+	{ HTC_RAW_STREAMS_SVC, PIPEDIR_IN, 1 },
+	{ HTT_DATA_MSG_SVC, PIPEDIR_OUT, 4, },
+	{ HTT_DATA_MSG_SVC, PIPEDIR_IN, 1, },
+	{ PACKET_LOG_SVC, PIPEDIR_IN, 5, },
+	{ WMI_CONTROL_DIAG_SVC, PIPEDIR_IN, 9, },
+	/* (Additions here) */
+	{ 0, 0, 0, },
+};
+#else
+static struct service_to_pipe target_service_to_ce_map_qca5332[] = {
+};
+#endif
+
 #if (defined(QCA_WIFI_QCN9224))
 static struct service_to_pipe target_service_to_ce_map_qcn9224[] = {
 	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
@@ -908,12 +935,13 @@ static struct service_to_pipe target_service_to_ce_map_qcn9224[] = {
 	{ WMI_CONTROL_SVC_WMAC1, PIPEDIR_IN, 2, },
 	{ PACKET_LOG_SVC, PIPEDIR_IN, 5, },
 	{ WMI_CONTROL_DIAG_SVC, PIPEDIR_IN, 14, },
+	{ WMI_CONTROL_DBR_SVC, PIPEDIR_IN, 14, },
 	/* (Additions here) */
 	{ 0, 0, 0, },
 };
 #endif
 
-#if (defined(QCA_WIFI_QCA5018))
+#if defined(QCA_WIFI_QCA5018) || defined(QCA_WIFI_QCN9160)
 static struct service_to_pipe target_service_to_ce_map_qca5018[] = {
 	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
 	{ WMI_DATA_VO_SVC, PIPEDIR_IN, 2, },
@@ -1105,48 +1133,26 @@ static struct service_to_pipe target_service_to_ce_map_kiwi[] = {
 	{ WMI_DATA_VI_SVC, PIPEDIR_IN, 2, },
 	{ WMI_CONTROL_SVC, PIPEDIR_OUT, 3, },
 	{ WMI_CONTROL_SVC, PIPEDIR_IN, 2, },
+#ifdef FEATURE_XPAN
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_OUT, 4, },
+#else
 	{ HTC_CTRL_RSVD_SVC, PIPEDIR_OUT, 0, },
+#endif
 	{ HTC_CTRL_RSVD_SVC, PIPEDIR_IN, 2, },
 	{ HTT_DATA_MSG_SVC, PIPEDIR_OUT, 4, },
 	{ HTT_DATA_MSG_SVC, PIPEDIR_IN, 1, },
 #ifdef WLAN_FEATURE_WMI_DIAG_OVER_CE7
 	{ WMI_CONTROL_DIAG_SVC, PIPEDIR_IN, 7, },
+#endif
+#ifdef FEATURE_XPAN
+	{ LPASS_DATA_MSG_SVC, PIPEDIR_OUT, 0, },
+	{ LPASS_DATA_MSG_SVC, PIPEDIR_IN, 5, },
 #endif
 	/* (Additions here) */
 	{ 0, 0, 0, },
 };
 #else
 static struct service_to_pipe target_service_to_ce_map_kiwi[] = {
-};
-#endif
-
-#ifdef QCA_WIFI_WCN6450
-static struct service_to_pipe target_service_to_ce_map_wcn6450[] = {
-	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
-	{ WMI_DATA_VO_SVC, PIPEDIR_IN, 2, },
-	{ WMI_DATA_BK_SVC, PIPEDIR_OUT, 3, },
-	{ WMI_DATA_BK_SVC, PIPEDIR_IN, 2, },
-	{ WMI_DATA_BE_SVC, PIPEDIR_OUT, 3, },
-	{ WMI_DATA_BE_SVC, PIPEDIR_IN, 2, },
-	{ WMI_DATA_VI_SVC, PIPEDIR_OUT, 3, },
-	{ WMI_DATA_VI_SVC, PIPEDIR_IN, 2, },
-	{ WMI_CONTROL_SVC, PIPEDIR_OUT, 3, },
-	{ WMI_CONTROL_SVC, PIPEDIR_IN, 2, },
-	{ HTC_CTRL_RSVD_SVC, PIPEDIR_OUT, 0, },
-	{ HTC_CTRL_RSVD_SVC, PIPEDIR_IN, 2, },
-	{ HTT_DATA_MSG_SVC, PIPEDIR_OUT, 4, },
-	{ HTT_DATA2_MSG_SVC, PIPEDIR_OUT, 5, },
-	{ HTT_DATA_MSG_SVC, PIPEDIR_IN, 1, },
-	{ HTT_DATA2_MSG_SVC, PIPEDIR_IN, 10, },
-	{ HTT_DATA3_MSG_SVC, PIPEDIR_IN, 11, },
-#ifdef WLAN_FEATURE_WMI_DIAG_OVER_CE7
-	{ WMI_CONTROL_DIAG_SVC, PIPEDIR_IN, 7, },
-#endif
-	/* (Additions here) */
-	{ 0, 0, 0, },
-};
-#else
-static struct service_to_pipe target_service_to_ce_map_wcn6450[] = {
 };
 #endif
 
@@ -1360,7 +1366,6 @@ static void hif_select_service_to_pipe_map(struct hif_softc *scn,
 			break;
 		case TARGET_TYPE_AR900B:
 		case TARGET_TYPE_QCA9984:
-		case TARGET_TYPE_IPQ4019:
 		case TARGET_TYPE_QCA9888:
 		case TARGET_TYPE_AR9888:
 		case TARGET_TYPE_AR9888V2:
@@ -1389,14 +1394,10 @@ static void hif_select_service_to_pipe_map(struct hif_softc *scn,
 				sizeof(target_service_to_ce_map_qca6750);
 			break;
 		case TARGET_TYPE_KIWI:
+		case TARGET_TYPE_MANGO:
 			*tgt_svc_map_to_use = target_service_to_ce_map_kiwi;
 			*sz_tgt_svc_map_to_use =
 				sizeof(target_service_to_ce_map_kiwi);
-			break;
-		case TARGET_TYPE_WCN6450:
-			*tgt_svc_map_to_use = target_service_to_ce_map_wcn6450;
-			*sz_tgt_svc_map_to_use =
-				 sizeof(target_service_to_ce_map_wcn6450);
 			break;
 		case TARGET_TYPE_QCA8074:
 			*tgt_svc_map_to_use = target_service_to_ce_map_qca8074;
@@ -1431,8 +1432,14 @@ static void hif_select_service_to_pipe_map(struct hif_softc *scn,
 			hif_select_ce_map_qcn9224(tgt_svc_map_to_use,
 						  sz_tgt_svc_map_to_use);
 			break;
+		case TARGET_TYPE_QCA5332:
+			*tgt_svc_map_to_use = target_service_to_ce_map_qca5332;
+			*sz_tgt_svc_map_to_use =
+				sizeof(target_service_to_ce_map_qca5332);
+			break;
 		case TARGET_TYPE_QCA5018:
 		case TARGET_TYPE_QCN6122:
+		case TARGET_TYPE_QCN9160:
 			*tgt_svc_map_to_use =
 				target_service_to_ce_map_qca5018;
 			*sz_tgt_svc_map_to_use =
@@ -1445,7 +1452,6 @@ static void hif_select_service_to_pipe_map(struct hif_softc *scn,
 					sizeof(struct service_to_pipe);
 }
 
-#ifndef QCA_WIFI_WCN6450
 /**
  * ce_mark_datapath() - marks the ce_state->htt_rx_data accordingly
  * @ce_state : pointer to the state context of the CE
@@ -1486,35 +1492,43 @@ static bool ce_mark_datapath(struct CE_state *ce_state)
 	}
 	return rc;
 }
-#else
-static bool ce_mark_datapath(struct CE_state *ce_state)
+
+/**
+ * hif_get_max_wmi_ep() - Get max WMI EPs configured in target svc map
+ * @hif_ctx: hif opaque handle
+ *
+ * Description:
+ *   Gets number of WMI EPs configured in target svc map. Since EP map
+ *   include IN and OUT direction pipes, count only OUT pipes to get EPs
+ *   configured for WMI service.
+ *
+ * Return:
+ *  uint8_t: count for WMI eps in target svc map
+ */
+uint8_t hif_get_max_wmi_ep(struct hif_opaque_softc *hif_ctx)
 {
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
 	struct service_to_pipe *svc_map;
 	uint32_t map_sz, map_len;
-	int i;
+	int    i;
+	uint8_t   wmi_ep_count = 0;
 
-	if (ce_state) {
-		hif_select_service_to_pipe_map(ce_state->scn, &svc_map,
-					       &map_sz);
+	hif_select_service_to_pipe_map(scn, &svc_map,
+				       &map_sz);
+	map_len = map_sz / sizeof(struct service_to_pipe);
 
-		map_len = map_sz / sizeof(struct service_to_pipe);
-		for (i = 0; i < map_len; i++) {
-			if ((svc_map[i].pipenum == ce_state->id) &&
-			    ((svc_map[i].service_id == HTT_DATA_MSG_SVC)  ||
-			     (svc_map[i].service_id == HTT_DATA2_MSG_SVC) ||
-			     (svc_map[i].service_id == HTT_DATA3_MSG_SVC)) &&
-			    (svc_map[i].pipedir == PIPEDIR_IN))
-				ce_state->htt_rx_data = true;
-			else if ((svc_map[i].pipenum == ce_state->id) &&
-				 (svc_map[i].service_id == HTT_DATA2_MSG_SVC) &&
-				 (svc_map[i].pipedir == PIPEDIR_OUT))
-				ce_state->htt_tx_data = true;
+	for (i = 0; i < map_len; i++) {
+		/* Count number of WMI EPs based on out direction */
+		if ((svc_map[i].pipedir == PIPEDIR_OUT) &&
+		    ((svc_map[i].service_id == WMI_CONTROL_SVC)  ||
+		    (svc_map[i].service_id == WMI_CONTROL_SVC_WMAC1) ||
+		    (svc_map[i].service_id == WMI_CONTROL_SVC_WMAC2))) {
+			wmi_ep_count++;
 		}
 	}
 
-	return (ce_state->htt_rx_data || ce_state->htt_tx_data);
+	return wmi_ep_count;
 }
-#endif
 
 /**
  * ce_ring_test_initial_indexes() - tests the initial ce ring indexes
@@ -1523,7 +1537,7 @@ static bool ce_mark_datapath(struct CE_state *ce_state)
  * @type: "src_ring" or "dest_ring" string for identifying the ring
  *
  * Warns on non-zero index values.
- * Causes a kernel panic if the ring is not empty durring initialization.
+ * Causes a kernel panic if the ring is not empty during initialization.
  */
 static void ce_ring_test_initial_indexes(int ce_id, struct CE_ring_state *ring,
 					 char *type)
@@ -1694,10 +1708,13 @@ bool ce_srng_based(struct hif_softc *scn)
 	case TARGET_TYPE_QCA6018:
 	case TARGET_TYPE_QCN9000:
 	case TARGET_TYPE_QCN6122:
+	case TARGET_TYPE_QCN9160:
 	case TARGET_TYPE_QCA5018:
 	case TARGET_TYPE_KIWI:
+	case TARGET_TYPE_MANGO:
 	case TARGET_TYPE_QCN9224:
 	case TARGET_TYPE_QCA9574:
+	case TARGET_TYPE_QCA5332:
 		return true;
 	default:
 		return false;
@@ -1742,6 +1759,28 @@ static void hif_prepare_hal_shadow_register_cfg(struct hif_softc *scn,
 
 	return;
 }
+
+#ifdef CONFIG_SHADOW_V3
+static inline void
+hif_prepare_hal_shadow_reg_cfg_v3(struct hif_softc *scn,
+				  struct pld_wlan_enable_cfg *cfg)
+{
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+
+	if (!hif_state->ce_services->ce_prepare_shadow_register_v3_cfg)
+		return;
+
+	hif_state->ce_services->ce_prepare_shadow_register_v3_cfg(
+			scn, &cfg->shadow_reg_v3_cfg,
+			&cfg->num_shadow_reg_v3_cfg);
+}
+#else
+static inline void
+hif_prepare_hal_shadow_reg_cfg_v3(struct hif_softc *scn,
+				  struct pld_wlan_enable_cfg *cfg)
+{
+}
+#endif
 
 static inline uint32_t ce_get_desc_size(struct hif_softc *scn,
 						uint8_t ring_type)
@@ -2023,7 +2062,7 @@ uint32_t hif_ce_history_max = HIF_CE_HISTORY_MAX;
  */
 #if defined(CONFIG_SLUB_DEBUG_ON)
 #define CE_DESC_HISTORY_BUFF_CNT  CE_COUNT_MAX
-#define IS_CE_DEBUG_ONLY_FOR_CRIT_CE  0UL
+#define IS_CE_DEBUG_ONLY_FOR_CRIT_CE  0
 #else
 /* CE2, CE3, CE7 */
 #define CE_DESC_HISTORY_BUFF_CNT  3
@@ -2037,7 +2076,7 @@ static struct hif_ce_desc_event *
 {
 	struct ce_desc_hist *ce_hist = &scn->hif_ce_desc_hist;
 
-	hif_debug("get ce debug buffer ce_id %u, only_ce2/ce3=%lx, idx=%hhu",
+	hif_debug("get ce debug buffer ce_id %u, only_ce2/ce3=0x%x, idx=%u",
 		  ce_id, IS_CE_DEBUG_ONLY_FOR_CRIT_CE,
 		  ce_hist->ce_id_hist_map[ce_id]);
 	if (IS_CE_DEBUG_ONLY_FOR_CRIT_CE &&
@@ -2221,8 +2260,8 @@ void ce_disable_polling(void *cestate)
  * initialization. It may be that only one side or the other is
  * initialized by software/firmware.
  *
- * This should be called durring the initialization sequence before
- * interupts are enabled, so we don't have to worry about thread safety.
+ * This should be called during the initialization sequence before
+ * interrupts are enabled, so we don't have to worry about thread safety.
  */
 struct CE_handle *ce_init(struct hif_softc *scn,
 			  unsigned int CE_id, struct CE_attr *attr)
@@ -2247,6 +2286,9 @@ struct CE_handle *ce_init(struct hif_softc *scn,
 
 		malloc_CE_state = true;
 		qdf_spinlock_create(&CE_state->ce_index_lock);
+#ifdef CE_TASKLET_SCHEDULE_ON_FULL
+		qdf_spinlock_create(&CE_state->ce_interrupt_lock);
+#endif
 
 		CE_state->id = CE_id;
 		CE_state->ctrl_addr = ctrl_addr;
@@ -2321,7 +2363,6 @@ struct CE_handle *ce_init(struct hif_softc *scn,
 					       src_ring, attr);
 			if (status < 0)
 				goto error_target_access;
-
 			ce_ring_test_initial_indexes(CE_id, src_ring,
 						     "src_ring");
 		}
@@ -2479,7 +2520,7 @@ static int hif_get_pktlog_ce_num(struct hif_softc *scn)
  *
  * For use in data path
  *
- * Retrun: void
+ * Return: void
  */
 void hif_enable_fastpath(struct hif_opaque_softc *hif_ctx)
 {
@@ -2534,7 +2575,7 @@ qdf_export_symbol(hif_get_ce_handle);
  *
  * This is called while dismantling CE structures. No other thread
  * should be using these structures while dismantling is occurring
- * therfore no locking is needed.
+ * therefore no locking is needed.
  *
  * Return: none
  */
@@ -2720,6 +2761,9 @@ void ce_fini(struct CE_handle *copyeng)
 	ce_deinit_ce_desc_event_log(scn, CE_id);
 
 	qdf_spinlock_destroy(&CE_state->ce_index_lock);
+#ifdef CE_TASKLET_SCHEDULE_ON_FULL
+	qdf_spinlock_destroy(&CE_state->ce_interrupt_lock);
+#endif
 	qdf_mem_free(CE_state);
 }
 
@@ -2809,7 +2853,7 @@ hif_send_head(struct hif_opaque_softc *hif_ctx,
 
 	if (qdf_unlikely(!ce_hdl)) {
 		hif_err("CE handle is null");
-		return QDF_STATUS_E_INVAL;
+		return A_ERROR;
 	}
 
 	QDF_NBUF_UPDATE_TX_PKT_COUNT(nbuf, QDF_NBUF_TX_PKT_HIF);
@@ -2852,6 +2896,39 @@ void hif_send_complete_check(struct hif_opaque_softc *hif_ctx, uint8_t pipe,
 	ce_per_engine_service(scn, pipe);
 #endif
 }
+
+#if defined(CE_TASKLET_SCHEDULE_ON_FULL) && defined(CE_TASKLET_DEBUG_ENABLE)
+#define CE_RING_FULL_THRESHOLD_TIME 3000000
+#define CE_RING_FULL_THRESHOLD 1024
+/* This function is called from htc_send path. If there is no resourse to send
+ * packet via HTC, then check if interrupts are not processed from that
+ * CE for last 3 seconds. If so, schedule a tasklet to reap available entries.
+ * Also if Queue has reached 1024 entries within 3 seconds, then also schedule
+ * tasklet.
+ */
+void hif_schedule_ce_tasklet(struct hif_opaque_softc *hif_ctx, uint8_t pipe)
+{
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(hif_ctx);
+	int64_t diff_time = qdf_get_log_timestamp_usecs() -
+			hif_state->stats.tasklet_sched_entry_ts[pipe];
+
+	hif_state->stats.ce_ring_full_count[pipe]++;
+
+	if (diff_time >= CE_RING_FULL_THRESHOLD_TIME ||
+	    hif_state->stats.ce_ring_full_count[pipe] >=
+	    CE_RING_FULL_THRESHOLD) {
+		hif_state->stats.ce_ring_full_count[pipe] = 0;
+		hif_state->stats.ce_manual_tasklet_schedule_count[pipe]++;
+		hif_state->stats.ce_last_manual_tasklet_schedule_ts[pipe] =
+			qdf_get_log_timestamp_usecs();
+		ce_dispatch_interrupt(pipe, &hif_state->tasklets[pipe]);
+	}
+}
+#else
+void hif_schedule_ce_tasklet(struct hif_opaque_softc *hif_ctx, uint8_t pipe)
+{
+}
+#endif
 
 uint16_t
 hif_get_free_queue_number(struct hif_opaque_softc *hif_ctx, uint8_t pipe)
@@ -2939,12 +3016,10 @@ hif_pci_ce_recv_data(struct CE_handle *copyeng, void *ce_context,
 	struct HIF_CE_state *hif_state = pipe_info->HIF_CE_state;
 	struct CE_state *ce_state = (struct CE_state *) copyeng;
 	struct hif_softc *scn = HIF_GET_SOFTC(hif_state);
-	struct hif_opaque_softc *hif_ctx = GET_HIF_OPAQUE_HDL(scn);
-	struct hif_msg_callbacks *msg_callbacks =
-		 &pipe_info->pipe_callbacks;
+	struct hif_msg_callbacks *msg_callbacks = &pipe_info->pipe_callbacks;
 
 	do {
-		hif_pm_runtime_mark_last_busy(hif_ctx);
+		hif_rtpm_mark_last_busy(HIF_RTPM_ID_CE);
 		qdf_nbuf_unmap_single(scn->qdf_dev,
 				      (qdf_nbuf_t) transfer_context,
 				      QDF_DMA_FROM_DEVICE);
@@ -3580,7 +3655,19 @@ void hif_get_target_ce_config(struct hif_softc *scn,
 			       shadow_cfg_sz_ret);
 }
 
-#ifdef CONFIG_SHADOW_V2
+#ifdef CONFIG_SHADOW_V3
+static void hif_print_hal_shadow_register_cfg(struct pld_wlan_enable_cfg *cfg)
+{
+	int i;
+
+	hif_err("v3: num_config %d", cfg->num_shadow_reg_v3_cfg);
+
+	for (i = 0; i < cfg->num_shadow_reg_v3_cfg; i++) {
+		hif_err("i %d, val %x", i, cfg->shadow_reg_v3_cfg[i].addr);
+	}
+}
+
+#elif defined(CONFIG_SHADOW_V2)
 static void hif_print_hal_shadow_register_cfg(struct pld_wlan_enable_cfg *cfg)
 {
 	int i;
@@ -3598,7 +3685,7 @@ static void hif_print_hal_shadow_register_cfg(struct pld_wlan_enable_cfg *cfg)
 static void hif_print_hal_shadow_register_cfg(struct pld_wlan_enable_cfg *cfg)
 {
 	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-		  "%s: CONFIG_SHADOW_V2 not defined", __func__);
+		  "%s: CONFIG_SHADOW V2/V3 not defined", __func__);
 }
 #endif
 
@@ -3708,9 +3795,6 @@ static inline void hif_config_rri_on_ddr(struct hif_softc *scn)
 {
 	unsigned int i;
 	uint32_t high_paddr, low_paddr;
-	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
-	struct CE_attr *attr;
-	struct CE_pipe_config *ce_config;
 
 	if (hif_alloc_rri_on_ddr(scn) != QDF_STATUS_SUCCESS)
 		return;
@@ -3723,23 +3807,8 @@ static inline void hif_config_rri_on_ddr(struct hif_softc *scn)
 	WRITE_CE_DDR_ADDRESS_FOR_RRI_LOW(scn, low_paddr);
 	WRITE_CE_DDR_ADDRESS_FOR_RRI_HIGH(scn, high_paddr);
 
-	for (i = 0; i < CE_COUNT; i++) {
-		attr = &hif_state->host_ce_config[i];
-		ce_config = &hif_state->target_ce_config[i];
-
-		if (!attr->src_nentries && !attr->dest_nentries)
-			continue;
-		/*
-		 * For DST channel program both IDX_UPD_EN and
-		 * DMAX length(behalf of F.W) at once to avoid
-		 * race with F.W register update.
-		 */
-		if (ce_config->pipedir == PIPEDIR_IN && ce_config->nbytes_max)
-			CE_IDX_UPD_EN_DMAX_LEN_SET(scn, CE_BASE_ADDRESS(i),
-						   ce_config->nbytes_max);
-		else
-			CE_IDX_UPD_EN_SET(scn, CE_BASE_ADDRESS(i));
-	}
+	for (i = 0; i < CE_COUNT; i++)
+		CE_IDX_UPD_EN_SET(scn, CE_BASE_ADDRESS(i));
 }
 #else
 /**
@@ -3797,6 +3866,8 @@ static void hif_update_rri_over_ddr_config(struct hif_softc *scn,
  */
 int hif_wlan_enable(struct hif_softc *scn)
 {
+	struct hif_opaque_softc *hif_hdl = GET_HIF_OPAQUE_HDL(scn);
+	struct hif_target_info *tgt_info = hif_get_target_info_handle(hif_hdl);
 	struct pld_wlan_enable_cfg cfg = { 0 };
 	enum pld_driver_mode mode;
 	uint32_t con_mode = hif_get_conparam(scn);
@@ -3814,8 +3885,17 @@ int hif_wlan_enable(struct hif_softc *scn)
 	cfg.num_ce_svc_pipe_cfg /= sizeof(struct service_to_pipe);
 	cfg.num_shadow_reg_cfg /= sizeof(struct shadow_reg_cfg);
 
-	hif_prepare_hal_shadow_register_cfg(scn, &cfg.shadow_reg_v2_cfg,
-			      &cfg.num_shadow_reg_v2_cfg);
+	switch (tgt_info->target_type) {
+	case TARGET_TYPE_KIWI:
+	case TARGET_TYPE_MANGO:
+		hif_prepare_hal_shadow_reg_cfg_v3(scn, &cfg);
+		break;
+	default:
+		hif_prepare_hal_shadow_register_cfg(scn,
+						    &cfg.shadow_reg_v2_cfg,
+						    &cfg.num_shadow_reg_v2_cfg);
+		break;
+	}
 
 	hif_print_hal_shadow_register_cfg(&cfg);
 
@@ -3942,7 +4022,6 @@ void hif_ce_prepare_config(struct hif_softc *scn)
 		break;
 	case TARGET_TYPE_AR900B:
 	case TARGET_TYPE_QCA9984:
-	case TARGET_TYPE_IPQ4019:
 	case TARGET_TYPE_QCA9888:
 		if (hif_is_attribute_set(scn, HIF_LOWDESC_CE_NO_PKTLOG_CFG)) {
 			hif_state->host_ce_config =
@@ -4011,12 +4090,27 @@ void hif_ce_prepare_config(struct hif_softc *scn)
 	case TARGET_TYPE_QCN9224:
 		hif_set_ce_config_qcn9224(scn, hif_state);
 		break;
+	case TARGET_TYPE_QCA5332:
+		hif_state->host_ce_config = host_ce_config_wlan_qca5332;
+		hif_state->target_ce_config = target_ce_config_wlan_qca5332;
+		hif_state->target_ce_config_sz =
+					 sizeof(target_ce_config_wlan_qca5332);
+		scn->ce_count = QCA_5332_CE_COUNT;
+		break;
 	case TARGET_TYPE_QCN6122:
 		hif_state->host_ce_config = host_ce_config_wlan_qcn6122;
 		hif_state->target_ce_config = target_ce_config_wlan_qcn6122;
 		hif_state->target_ce_config_sz =
 					sizeof(target_ce_config_wlan_qcn6122);
 		scn->ce_count = QCN_6122_CE_COUNT;
+		scn->disable_wake_irq = 1;
+		break;
+	case TARGET_TYPE_QCN9160:
+		hif_state->host_ce_config = host_ce_config_wlan_qcn9160;
+		hif_state->target_ce_config = target_ce_config_wlan_qcn9160;
+		hif_state->target_ce_config_sz =
+					sizeof(target_ce_config_wlan_qcn9160);
+		scn->ce_count = QCN_9160_CE_COUNT;
 		scn->disable_wake_irq = 1;
 		break;
 	case TARGET_TYPE_QCA5018:
@@ -4057,6 +4151,7 @@ void hif_ce_prepare_config(struct hif_softc *scn)
 		scn->ce_count = QCA_6750_CE_COUNT;
 		break;
 	case TARGET_TYPE_KIWI:
+	case TARGET_TYPE_MANGO:
 		hif_state->host_ce_config = host_ce_config_wlan_kiwi;
 		hif_state->target_ce_config = target_ce_config_wlan_kiwi;
 		hif_state->target_ce_config_sz =
@@ -4080,12 +4175,7 @@ void hif_ce_prepare_config(struct hif_softc *scn)
 					sizeof(target_ce_config_wlan_adrastea);
 		}
 		break;
-	case TARGET_TYPE_WCN6450:
-		hif_state->host_ce_config = host_ce_config_wlan_wcn6450;
-		hif_state->target_ce_config = target_ce_config_wlan_wcn6450;
-		hif_state->target_ce_config_sz =
-				sizeof(target_ce_config_wlan_wcn6450);
-		break;
+
 	}
 	QDF_BUG(scn->ce_count <= CE_COUNT_MAX);
 }

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2015-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -41,7 +41,8 @@
 #include "hif_debug.h"
 #include "mp_dev.h"
 #if defined(QCA_WIFI_QCA8074) || defined(QCA_WIFI_QCA6018) || \
-	defined(QCA_WIFI_QCA5018) || defined(QCA_WIFI_QCA9574)
+	defined(QCA_WIFI_QCA5018) || defined(QCA_WIFI_QCA9574) || \
+	defined(QCA_WIFI_QCA5332)
 #include "hal_api.h"
 #endif
 #include "hif_napi.h"
@@ -142,7 +143,7 @@ void hif_vote_link_down(struct hif_opaque_softc *hif_ctx)
  * hif_vote_link_up(): vote to prevent bus from suspending
  *
  * Makes hif guarantee that fw can message the host normally
- * durring suspend.
+ * during suspend.
  *
  * SYNCHRONIZE WITH hif_vote_link_up by only calling in MC thread
  * and initialization deinitialization sequencences.
@@ -170,7 +171,7 @@ void hif_vote_link_up(struct hif_opaque_softc *hif_ctx)
  * we don't need extra locking to ensure votes dont change while
  * we are in the process of suspending or resuming.
  *
- * Return: false if hif will guarantee link up durring suspend.
+ * Return: false if hif will guarantee link up during suspend.
  */
 bool hif_can_suspend_link(struct hif_opaque_softc *hif_ctx)
 {
@@ -213,8 +214,6 @@ uint32_t hif_hia_item_address(uint32_t target_type, uint32_t item_offset)
 		return QCA9984_HOST_INTEREST_ADDRESS + item_offset;
 	case TARGET_TYPE_QCA9888:
 		return QCA9888_HOST_INTEREST_ADDRESS + item_offset;
-	case TARGET_TYPE_IPQ4019:
-		return IPQ4019_HOST_INTEREST_ADDRESS + item_offset;
 
 	default:
 		ASSERT(0);
@@ -361,6 +360,11 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.name = "QCA9379_REV1_1",
 	},
 	{
+		.id = MANGO_V1,
+		.subid = 0xF,
+		.name = "MANGO_V1",
+	},
+	{
 		.id = KIWI_V1,
 		.subid = 0,
 		.name = "KIWI_V1",
@@ -376,16 +380,6 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.name = "WCN6750_V1",
 	},
 	{
-		.id = WCN6750_V2,
-		.subid = 0,
-		.name = "WCN6750_V2",
-	},
-	{
-		.id = WCN6450_V1,
-		.subid = 0,
-		.name = "WCN6450_V1",
-	},
-	{
 		.id = QCA6490_v2_1,
 		.subid = 0,
 		.name = "QCA6490",
@@ -396,70 +390,10 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.name = "QCA6490",
 	},
 	{
-		.id = QCA6490_V2_2,
+		.id = WCN3990_v2_2,
 		.subid = 0,
-		.name = "QCA6490",
-	},
-	{
-		.id = WCN3990_TALOS,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_MOOREA,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_SAIPAN,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_RENNELL,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_BITRA,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_DIVAR,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_ATHERTON,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_STRAIT,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_NETRANI,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_CLARENCE,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_ALDABRA,
-		.subid = 0,
-		.name = "WCN3990",
-	},
-	{
-		.id = WCN3990_PORUS,
-		.subid = 0,
-		.name = "WCN3990",
-	},
+		.name = "WCN3990_v2_2",
+	}
 };
 
 /**
@@ -550,6 +484,62 @@ void *hif_get_dev_ba_ce(struct hif_opaque_softc *hif_handle)
 }
 
 qdf_export_symbol(hif_get_dev_ba_ce);
+
+uint32_t hif_get_soc_version(struct hif_opaque_softc *hif_handle)
+{
+	struct hif_softc *scn = (struct hif_softc *)hif_handle;
+
+	return scn->target_info.soc_version;
+}
+
+qdf_export_symbol(hif_get_soc_version);
+
+/**
+ * hif_get_dev_ba_cmem(): API to get device ce base address.
+ * @scn: scn
+ *
+ * Return: dev mem base address for CMEM
+ */
+void *hif_get_dev_ba_cmem(struct hif_opaque_softc *hif_handle)
+{
+	struct hif_softc *scn = (struct hif_softc *)hif_handle;
+
+	return scn->mem_cmem;
+}
+
+qdf_export_symbol(hif_get_dev_ba_cmem);
+
+#ifdef FEATURE_RUNTIME_PM
+void hif_runtime_prevent_linkdown(struct hif_softc *scn, bool is_get)
+{
+	if (is_get)
+		qdf_runtime_pm_prevent_suspend(&scn->prevent_linkdown_lock);
+	else
+		qdf_runtime_pm_allow_suspend(&scn->prevent_linkdown_lock);
+}
+
+static inline
+void hif_rtpm_lock_init(struct hif_softc *scn)
+{
+	qdf_runtime_lock_init(&scn->prevent_linkdown_lock);
+}
+
+static inline
+void hif_rtpm_lock_deinit(struct hif_softc *scn)
+{
+	qdf_runtime_lock_deinit(&scn->prevent_linkdown_lock);
+}
+#else
+static inline
+void hif_rtpm_lock_init(struct hif_softc *scn)
+{
+}
+
+static inline
+void hif_rtpm_lock_deinit(struct hif_softc *scn)
+{
+}
+#endif
 
 #ifdef WLAN_CE_INTERRUPT_THRESHOLD_CONFIG
 /**
@@ -667,8 +657,7 @@ QDF_STATUS hif_unregister_recovery_notifier(struct hif_softc *hif_handle)
 }
 #endif
 
-#if defined(HIF_CPU_PERF_AFFINE_MASK) || \
-    defined(FEATURE_ENABLE_CE_DP_IRQ_AFFINE)
+#ifdef HIF_CPU_PERF_AFFINE_MASK
 /**
  * __hif_cpu_hotplug_notify() - CPU hotplug event handler
  * @cpu: CPU Id of the CPU generating the event
@@ -868,12 +857,12 @@ static void hif_latency_detect_timeout_handler(void *arg)
 				    BIT(HIF_DETECT_TASKLET) |
 				    BIT(HIF_DETECT_CREDIT));
 
-	/* it need to make sure timer start on a differnt cpu,
+	/* it need to make sure timer start on a different cpu,
 	 * so it can detect the tasklet schedule stall, but there
 	 * is still chance that, after timer has been started, then
 	 * irq/tasklet happens on the same cpu, then tasklet will
 	 * execute before softirq timer, if this tasklet stall, the
-	 * timer can't detect it, we can accept this as a limition,
+	 * timer can't detect it, we can accept this as a limitation,
 	 * if tasklet stall, anyway other place will detect it, just
 	 * a little later.
 	 */
@@ -1037,7 +1026,6 @@ struct hif_opaque_softc *hif_open(qdf_device_t qdf_ctx,
 		     sizeof(struct hif_driver_state_callbacks));
 	scn->bus_type  = bus_type;
 
-	hif_pm_set_link_state(GET_HIF_OPAQUE_HDL(scn), HIF_PM_LINK_STATE_DOWN);
 	hif_allow_ep_vote_access(GET_HIF_OPAQUE_HDL(scn));
 	hif_get_cfg_from_psoc(scn, psoc);
 
@@ -1050,6 +1038,8 @@ struct hif_opaque_softc *hif_open(qdf_device_t qdf_ctx,
 		scn = NULL;
 		goto out;
 	}
+
+	hif_rtpm_lock_init(scn);
 
 	hif_cpuhp_register(scn);
 	hif_latency_detect_timer_init(scn);
@@ -1108,6 +1098,7 @@ void hif_close(struct hif_opaque_softc *hif_ctx)
 	hif_uninit_rri_on_ddr(scn);
 	hif_cleanup_static_buf_to_target(scn);
 	hif_cpuhp_unregister(scn);
+	hif_rtpm_lock_deinit(scn);
 
 	hif_bus_close(scn);
 
@@ -1131,7 +1122,7 @@ static inline int hif_get_num_active_grp_tasklets(struct hif_softc *scn)
 	defined(QCA_WIFI_QCN9000) || defined(QCA_WIFI_QCA6490) || \
 	defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_QCA5018) || \
 	defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_QCN9224) || \
-	defined(QCA_WIFI_QCA9574))
+	defined(QCA_WIFI_QCA9574)) || defined(QCA_WIFI_QCA5332)
 /**
  * hif_get_num_pending_work() - get the number of entries in
  *		the workqueue pending to be completed.
@@ -1172,19 +1163,6 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef HIF_HAL_REG_ACCESS_SUPPORT
-void hif_reg_window_write(struct hif_softc *scn, uint32_t offset,
-			  uint32_t value)
-{
-	hal_write32_mb(scn->hal_soc, offset, value);
-}
-
-uint32_t hif_reg_window_read(struct hif_softc *scn, uint32_t offset)
-{
-	return hal_read32_mb(scn->hal_soc, offset);
-}
-#endif
-
 #if defined(HIF_IPCI) && defined(FEATURE_HAL_DELAYED_REG_WRITE)
 QDF_STATUS hif_try_prevent_ep_vote_access(struct hif_opaque_softc *hif_ctx)
 {
@@ -1224,11 +1202,10 @@ QDF_STATUS hif_try_prevent_ep_vote_access(struct hif_opaque_softc *hif_ctx)
 	return QDF_STATUS_SUCCESS;
 }
 
-QDF_STATUS hif_set_ep_intermediate_vote_access(struct hif_opaque_softc *hif_ctx)
+void hif_set_ep_intermediate_vote_access(struct hif_opaque_softc *hif_ctx)
 {
 	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
 	uint8_t vote_access;
-	QDF_STATUS status;
 
 	vote_access = qdf_atomic_read(&scn->ep_vote_access);
 
@@ -1236,12 +1213,11 @@ QDF_STATUS hif_set_ep_intermediate_vote_access(struct hif_opaque_softc *hif_ctx)
 		hif_info("EP vote changed from:%u to intermediate state",
 			 vote_access);
 
-	status = hif_try_prevent_ep_vote_access(hif_ctx);
-	if (QDF_IS_STATUS_SUCCESS(status))
-		qdf_atomic_set(&scn->ep_vote_access,
-		       HIF_EP_VOTE_INTERMEDIATE_ACCESS);
+	if (QDF_IS_STATUS_ERROR(hif_try_prevent_ep_vote_access(hif_ctx)))
+		QDF_BUG(0);
 
-	return status;
+	qdf_atomic_set(&scn->ep_vote_access,
+		       HIF_EP_VOTE_INTERMEDIATE_ACCESS);
 }
 
 void hif_allow_ep_vote_access(struct hif_opaque_softc *hif_ctx)
@@ -1282,7 +1258,7 @@ uint8_t hif_get_ep_vote_access(struct hif_opaque_softc *hif_ctx,
 	defined(QCA_WIFI_QCN9000) || defined(QCA_WIFI_QCA6490) || \
 	defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_QCA5018) || \
 	defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_QCN9224) || \
-	defined(QCA_WIFI_QCA9574))
+	defined(QCA_WIFI_QCA9574)) || defined(QCA_WIFI_QCA5332)
 static QDF_STATUS hif_hal_attach(struct hif_softc *scn)
 {
 	if (ce_srng_based(scn)) {
@@ -1370,7 +1346,6 @@ QDF_STATUS hif_enable(struct hif_opaque_softc *hif_ctx, struct device *dev,
 		return status;
 	}
 
-	hif_pm_set_link_state(GET_HIF_OPAQUE_HDL(scn), HIF_PM_LINK_STATE_UP);
 	status = hif_hal_attach(scn);
 	if (status != QDF_STATUS_SUCCESS) {
 		hif_err("hal attach failed");
@@ -1428,7 +1403,6 @@ void hif_disable(struct hif_opaque_softc *hif_ctx, enum hif_disable_type type)
 
 	hif_hal_detach(scn);
 
-	hif_pm_set_link_state(hif_ctx, HIF_PM_LINK_STATE_DOWN);
 	hif_disable_bus(scn);
 
 	hif_wlan_disable(scn);
@@ -1631,12 +1605,6 @@ int hif_get_device_type(uint32_t device_id,
 		hif_info(" *********** AR900B *************");
 		break;
 
-	case IPQ4019_DEVICE_ID:
-		*hif_type = HIF_TYPE_IPQ4019;
-		*target_type = TARGET_TYPE_IPQ4019;
-		hif_info(" *********** IPQ4019  *************");
-		break;
-
 	case QCA8074_DEVICE_ID:
 		*hif_type = HIF_TYPE_QCA8074;
 		*target_type = TARGET_TYPE_QCA8074;
@@ -1666,6 +1634,12 @@ int hif_get_device_type(uint32_t device_id,
 		*hif_type = HIF_TYPE_QCN6122;
 		*target_type = TARGET_TYPE_QCN6122;
 		hif_info(" *********** QCN6122 *************");
+		break;
+
+	case QCN9160_DEVICE_ID:
+		*hif_type = HIF_TYPE_QCN9160;
+		*target_type = TARGET_TYPE_QCN9160;
+		hif_info(" *********** QCN9160 *************");
 		break;
 
 	case QCN7605_DEVICE_ID:
@@ -1705,6 +1679,12 @@ int hif_get_device_type(uint32_t device_id,
 		hif_info(" *********** KIWI *************");
 		break;
 
+	case MANGO_DEVICE_ID:
+		*hif_type = HIF_TYPE_MANGO;
+		*target_type = TARGET_TYPE_MANGO;
+		hif_info(" *********** MANGO *************");
+		break;
+
 	case QCA8074V2_DEVICE_ID:
 		*hif_type = HIF_TYPE_QCA8074V2;
 		*target_type = TARGET_TYPE_QCA8074V2;
@@ -1729,16 +1709,16 @@ int hif_get_device_type(uint32_t device_id,
 		hif_info(" *********** qca5018 *************");
 		break;
 
+	case QCA5332_DEVICE_ID:
+		*hif_type = HIF_TYPE_QCA5332;
+		*target_type = TARGET_TYPE_QCA5332;
+		hif_info(" *********** QCA5332 *************");
+		break;
+
 	case QCA9574_DEVICE_ID:
 		*hif_type = HIF_TYPE_QCA9574;
 		*target_type = TARGET_TYPE_QCA9574;
 		hif_info(" *********** QCA9574 *************");
-		break;
-
-	case WCN6450_DEVICE_ID:
-		*hif_type = HIF_TYPE_WCN6450;
-		*target_type = TARGET_TYPE_WCN6450;
-		hif_info(" *********** WCN6450 *************");
 		break;
 
 	default:
@@ -2111,7 +2091,7 @@ void hif_mem_free_consistent_unaligned(struct hif_softc *scn,
  * @osc: HIF Context
  * @msdu : list of msdus to be sent
  * @transfer_id : transfer id
- * @len : donwloaded length
+ * @len : downloaded length
  *
  * Return: list of msds not sent
  */
@@ -2227,12 +2207,11 @@ hif_pm_wake_irq_type hif_pm_get_wake_irq_type(struct hif_opaque_softc *hif_ctx)
 irqreturn_t hif_wake_interrupt_handler(int irq, void *context)
 {
 	struct hif_softc *scn = context;
-	struct hif_opaque_softc *hif_ctx = GET_HIF_OPAQUE_HDL(scn);
 
 	hif_info("wake interrupt received on irq %d", irq);
 
-	hif_pm_runtime_set_monitor_wake_intr(hif_ctx, 0);
-	hif_pm_runtime_request_resume(hif_ctx, RTPM_ID_WAKE_INTR_HANDLER);
+	hif_rtpm_set_monitor_wake_intr(0);
+	hif_rtpm_request_resume();
 
 	if (scn->initial_wakeup_cb)
 		scn->initial_wakeup_cb(scn->initial_wakeup_priv);
@@ -2321,17 +2300,4 @@ int hif_system_pm_state_check(struct hif_opaque_softc *hif)
 
 	return 0;
 }
-#endif
-
-#if defined(HIF_CPU_PERF_AFFINE_MASK) || \
-    defined(FEATURE_ENABLE_CE_DP_IRQ_AFFINE)
-void hif_config_irq_set_perf_affinity_hint(
-	struct hif_opaque_softc *hif_ctx)
-{
-	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
-
-	hif_config_irq_affinity(scn);
-}
-
-qdf_export_symbol(hif_config_irq_set_perf_affinity_hint);
 #endif

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -37,12 +37,12 @@
 
 /**
  * enum hdd_wext_control - knob for wireless extensions
- * @hdd_wext_disabled - interface is completely disabled. An access
+ * @hdd_wext_disabled: interface is completely disabled. An access
  *      control error log will be generated for each attempted use.
- * @hdd_wext_deprecated - interface is available but should not be
+ * @hdd_wext_deprecated: interface is available but should not be
  *      used. An access control warning log will be generated for each
  *      use.
- * @hdd_wext_enabled - interface is available without restriction. No
+ * @hdd_wext_enabled: interface is available without restriction. No
  *      access control logs will be generated.
  *
  * enum hdd_wext_control is used to enable coarse grained control on
@@ -66,7 +66,7 @@ enum hdd_wext_control {
  * Values are per enum hdd_wext_control.
  * This ini is used to control access to private wireless extensions
  * ioctls SIOCIWFIRSTPRIV (0x8BE0) thru SIOCIWLASTPRIV (0x8BFF). The
- * functionality provided by some of these ioctls has been superceeded
+ * functionality provided by some of these ioctls has been superseded
  * by cfg80211 (either standard commands or vendor commands), but many
  * of the private ioctls do not have a cfg80211-based equivalent, so
  * by default support for these ioctls is deprecated.
@@ -133,6 +133,33 @@ enum hdd_dot11_mode {
 			CFG_VALUE_OR_DEFAULT, \
 			"dot11 mode")
 
+#ifdef FEATURE_SET
+  /*
+   * <ini>
+   * get_wifi_features  - Get wifi features info from fw
+   * @Min: 0
+   * @Max: 1
+   * @Default: 0
+   *
+   * This ini is used to enable feature to get wifi supported features from fw
+   *
+   * Related: None
+   *
+   * Supported Feature: All
+   *
+   * Usage: External
+   *
+   * </ini>
+   */
+#define CFG_GET_WIFI_FEATURES CFG_INI_BOOL( \
+		"get_wifi_features", \
+		0, \
+		"Get wifi features")
+#define CFG_GET_WIFI_FEATURES_ALL CFG(CFG_GET_WIFI_FEATURES)
+#else
+#define CFG_GET_WIFI_FEATURES_ALL
+#endif
+
 #ifdef FEATURE_RUNTIME_PM
 /*
  * <ini>
@@ -166,7 +193,7 @@ enum hdd_dot11_mode {
 #ifdef QCA_WIFI_EMULATION
 #define CFG_INTERFACE_CHANGE_WAIT_DEFAULT	300000
 #else
-#define CFG_INTERFACE_CHANGE_WAIT_DEFAULT	10000
+#define CFG_INTERFACE_CHANGE_WAIT_DEFAULT	250
 #endif
 
 /*
@@ -977,9 +1004,9 @@ struct dhcp_server {
  * Example 1:
  *
  * OUI is 00-10-18, data length is 05 (hex form), data is 02-11-04-5C-DE and
- * need to consider first 3 bytes and last byte of data for comparision
+ * need to consider first 3 bytes and last byte of data for comparison
  * mac-addr EE-1A-59-FE-FD-AF is present and first 3 bytes and last byte of
- * mac address should be considered for comparision
+ * mac address should be considered for comparison
  * capability is not present
  * then action OUI for gActionOUIITOExtension is as follows:
  *
@@ -1452,6 +1479,68 @@ struct dhcp_server {
 	"001018 00 01 000986 00 01 000ce7 00 01 00e0fc 00 01", \
 	"Used to specify action OUIs to control TWT configuration")
 
+/*
+ * <ini>
+ * gActionOUITakeAllBandInfo - Used to specify action OUIs to check
+ * whether country ie need take all band channel information.
+ *
+ * This ini is used to specify STA association request OUIs. Some STA
+ * need AP country ie take all band channel information when do BSS
+ * transition across band. Thus, AP will take all band channel info
+ * when we receive association request with this OUIs.
+ * Note: User should strictly add new action OUIs at the end of this
+ * default value.
+ *
+ * Default OUIs: (All values in Hex)
+ * OUI 1: 0017f2
+ *   OUI data Len: 01
+ *   OUI Data : 0a
+ *   OUI data Mask: 80 - 10000000
+ *   Info Mask : 01 - only OUI present in Info mask
+ *
+ * Refer to gEnableActionOUI for more detail about the format.
+ *
+ * Related: gEnableActionOUI
+ *
+ * Supported Feature: Action OUIs
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_ACTION_OUI_TAKE_ALL_BAND_INFO CFG_INI_STRING( \
+	"gActionOUITakeAllBandInfo", \
+	0, \
+	ACTION_OUI_MAX_STR_LEN, \
+	"0017f2 01 0a 80 01", \
+	"Used to specify action OUIs to control country ie")
+
+/*
+ * <ini>
+ * g11be_oui_allow_list - Used to specify 802.11be allowed ap oui list
+ *
+ * This ini is used to specify AP OUIs for which station can connect
+ * in 802.11be mode with the 802.11be AP.
+ * If no OUI set, then allow STA to connect to All 802.11be AP in 802.11be
+ * mode.
+ * If INI is set to "ffffff 00 01", then STA is not allowed to connect to
+ * any AP in 802.11be mode.
+ *
+ * Related: None
+ *
+ * Supported Feature: Action OUIs
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_ACTION_11BE_OUI_ALLOW_LIST CFG_INI_STRING( \
+	"g11be_oui_allow_list", \
+	0, \
+	ACTION_OUI_MAX_STR_LEN, \
+	"", \
+	"Used to specify 11be allowed ap oui list")
+
 /* End of action oui inis */
 
 #ifdef ENABLE_MTRACE_LOG
@@ -1685,7 +1774,7 @@ struct dhcp_server {
  *
  * @Min: 0
  * @Max: 5000
- * Default: 200
+ * Default: 400
  *
  * This ini is used as duration in milliseconds for which cached station stats
  * are valid. Driver sends the cached information as response, if it gets the
@@ -1702,7 +1791,7 @@ struct dhcp_server {
 			"sta_stats_cache_expiry_time", \
 			0, \
 			5000, \
-			200, \
+			400, \
 			CFG_VALUE_OR_DEFAULT, \
 			"Station stats cache expiry")
 
@@ -1852,129 +1941,6 @@ enum host_log_level {
 #define CFG_DYNAMIC_MAC_ADDR_UPDATE_SUPPORTED_ALL
 #endif
 
-/*
- * <ini>
- * g_no_p2p_concurrency - disable P2P concurrency
- * @Min: 0
- * @Max: 1
- * @Default: 0
- *
- * This ini will not allow P2P iface to be included in the iface combinations.
- *
- * 0: enable P2P concurrency
- * 1: disable P2P concurrency
- * Related: None
- *
- * Supported Feature: IFACE combinations
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_NO_P2P_CONCURRENCY CFG_INI_BOOL( \
-		"g_no_p2p_concurrency", \
-		0, \
-		"This ini is used to disable P2P concurrency")
-
-/*
- * <ini>
- * g_no_sap_nan_concurrency - disable SAP-NAN concurrency
- * @Min: 0
- * @Max: 1
- * @Default: 0
- *
- * This ini will not allow SAP-NAN Concurrency to be included in the
- * iface combinations.
- *
- * 0: enable SAP-NAN concurrency
- * 1: disable SAP-NAN concurrency
- * Related: None
- *
- * Supported Feature: IFACE combinations
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_NO_SAP_NAN_CONCURRENCY CFG_INI_BOOL( \
-		"g_no_sap_nan_concurrency", \
-		0, \
-		"This ini is used to disable SAP-NAN concurrency")
-
-/*
- * <ini>
- * g_no_sta_nan_concurrency - disable STA-NAN concurrency
- * @Min: 0
- * @Max: 1
- * @Default: 0
- *
- * This ini will not allow STA-NAN Concurrency to be included in the
- * iface combinations.
- *
- * 0: enable STA-NAN concurrency
- * 1: disable STA-NAN concurrency
- * Related: None
- *
- * Supported Feature: IFACE combinations
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_NO_STA_NAN_CONCURRENCY CFG_INI_BOOL( \
-		"g_no_sta_nan_concurrency", \
-		0, \
-		"This ini is used to disable STA-NAN concurrency")
-/*
- * <ini>
- * g_no_sta_sap_concurrency - disable STA-SAP concurrency
- * @Min: 0
- * @Max: 1
- * @Default: 0
- *
- * This ini will not allow STA-SAP concurrency to be included in the
- * iface combinations.
- *
- * 0: enable STA-SAP concurrency
- * 1: disable STA-SAP concurrency
- * Related: None
- *
- * Supported Feature: IFACE combinations
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_NO_STA_SAP_CONCURRENCY CFG_INI_BOOL( \
-		"g_no_sta_sap_concurrency", \
-		0, \
-		"This ini is used to disable STA-SAP concurrency")
-
-/*
- * <ini>
- * g_sta_sap_p2p_concurrency - enable STA-SAP-P2P concurrency
- * @Min: 0
- * @Max: 1
- * @Default: 0
- *
- * This ini will not allow STA-SAP-P2P concurrency to be included in the
- * iface combinations.
- *
- * 0: disable STA-SAP-P2P concurrency
- * 1: enable STA-SAP-P2P concurrency
- * Related: None
- *
- * Supported Feature: IFACE combinations
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_STA_SAP_P2P_CONCURRENCY CFG_INI_BOOL( \
-		"g_sta_sap_p2p_concurrency", \
-		0, \
-		"This ini is used to enable STA-SAP-P2P concurrency")
-
 #define CFG_HDD_ALL \
 	CFG_DYNAMIC_MAC_ADDR_UPDATE_SUPPORTED_ALL \
 	CFG_ENABLE_PACKET_LOG_ALL \
@@ -1997,6 +1963,8 @@ enum host_log_level {
 	CFG(CFG_ACTION_OUI_SWITCH_TO_11N_MODE) \
 	CFG(CFG_ACTION_OUI_RECONN_ASSOCTIMEOUT) \
 	CFG(CFG_ACTION_OUI_DISABLE_TWT) \
+	CFG(CFG_ACTION_OUI_TAKE_ALL_BAND_INFO) \
+	CFG(CFG_ACTION_11BE_OUI_ALLOW_LIST) \
 	CFG(CFG_ADVERTISE_CONCURRENT_OPERATION) \
 	CFG(CFG_BUG_ON_REINIT_FAILURE) \
 	CFG(CFG_DBS_SCAN_SELECTION) \
@@ -2024,10 +1992,6 @@ enum host_log_level {
 	CFG(CFG_SAR_CONVERSION) \
 	CFG(CFG_ENABLE_HOST_MODULE_LOG_LEVEL) \
 	SAR_SAFETY_FEATURE_ALL \
-	CFG_CPU_CXPC_THRESHOLD_ALL \
-	CFG(CFG_NO_STA_SAP_CONCURRENCY) \
-	CFG(CFG_NO_STA_NAN_CONCURRENCY) \
-	CFG(CFG_NO_SAP_NAN_CONCURRENCY) \
-	CFG(CFG_NO_P2P_CONCURRENCY) \
-	CFG(CFG_STA_SAP_P2P_CONCURRENCY)
+	CFG_GET_WIFI_FEATURES_ALL \
+	CFG_CPU_CXPC_THRESHOLD_ALL
 #endif

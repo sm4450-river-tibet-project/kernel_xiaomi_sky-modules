@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -653,3 +653,95 @@ bool wlan_scan_cfg_skip_6g_and_indoor_freq(struct wlan_objmgr_psoc *psoc)
 
 	return scan_obj->scan_def.skip_6g_and_indoor_freq;
 }
+
+#ifdef FEATURE_SET
+/**
+ * wlan_scan_get_pno_scan_support() - Check if pno scan support is enabled
+ * @psoc: pointer to psoc object
+ *
+ * Return: pno scan_support_enabled flag
+ */
+static bool wlan_scan_get_pno_scan_support(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_scan_obj *scan_obj;
+
+	scan_obj = wlan_psoc_get_scan_obj(psoc);
+	if (!scan_obj) {
+		scm_err("NULL scan obj");
+		return cfg_default(CFG_PNO_SCAN_SUPPORT);
+	}
+
+	return scan_obj->pno_cfg.scan_support_enabled;
+}
+
+/**
+ * wlan_scan_is_connected_scan_enabled() - API to get scan enabled after connect
+ * @psoc: pointer to psoc object
+ *
+ * Return: value.
+ */
+static bool wlan_scan_is_connected_scan_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_scan_obj *scan_obj;
+
+	scan_obj = wlan_psoc_get_scan_obj(psoc);
+	if (!scan_obj) {
+		scm_err("Failed to get scan object");
+		return cfg_default(CFG_ENABLE_CONNECTED_SCAN);
+	}
+
+	return scan_obj->scan_def.enable_connected_scan;
+}
+
+void wlan_scan_get_feature_info(struct wlan_objmgr_psoc *psoc,
+				struct wlan_scan_features *scan_feature_set)
+{
+	scan_feature_set->pno_in_unassoc_state =
+					wlan_scan_get_pno_scan_support(psoc);
+	if (scan_feature_set->pno_in_unassoc_state)
+		scan_feature_set->pno_in_assoc_state =
+				wlan_scan_is_connected_scan_enabled(psoc);
+}
+#endif
+
+#ifdef WLAN_POLICY_MGR_ENABLE
+void wlan_scan_update_low_latency_profile_chnlist(
+				struct wlan_objmgr_vdev *vdev,
+				struct scan_start_request *req)
+{
+	uint32_t num_scan_channels = 0, i;
+	struct wlan_objmgr_psoc *psoc;
+	qdf_freq_t freq, ll_sap_freq;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		scm_err("psoc is null");
+		return;
+	}
+
+	ll_sap_freq = policy_mgr_get_ll_sap_freq(psoc);
+	if (!ll_sap_freq)
+		return;
+
+	/*
+	 * Scenario: LL SAP is present and scan is requested.
+	 * Allow scan on freq on mutually exclusive mac.
+	 */
+	for (i = 0; i < req->scan_req.chan_list.num_chan; i++) {
+		freq = req->scan_req.chan_list.chan[i].freq;
+		if (policy_mgr_2_freq_always_on_same_mac(psoc,
+							 ll_sap_freq,
+							 freq))
+			continue;
+
+		req->scan_req.chan_list.chan[num_scan_channels++] =
+					req->scan_req.chan_list.chan[i];
+	}
+	if (num_scan_channels < req->scan_req.chan_list.num_chan)
+		scm_debug("For DBS: only 2.4Ghz chan and for SBS: mutually exclusive ll-sap 5GHz chan allowed, total-chan %d, remaining-chan %d, ll-sap chan %d",
+			  req->scan_req.chan_list.num_chan,
+			  num_scan_channels,
+			  ll_sap_freq);
+	req->scan_req.chan_list.num_chan = num_scan_channels;
+}
+#endif

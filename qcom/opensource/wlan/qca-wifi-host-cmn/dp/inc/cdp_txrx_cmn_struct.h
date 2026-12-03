@@ -116,11 +116,7 @@
 #define CDP_DATA_TID_MAX 8
 #define CDP_DATA_NON_QOS_TID 16
 
-#ifdef WLAN_FEATURE_11BE
-#define CDP_NUM_SA_BW 5
-#else
 #define CDP_NUM_SA_BW 4
-#endif
 #define CDP_PERCENT_MACRO 100
 #define CDP_NUM_KB_IN_MB 1000
 /*
@@ -287,6 +283,9 @@ enum htt_cmn_dbg_stats_type {
  * @TXRX_NAPI_STATS: Print NAPI scheduling statistics
  * @TXRX_SOC_INTERRUPT_STATS: Print soc interrupt stats
  * @TXRX_HAL_REG_WRITE_STATS: Hal Reg Write stats
+ * @TXRX_SOC_REO_HW_DESC_DUMP: HW REO queue desc dump
+ * @TXRX_SOC_WBM_IDLE_HPTP_DUMP: WBM idle link desc SRNG HP/TP dump
+ * @TXRX_SRNG_USAGE_WM_STATS: SRNG usage watermark stats
  */
 enum cdp_host_txrx_stats {
 	TXRX_HOST_STATS_INVALID  = -1,
@@ -306,6 +305,8 @@ enum cdp_host_txrx_stats {
 	TXRX_SOC_FSE_STATS = 13,
 	TXRX_HAL_REG_WRITE_STATS = 14,
 	TXRX_SOC_REO_HW_DESC_DUMP = 15,
+	TXRX_SOC_WBM_IDLE_HPTP_DUMP = 16,
+	TXRX_SRNG_USAGE_WM_STATS = 17,
 	TXRX_HOST_STATS_MAX,
 };
 
@@ -371,7 +372,7 @@ enum cdp_host_reo_dest_ring {
 };
 
 enum htt_cmn_t2h_en_stats_type {
-    /* keep this alwyas first */
+    /* keep this always first */
     HTT_CMN_T2H_EN_STATS_TYPE_START     = 0,
 
     /** ppdu_common_stats is the payload */
@@ -402,11 +403,13 @@ enum htt_cmn_t2h_en_stats_status {
  * @CDP_INVALID_PEER_TYPE: invalid peer type
  * @CDP_LINK_PEER_TYPE: legacy peer or link peer for MLO connection
  * @CDP_MLD_PEER_TYPE: MLD peer for MLO connection
+ * @CDP_WILD_PEER_TYPE: used to set peer type for same mld/link mac addr
  */
 enum cdp_peer_type {
 	CDP_INVALID_PEER_TYPE,
 	CDP_LINK_PEER_TYPE,
 	CDP_MLD_PEER_TYPE,
+	CDP_WILD_PEER_TYPE,
 };
 
 /**
@@ -415,12 +418,29 @@ enum cdp_peer_type {
  * @is_first_link: set true for first MLO link peer
  * @is_primary_link: set true for MLO primary link peer
  * @primary_umac_id: primary umac_id
+ * @num_links: number of links in MLO
  */
 struct cdp_peer_setup_info {
 	uint8_t *mld_peer_mac;
 	uint8_t is_first_link:1,
 		is_primary_link:1;
 	uint8_t primary_umac_id;
+	uint8_t num_links;
+};
+
+/**
+ * struct cdp_peer_info: peer info for dp hash find
+ * @vdev_id: Vdev ID
+ * @mac_addr: peer mac address to search
+ * @mac_addr_is_aligned: true only if mac_addr type is
+			"union dp_align_mac_addr", otherwise set false always.
+ * @peer_type: link or MLD peer type
+ */
+struct cdp_peer_info {
+	uint8_t vdev_id;
+	uint8_t *mac_addr;
+	bool mac_addr_is_aligned;
+	enum cdp_peer_type peer_type;
 };
 
 /**
@@ -445,6 +465,7 @@ enum cdp_txrx_ast_entry_type {
 	CDP_TXRX_AST_TYPE_STA_BSS,	 /* BSS entry(STA mode) */
 	CDP_TXRX_AST_TYPE_DA,	/* AST entry based on Destination address */
 	CDP_TXRX_AST_TYPE_WDS_HM_SEC, /* HM WDS entry for secondary radio */
+	CDP_TXRX_AST_TYPE_MLD, /* AST entry type for MLD peer */
 	CDP_TXRX_AST_TYPE_MAX
 };
 
@@ -523,74 +544,6 @@ struct cdp_rx_mic_err_info {
 	uint16_t vdev_id;
 };
 
-#ifdef WLAN_SUPPORT_SCS
-/* SCS Procedure data structures
- */
-#define IEEE80211_SCS_MAX_SIZE        10
-#define IEEE80211_IPV4_LEN 4
-#define IEEE80211_IPV6_LEN 16
-
-struct cdp_tclas_tuple_ipv4 {
-	u_int8_t  version;
-	uint8_t  src_ip[IEEE80211_IPV4_LEN];
-	uint8_t  dst_ip[IEEE80211_IPV4_LEN];
-	u_int16_t src_port;
-	u_int16_t dst_port;
-	u_int8_t  dscp;
-	u_int8_t  protocol;
-	u_int8_t  reserved;
-} __packed;
-
-struct cdp_tclas_tuple_ipv6 {
-	u_int8_t version;
-	u_int8_t  src_ip[IEEE80211_IPV6_LEN];
-	u_int8_t  dst_ip[IEEE80211_IPV6_LEN];
-	u_int16_t src_port;
-	u_int16_t dst_port;
-	u_int8_t  type4_dscp;
-	u_int8_t  next_header;
-	u_int8_t  flow_label[3];
-} __packed;
-
-struct cdp_tclas_tuple_ipsec {
-	u_int8_t protocol_number;
-	u_int8_t protocol_instance;
-	u_int8_t filter_len;
-	u_int8_t *filter_mask;
-	u_int8_t *filter_val;
-} __packed;
-
-struct cdp_tclas_tuple {
-	uint8_t type;
-	uint8_t mask;
-	union {
-		union {
-			struct cdp_tclas_tuple_ipv4 v4;
-			struct cdp_tclas_tuple_ipv6 v6;
-		} type4;
-		struct cdp_tclas_tuple_ipsec ips;
-	} tclas;
-} __packed;
-
-/**
- * struct cdp_scs_params - SCS parameters
- * obtained from handshake
- * @scsid  - SCS ID
- * @access_priority - User Access Priority
- * containing tid value.
- * @tclas_elements - Number of TCLAS elements
- * @tclas - TCLAS tuple parameters
- * @tclas_processing - TCLAS processing value
- */
-struct cdp_scs_params {
-	uint8_t scsid;
-	uint8_t access_priority;
-	uint8_t tclas_elements;
-	struct cdp_tclas_tuple tclas[IEEE80211_SCS_MAX_SIZE];
-	uint8_t tclas_process;
-};
-#endif
-
 #ifdef WLAN_SUPPORT_MSCS
 /**
  * struct cdp_mscs_params - MSCS parameters obtained
@@ -645,7 +598,8 @@ struct cdp_tx_exception_metadata {
 	uint8_t tid;
 	uint16_t tx_encap_type;
 	enum cdp_sec_type sec_type;
-	uint8_t is_tx_sniffer;
+	uint8_t is_tx_sniffer :1,
+		is_intrabss_fwd :1;
 	uint16_t ppdu_cookie;
 #ifdef QCA_SUPPORT_WDS_EXTENDED
 	uint8_t is_wds_extended;
@@ -735,7 +689,16 @@ enum txrx_direction {
 };
 
 /**
- * cdp_capabilities- DP capabilities
+ * enum cdp_capabilities- DP capabilities
+ * @CDP_CFG_DP_TSO: TSO capability
+ * @CDP_CFG_DP_LRO: LRO capability
+ * @CDP_CFG_DP_SG: Scatter Gather capability
+ * @CDP_CFG_DP_GRO: GRO capability
+ * @CDP_CFG_DP_OL_TX_CSUM: Hardware based TX checksum capability
+ * @CDP_CFG_DP_OL_RX_CSUM: Hardware based RX checksum capability
+ * @CDP_CFG_DP_RAWMODE: RAW mode capability
+ * @CDP_CFG_DP_PEER_FLOW_CTRL: Peer flow-control capability
+ * @CDP_CFG_DP_MARK_NOTIFY_FRAME_SUPPORT: mark notify frames capability
  */
 enum cdp_capabilities {
 	CDP_CFG_DP_TSO,
@@ -746,6 +709,7 @@ enum cdp_capabilities {
 	CDP_CFG_DP_OL_RX_CSUM,
 	CDP_CFG_DP_RAWMODE,
 	CDP_CFG_DP_PEER_FLOW_CTRL,
+	CDP_CFG_DP_MARK_NOTIFY_FRAME_SUPPORT,
 };
 
 /**
@@ -845,6 +809,15 @@ typedef qdf_nbuf_t (*ol_txrx_tx_fp)(struct cdp_soc_t *soc, uint8_t vdev_id,
 				    qdf_nbuf_t msdu_list);
 
 /**
+ * ol_txrx_tx_fast_fp - top-level fast transmit function
+ * @soc - dp soc handle
+ * @vdev_id - handle to the virtual device object
+ * @msdu_list - list of network buffers
+ */
+typedef qdf_nbuf_t (*ol_txrx_tx_fast_fp)(struct cdp_soc_t *soc, uint8_t vdev_id,
+					 qdf_nbuf_t msdu_list);
+
+/**
  * ol_txrx_tx_exc_fp - top-level transmit function on exception path
  * @soc - dp soc handle
  * @vdev_id - handle to the virtual device object
@@ -865,6 +838,14 @@ typedef qdf_nbuf_t (*ol_txrx_tx_exc_fp)(struct cdp_soc_t *soc, uint8_t vdev_id,
  */
 typedef void (*ol_txrx_completion_fp)(qdf_nbuf_t skb,
 				      void *osif_dev, uint16_t flag);
+
+/**
+ * ol_txrx_classify_critical_pkt_fp - classification cb for critical frames
+ * @osif_dev: the virtual device's OS shim object
+ * @skb: skb data
+ */
+typedef void (*ol_txrx_classify_critical_pkt_fp)(void *osif_dev,
+						 qdf_nbuf_t skb);
 /**
  * ol_txrx_tx_flow_control_fp - tx flow control notification
  * function from txrx to OS shim
@@ -939,14 +920,13 @@ typedef QDF_STATUS(*ol_txrx_get_key_fp)(void *osif_dev, uint8_t *key_buf, uint8_
  * ol_txrx_rsim_rx_decap_fp - raw mode simulation function to decap the
  * packets in receive path.
  * @osif_dev  - the virtual device's OS shim object
- * @list_head - poniter to head of receive packet queue to decap
- * @list_tail - poniter to tail of receive packet queue to decap
+ * @list_head - pointer to head of receive packet queue to decap
+ * @list_tail - pointer to tail of receive packet queue to decap
  * @peer_mac  - mac address of peer handler
  */
 typedef QDF_STATUS(*ol_txrx_rsim_rx_decap_fp)(void *osif_dev,
 						qdf_nbuf_t *list_head,
-						qdf_nbuf_t *list_tail,
-						uint8_t *peer_mac);
+						qdf_nbuf_t *list_tail);
 
 /* ol_txrx_rx_fp - external tx free function to read per packet stats and
  *                            free tx buffer externally
@@ -1064,9 +1044,11 @@ struct ol_txrx_ops {
 	/* tx function pointers - specified by txrx, stored by OS shim */
 	struct {
 		ol_txrx_tx_fp         tx;
+		ol_txrx_tx_fast_fp    tx_fast;
 		ol_txrx_tx_exc_fp     tx_exception;
 		ol_txrx_tx_free_ext_fp tx_free_ext;
 		ol_txrx_completion_fp tx_comp;
+		ol_txrx_classify_critical_pkt_fp tx_classify_critical_pkt_cb;
 	} tx;
 
 	/* rx function pointers - specified by OS shim, stored by txrx */
@@ -1091,6 +1073,16 @@ struct ol_txrx_ops {
 
 	ol_txrx_get_key_fp  get_key;
 	ol_txrx_get_tsf_time get_tsf_time;
+};
+
+/**
+ * ol_txrx_hardtart_ctxt - handlers for dp tx path
+ *
+ */
+struct ol_txrx_hardtart_ctxt {
+	ol_txrx_tx_fp         tx;
+	ol_txrx_tx_fast_fp    tx_fast;
+	ol_txrx_tx_exc_fp     tx_exception;
 };
 
 /**
@@ -1186,6 +1178,8 @@ enum cdp_peer_param_type {
  * @CDP_SET_ATF_STATS_ENABLE: set ATF stats flag
  * @CDP_CONFIG_SPECIAL_VAP: Configure Special vap
  * @CDP_RESET_SCAN_SPCL_VAP_STATS_ENABLE: Enable scan spcl vap stats reset
+ * @CDP_ISOLATION: set isolation flag
+ * @CDP_CONFIG_UNDECODED_METADATA_CAPTURE_ENABLE: Undecoded metadata capture
  */
 enum cdp_pdev_param_type {
 	CDP_CONFIG_DEBUG_SNIFFER,
@@ -1218,6 +1212,9 @@ enum cdp_pdev_param_type {
 	CDP_SET_ATF_STATS_ENABLE,
 	CDP_CONFIG_SPECIAL_VAP,
 	CDP_RESET_SCAN_SPCL_VAP_STATS_ENABLE,
+	CDP_CONFIG_ENHANCED_STATS_ENABLE,
+	CDP_ISOLATION,
+	CDP_CONFIG_UNDECODED_METADATA_CAPTURE_ENABLE,
 };
 
 /*
@@ -1251,6 +1248,8 @@ enum cdp_pdev_param_type {
  * @cdp_vdev_param_peer_tid_latency_enable: set peer tid latency enable flag
  * @cdp_vdev_param_mesh_tid: config tatency tid on vdev
  * @cdp_vdev_param_dscp_tid_map_id: set dscp to tid map id
+ * @cdp_vdev_param_mcast_vdev: set mcast vdev params
+ * @cdp_vdev_param_wrap: qwrap ap vap
  *
  * @cdp_pdev_param_dbg_snf: Enable debug sniffer feature
  * @cdp_pdev_param_bpr_enable: Enable bcast probe feature
@@ -1281,11 +1280,18 @@ enum cdp_pdev_param_type {
  * @cdp_pdev_param_monitor_chan: monitor channel
  * @cdp_pdev_param_atf_stats_enable: ATF stats enable
  * @cdp_pdev_param_config_special_vap: Configure Special vap
+ * @cdp_pdev_param_isolation : set isolation mode
  *
  * @cdp_psoc_param_en_rate_stats: set rate stats enable/disable
  * @cdp_psoc_param_en_nss_cfg: set nss cfg
+ * @cdp_psoc_param_ppeds_enabled: PPE-DS feature enable
  * @cdp_ipa_enabled : set ipa mode
  * @cdp_psoc_param_vdev_stats_hw_offload: Configure HW vdev stats offload
+ * @cdp_pdev_param_undecoded_metadata_enable: Undecoded metadata capture enable
+ * @cdp_sawf_enabled: SAWF enable/disable
+ * @cdp_sawf_stats: SAWF stats config
+ * @cdp_vdev_param_traffic_end_ind: Traffic end indication enable/disable
+ * @cdp_skel_enable : Enable/Disable skeleton code for Umac reset debug
  */
 typedef union cdp_config_param_t {
 	/* peer params */
@@ -1322,6 +1328,8 @@ typedef union cdp_config_param_t {
 	uint8_t cdp_vdev_param_peer_tid_latency_enable;
 	uint8_t cdp_vdev_param_mesh_tid;
 	uint8_t cdp_vdev_param_dscp_tid_map_id;
+	bool cdp_vdev_param_mcast_vdev;
+	bool cdp_vdev_param_wrap;
 
 	/* pdev params */
 	bool cdp_pdev_param_cptr_latcy;
@@ -1354,16 +1362,25 @@ typedef union cdp_config_param_t {
 	bool cdp_pdev_param_atf_stats_enable;
 	bool cdp_pdev_param_config_special_vap;
 	bool cdp_pdev_param_reset_scan_spcl_vap_stats_enable;
+	bool cdp_pdev_param_enhanced_stats_enable;
+	bool cdp_pdev_param_isolation;
 
 	/* psoc params */
 	bool cdp_psoc_param_en_rate_stats;
 	int cdp_psoc_param_en_nss_cfg;
 	int cdp_psoc_param_preferred_hw_mode;
 	bool cdp_psoc_param_pext_stats;
+	bool cdp_psoc_param_ppeds_enabled;
 
 	bool cdp_skip_bar_update;
 	bool cdp_ipa_enabled;
 	bool cdp_psoc_param_vdev_stats_hw_offload;
+	bool cdp_pdev_param_undecoded_metadata_enable;
+	bool cdp_sawf_enabled;
+	uint8_t cdp_sawf_stats;
+	bool cdp_drop_3addr_mcast;
+	bool cdp_vdev_param_traffic_end_ind;
+	bool cdp_umac_rst_skel;
 } cdp_config_param_type;
 
 /**
@@ -1441,6 +1458,9 @@ enum cdp_pdev_bpr_param {
  * @CDP_ENABLE_PEER_TID_LATENCY: set peer tid latency enable flag
  * @CDP_SET_VAP_MESH_TID : Set latency tid in vap
  * @CDP_UPDATE_DSCP_TO_TID_MAP: Set DSCP to TID map id
+ * @CDP_SET_MCAST_VDEV : Set primary mcast vdev
+ * @CDP_ENABLE_WRAP: qwrap ap
+ * @CDP_ENABLE_TRAFFIC_END_INDICATION: enable/disable traffic end indication
  */
 enum cdp_vdev_param_type {
 	CDP_ENABLE_NAWDS,
@@ -1478,7 +1498,14 @@ enum cdp_vdev_param_type {
 #ifdef WLAN_VENDOR_SPECIFIC_BAR_UPDATE
 	CDP_SKIP_BAR_UPDATE_AP,
 #endif
-	CDP_UPDATE_DSCP_TO_TID_MAP
+	CDP_UPDATE_DSCP_TO_TID_MAP,
+	CDP_SET_MCAST_VDEV,
+	CDP_SET_MCAST_VDEV_HW_UPDATE,
+	CDP_DROP_3ADDR_MCAST,
+	CDP_ENABLE_WRAP,
+#ifdef DP_TRAFFIC_END_INDICATION
+	CDP_ENABLE_TRAFFIC_END_INDICATION,
+#endif
 };
 
 /*
@@ -1489,7 +1516,10 @@ enum cdp_vdev_param_type {
  * @CDP_SET_PREFERRED_HW_MODE: set preferred hw mode
  * @CDP_CFG_PEER_EXT_STATS: Peer extended stats mode.
  * @CDP_IPA_ENABLE : set IPA enable mode.
- * @CDP_SET_VDEV_STATS_HW_OFFLOAD: HW Vdev stats enable/disable
+ * @CDP_CFG_VDEV_STATS_HW_OFFLOAD: HW Vdev stats config
+ * @CDP_UMAC_RST_SKEL_ENABLE: Enable Umac reset skeleton code for debug
+ * @CDP_CDP_PPEDS_ENABLE: PPEDS is enabled or not
+ * @CDP_SAWF_STATS : set SAWF stats config
  */
 enum cdp_psoc_param_type {
 	CDP_ENABLE_RATE_STATS,
@@ -1497,7 +1527,11 @@ enum cdp_psoc_param_type {
 	CDP_SET_PREFERRED_HW_MODE,
 	CDP_CFG_PEER_EXT_STATS,
 	CDP_IPA_ENABLE,
-	CDP_SET_VDEV_STATS_HW_OFFLOAD,
+	CDP_CFG_VDEV_STATS_HW_OFFLOAD,
+	CDP_SAWF_ENABLE,
+	CDP_UMAC_RST_SKEL_ENABLE,
+	CDP_PPEDS_ENABLE,
+	CDP_SAWF_STATS,
 };
 
 #define TXRX_FW_STATS_TXSTATS                     1
@@ -1781,6 +1815,7 @@ struct cdp_delayed_tx_completion_ppdu_user {
  * @is_ampdu: mpdu aggregate or non-aggregate?
  * @success_bytes: bytes successfully transmitted
  * @retry_bytes: bytes retried
+ * @retry_mpdus: mpdus retried
  * @failed_msdus: MSDUs failed transmission
  * @duration: user duration in ppdu
  * @ltf_size: ltf_size
@@ -1838,6 +1873,12 @@ struct cdp_delayed_tx_completion_ppdu_user {
  * @debug_copied: flag to indicate bar frame copied
  * @peer_last_delayed_ba: flag to indicate peer last delayed ba
  * @phy_tx_time_us: Phy TX duration for the User
+ * @mpdu_bytes: accumulated bytes per mpdu for mem limit feature
+ * @punc_mode: puncutured mode to indicate punctured bw
+ * @punc_pattern_bitmap: bitmap indicating punctured pattern
+ * @mprot_type: medium protection type
+ * @rts_success: rts success
+ * @rts failure: rts failure
  */
 struct cdp_tx_completion_ppdu_user {
 	uint32_t completion_status:8,
@@ -1863,6 +1904,7 @@ struct cdp_tx_completion_ppdu_user {
 	uint32_t failed_bytes;
 	uint32_t success_msdus:16,
 		 retry_msdus:16;
+	uint32_t retry_mpdus;
 	uint32_t failed_msdus:16,
 		 duration:16;
 	uint32_t ltf_size:2,
@@ -1939,6 +1981,12 @@ struct cdp_tx_completion_ppdu_user {
 	bool peer_last_delayed_ba;
 
 	uint16_t phy_tx_time_us;
+	uint32_t mpdu_bytes;
+	uint8_t punc_mode;
+	uint16_t punc_pattern_bitmap;
+	uint8_t mprot_type:3,
+		rts_success:1,
+		rts_failure:1;
 };
 
 /**
@@ -2026,20 +2074,27 @@ struct cdp_tx_indication_mpdu_info {
 
 /**
  * struct cdp_tx_indication_info - Tx capture information
+ * @radiotap_done: Flag to say radiotap already done or not
+ *			0 - radiotap not updated
+ *			1 - radiotap header updated
  * @mpdu_info: Tx MPDU completion information
  * @mpdu_nbuf: reconstructed mpdu packet
  * @ppdu_desc: tx completion ppdu
  */
 struct cdp_tx_indication_info {
+	bool radiotap_done;
 	struct cdp_tx_indication_mpdu_info mpdu_info;
 	qdf_nbuf_t mpdu_nbuf;
 	struct cdp_tx_completion_ppdu *ppdu_desc;
+#ifdef QCA_SUPPORT_LITE_MONITOR
+	ol_osif_vdev_handle osif_vdev;
+#endif
 };
 
 /**
  * struct cdp_tx_mgmt_comp_info - Tx mgmt comp info
  * @ppdu_id: ppdu_id
- * @is_sgen_pkt: payload recevied from wmi or htt path
+ * @is_sgen_pkt: payload received from wmi or htt path
  * @retries_count: retries count
  * @tx_tsf: 64 bit timestamp
  */
@@ -2093,6 +2148,7 @@ struct cdp_tx_mgmt_comp_info {
  * @tlv_bitmap: tlv_bitmap for the PPDU
  * @sched_cmdid: schedule command id
  * @phy_ppdu_tx_time_us: Phy per PPDU TX duration
+ * @ppdu_bytes: accumulated bytes per ppdu for mem limit feature
  * @user: per-User stats (array of per-user structures)
  */
 struct cdp_tx_completion_ppdu {
@@ -2137,29 +2193,30 @@ struct cdp_tx_completion_ppdu {
 	uint32_t tlv_bitmap;
 	uint16_t sched_cmdid;
 	uint16_t phy_ppdu_tx_time_us;
+	uint32_t ppdu_bytes;
 	struct cdp_tx_completion_ppdu_user user[];
 };
 
 /**
  * struct cdp_dev_stats - Network device stats structure
  * @tx_packets: Tx total packets transmitted
- * @tx_bytes  : Tx total bytes transmitted
  * @tx_errors : Tx error due to FW tx failure, Ring failure DMA etc
  * @tx_dropped: Tx dropped is same as tx errors as above
  * @rx_packets: Rx total packets transmitted
- * @rx_bytes  : Rx total bytes transmitted
- * @rx_errors : Rx erros
+ * @rx_errors : Rx errors
  * @rx_dropped: Rx dropped stats
+ * @tx_bytes  : Tx total bytes transmitted
+ * @rx_bytes  : Rx total bytes transmitted
  */
 struct cdp_dev_stats {
 	uint32_t tx_packets;
-	uint32_t tx_bytes;
 	uint32_t tx_errors;
 	uint32_t tx_dropped;
 	uint32_t rx_packets;
-	uint32_t rx_bytes;
 	uint32_t rx_errors;
 	uint32_t rx_dropped;
+	uint64_t tx_bytes;
+	uint64_t rx_bytes;
 };
 
 /**
@@ -2255,6 +2312,9 @@ struct cdp_tx_completion_msdu {
  * @mpdu_fcs_ok_bitmap - MPDU with fcs ok bitmap
  * @retries - number of retries
  * @rx_ratekpbs - rx rate in kbps
+ * @rix - rate index
+ * @mpdu_retries - retries of mpdu in rx
+ * @rx_time_us - Rx duration
  */
 struct cdp_rx_stats_ppdu_user {
 	uint16_t peer_id;
@@ -2292,6 +2352,9 @@ struct cdp_rx_stats_ppdu_user {
 	uint32_t mpdu_err_byte_count;
 	uint32_t retries;
 	uint32_t rx_ratekbps;
+	uint32_t rix;
+	uint32_t mpdu_retries;
+	uint16_t rx_time_us;
 };
 
 /**
@@ -2341,6 +2404,40 @@ struct cdp_rx_stats_ppdu_user {
  * @user: per user stats in MU-user case
  * @nf: noise floor
  * @per_chain_rssi: rssi per antenna
+ * @punc_bw: punctured bw
+ * @phyrx_abort: rx aborted undecoded frame indication
+ * @phyrx_abort_reason: abort reason defined in phyrx_abort_request_info
+ * @l_sig_length: L SIG A length
+ * @l_sig_a_parity: L SIG A parity
+ * @l_sig_a_pkt_type: L SIG A info pkt type
+ * @l_sig_a_implicit_sounding: L SIG A info captured implicit sounding
+ * @ht_length: num of bytes in PSDU
+ * @ht_smoothing: Indicate ht_smoothing
+ * @ht_not_sounding: Indicate ht not sounding
+ * @ht_aggregation: Indicate ht aggregation
+ * @ht_stbc: Indicate ht stbc
+ * @ht_crc: Indicate ht crc
+ * @vht_crc: Indicate vht crc
+ * @vht_no_txop_ps: Indicate TXOP power save mode
+ * @bss_color_id: Indicate BSS color ID
+ * @beam_change: Indicates whether spatial mapping is changed
+ * @dl_ul_flag: Differentiates between DL and UL transmission
+ * @transmit_mcs: Indicates the data MCS
+ * @ldpc_extra_sym: LDPC extra symbol
+ * @special_reuse: Spatial reuse
+ * @ltf_sym: Indictaes HE NSTS
+ * @txbf: Indicates whether beamforming is applied
+ * @pe_disambiguity: packet extension disambiguity
+ * @pre_fec_pad: packet extension a factor
+ * @dopplar: Doppler support
+ * @txop_duration: Indicates the remaining time in the current TXOP
+ * @sig_b_mcs: MCS of HE-SIG-B
+ * @sig_b_dcm: DCM of HE-SIG-B
+ * @sig_b_sym: Number of symbols of HE-SIG-B
+ * @sig_b_comp: Compression mode of HE-SIG-B
+ * @he_crc: CRC for HE-SIG contents
+ * @usr_nss_sum: Sum of user nss
+ * @usr_ru_tones_sum: Sum of user ru_tones
  */
 struct cdp_rx_indication_ppdu {
 	uint32_t ppdu_id;
@@ -2394,13 +2491,50 @@ struct cdp_rx_indication_ppdu {
 	struct cdp_rx_su_evm_info evm_info;
 	uint32_t rx_antenna;
 	uint8_t num_users;
-	struct cdp_rx_stats_ppdu_user user[CDP_MU_MAX_USERS];
 	uint32_t nf;
 	uint8_t  per_chain_rssi[MAX_CHAIN];
 	uint8_t is_mcast_bcast;
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
 	struct cdp_rx_ppdu_cfr_info cfr_info;
 #endif
+	uint8_t punc_bw;
+#ifdef QCA_UNDECODED_METADATA_SUPPORT
+	bool phyrx_abort;
+	uint8_t phyrx_abort_reason;
+	uint32_t l_sig_length:12,
+		 l_sig_a_parity:1,
+		 l_sig_a_pkt_type:4,
+		 l_sig_a_implicit_sounding:1,
+		 vht_crc:8,
+		 group_id:6;
+	uint32_t ht_length:16,
+		 ht_smoothing:1,
+		 ht_not_sounding:1,
+		 ht_aggregation:1,
+		 ht_stbc:2,
+		 ht_crc:8,
+		 vht_no_txop_ps:1;
+	uint32_t bss_color_id:6,
+		 beam_change:1,
+		 dl_ul_flag:1,
+		 transmit_mcs:4,
+		 ldpc_extra_sym:1,
+		 special_reuse:4,
+		 ltf_sym:3,
+		 txbf:1,
+		 pe_disambiguity:1,
+		 pre_fec_pad:4,
+		 dopplar:1;
+	uint32_t txop_duration:7,
+		 sig_b_mcs:3,
+		 sig_b_dcm:1,
+		 sig_b_sym:4,
+		 sig_b_comp:1,
+		 he_crc:4;
+#endif
+	uint8_t usr_nss_sum;
+	uint32_t usr_ru_tones_sum;
+	struct cdp_rx_stats_ppdu_user user[];
 };
 
 /**
@@ -2584,12 +2718,14 @@ struct cdp_flow_stats {
 /**
  * cdp_flow_stats - Per-Flow (5-tuple) statistics
  * @msdu_count: number of rx msdus matching this flow
+ * @mon_msdu_count: number of msdus matching this flow in mon path
  *
  * HW also includes msdu_byte_count and timestamp, which
  * are not currently tracked in SW.
  */
 struct cdp_flow_stats {
 	uint32_t msdu_count;
+	uint32_t mon_msdu_count;
 };
 #endif
 
@@ -2613,6 +2749,9 @@ enum cdp_flow_protocol_type {
 
 /**
  * cdp_rx_flow_tuple_info - RX flow tuple info used for addition/deletion
+ * @tuple_populated:
+ * @is_exception: Flows which are added to flow table but not aggregated.
+ * @bypass_fisa: Flow which are not added to flow table.
  * @dest_ip_127_96: destination IP address bit fields 96-127
  * @dest_ip_95_64: destination IP address bit fields 64-95
  * @dest_ip_63_32: destination IP address bit fields 32-63
@@ -2629,6 +2768,7 @@ struct cdp_rx_flow_tuple_info {
 #ifdef WLAN_SUPPORT_RX_FISA
 	uint8_t tuple_populated;
 	uint8_t is_exception;
+	bool bypass_fisa;
 #endif
 	uint32_t dest_ip_127_96;
 	uint32_t dest_ip_95_64;
@@ -2687,7 +2827,7 @@ struct cdp_scan_spcl_vap_stats {
  * @qdf_osdev: QDF device
  * @ol_ops: Offload Operations
  * @device_id: Device ID
- * @ml_context: DP ML object conext
+ * @ml_context: DP ML object context
  * @mlo_chip_id: MLO chip id, for legacy SOCs chip_id need to 0
  * @mlo_enabled: MLO enable bit
  */

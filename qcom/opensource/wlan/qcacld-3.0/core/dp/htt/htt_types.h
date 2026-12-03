@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011, 2014-2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -42,7 +42,7 @@
 
 /*
  * Set the base misclist size to the size of the htt tx copy engine
- * to guarantee that a packet on the misclist wont be freed while it
+ * to guarantee that a packet on the misclist won't be freed while it
  * is sitting in the copy engine.
  */
 #define HTT_HTC_PKT_MISCLIST_SIZE          2048
@@ -121,7 +121,7 @@ struct htt_ipa_uc_tx_resource_t {
 	qdf_shared_mem_t *tx_ce_idx;
 	qdf_shared_mem_t *tx_comp_ring;
 
-	uint32_t tx_comp_idx_paddr;
+	qdf_dma_addr_t tx_comp_idx_paddr;
 	qdf_shared_mem_t **tx_buf_pool_strg;
 	uint32_t alloc_tx_buf_cnt;
 	bool ipa_smmu_mapped;
@@ -408,7 +408,7 @@ struct htt_pdev_t {
 #endif /* defined(HELIUMPLUS) */
 
 	int download_len;
-	void (*tx_send_complete_part2)(void *pdev, QDF_STATUS status,
+	void (*tx_send_complete_part2)(void *pdev, A_STATUS status,
 				       qdf_nbuf_t msdu, uint16_t msdu_id);
 
 	HTT_TX_MUTEX_TYPE htt_tx_mutex;

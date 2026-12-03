@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -52,6 +52,23 @@ enum wlan_wds_mode {
 	/* keep this last */
 	WLAN_WDS_MODE_LAST,
 	WLAN_WDS_MODE_MAX = WLAN_WDS_MODE_LAST - 1,
+};
+
+/* debug_packet_log_type: Debug packet log type
+ * DEBUG_PKTLOG_TYPE_NONE: Debug packet log is disabled
+ * DEBUG_PKTLOG_TYPE_MGMT: Management frames logging is enabled.
+ * DEBUG_PKTLOG_TYPE_EAPOL: EAPOL packets logging is enabled.
+ * DEBUG_PKTLOG_TYPE_DHCP: DHCP packets logging is enabled.
+ * DEBUG_PKTLOG_TYPE_ACTION: Action frames logging is enabled.
+ * DEBUG_PKTLOG_TYPE_ARP: ARP packets logging is enabled.
+ */
+enum debug_packet_log_type {
+	DEBUG_PKTLOG_TYPE_NONE   = 0x0,
+	DEBUG_PKTLOG_TYPE_MGMT   = 0x1,
+	DEBUG_PKTLOG_TYPE_EAPOL  = 0x2,
+	DEBUG_PKTLOG_TYPE_DHCP   = 0x4,
+	DEBUG_PKTLOG_TYPE_ACTION = 0x8,
+	DEBUG_PKTLOG_TYPE_ARP    = 0x10,
 };
 
 /*
@@ -181,26 +198,51 @@ enum wlan_wds_mode {
 		"rf test mode Enable Flag")
 
 #ifdef CONFIG_BAND_6GHZ
-/*
- * standard_6ghz_connection_policy - Enable 6 GHz standard connection policy
+/**
+ * relaxed_6ghz_conn_policy - Enable 6ghz relaxed connection policy
  * @Min: 0
  * @Max: 1
- * @Default: 1
+ * @Default: 0
  *
- * This ini is used to set standard 6 GHz policies where STA will be
- * allowed to scan and connect to any 6 GHz AP.
+ * This cfg is used to set 6Ghz relaxed connection policies where STA
+ * will be allowed to operate in VLP mode and scan/connect to 6 GHz BSS
+ * with unmatching country code.
  *
  * Related: None
  *
  * Supported Feature: STA
  */
-#define CFG_6GHZ_STANDARD_CONNECTION_POLICY CFG_INI_BOOL( \
-		"standard_6ghz_connection_policy", \
-		1, \
-		"6ghz standard 6 GHZ connection policy")
-#define CFG_6GHZ_STD_CONN_POLICY	CFG(CFG_6GHZ_STANDARD_CONNECTION_POLICY)
+#define CFG_RELAXED_6GHZ_CONN_POLICY CFG_BOOL( \
+		"relaxed_6ghz_conn_policy", \
+		0, \
+		"6ghz relaxed connection policy")
+#define CFG_RELAX_6GHZ_CONN_POLICY	CFG(CFG_RELAXED_6GHZ_CONN_POLICY)
 #else
-#define CFG_6GHZ_STD_CONN_POLICY
+#define CFG_RELAX_6GHZ_CONN_POLICY
+#endif
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/*
+ * emlsr_mode_enable - Enable eMLSR mode support
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This cfg is used to enable eMLSR mode
+ * If 0 - MLMR mode (Default mode)
+ * If 1 - eMLSR mode
+ *
+ * Related: None
+ *
+ * Supported Feature: STA
+ */
+#define CFG_EMLSR_MODE_ENABLE CFG_BOOL( \
+		"emlsr_mode_enable", \
+		0, \
+		"eMLSR mode enable flag")
+#define CFG_EMLSR_MODE_ENABLED	CFG(CFG_EMLSR_MODE_ENABLE)
+#else
+#define CFG_EMLSR_MODE_ENABLED
 #endif
 
 /*
@@ -349,7 +391,7 @@ enum wlan_wds_mode {
  * @Default: 0 (disabled)
  *
  * This INI item is used to control subsystem restart(SSR) test framework
- * Set it's value to 1 to enable APPS trigerred SSR testing
+ * Set it's value to 1 to enable APPS triggered SSR testing
  *
  * Related: None
  *
@@ -603,15 +645,16 @@ enum wlan_wds_mode {
  * gEnableDebugLog - Enable/Disable the Connection related logs
  * @Min: 0
  * @Max: 0xFF
- * @Default: 0x0F
+ * @Default: 0x01
  *
  * This ini is used to enable/disable the connection related logs
- * 0x1 - Enable mgmt pkt logs (excpet probe req/rsp, beacons).
- * 0x2 - Enable EAPOL pkt logs.
- * 0x4 - Enable DHCP pkt logs.
- * 0x8 - Enable mgmt action frames logs.
- * 0x0 - Disable all the above connection related logs.
- * The default value of 0x0F will enable all the above logs
+ * 0x1  - Enable mgmt pkt logs (except probe req/rsp, beacons).
+ * 0x2  - Enable EAPOL pkt logs.
+ * 0x4  - Enable DHCP pkt logs.
+ * 0x8  - Enable mgmt action frames logs.
+ * 0x10 - Enable ARP pkt logs.
+ * 0x0  - Disable all the above connection related logs.
+ * The default value of 0x01 will enable all the mgmt logs
  *
  * Related: None
  *
@@ -623,7 +666,7 @@ enum wlan_wds_mode {
  */
 #define CFG_ENABLE_DEBUG_PACKET_LOG CFG_INI_UINT( \
 				"gEnableDebugLog", \
-				0, 0xFF, 0x0F, \
+				0, 0xFF, 0x01, \
 				CFG_VALUE_OR_DEFAULT, \
 				"Enable debug log")
 
@@ -754,7 +797,7 @@ enum wlan_wds_mode {
  * gEnableRingBuffer - Enable Ring Buffer for Bug Report
  * @Min: 0
  * @Max: 1
- * @Default: 0
+ * @Default: 1
  *
  * This ini is used to enable Ring Buffer
  *
@@ -768,7 +811,7 @@ enum wlan_wds_mode {
  */
 #define CFG_ENABLE_RING_BUFFER CFG_INI_BOOL( \
 		"gEnableRingBuffer", \
-		0, \
+		1, \
 		"To Enable Ring Buffer")
 
 /*
@@ -980,23 +1023,40 @@ enum wlan_wds_mode {
 		"", \
 		"Set mgmt action frame hw tx retry count")
 
+#if defined(WLAN_FEATURE_SR)
 /*
  * <ini>
+ * sr_enable_modes - Modes for which SR(Spatial Reuse) feature can be enabled
+ * @Min: 0x00
+ * @Max: 0xf
+ * @Default: 0x1
  *
- * enable_reduce_pwr_scan - Enable/Disable reduced power scan mode
- * @Min: 0 Disable
- * @Max: 1 Enable
- * @Default: 0
+ * This ini is used to check for which mode SR feature is enabled
+ *
+ * Bit 0: Enable/Disable SR feature for STA
+ * Bit 1: Enable/Disable SR feature for SAP
+ * Bit 2: Enable/Disable SR feature for P2P CLI
+ * Bit 3: Enable/Disable SR feature for P2P GO
  *
  * Related: None
  *
+ * Supported Feature: STA/SAP
+ *
+ * Usage: External
  *
  * </ini>
  */
-#define CFG_REDUCE_PWR_SCAN_MODE CFG_INI_BOOL( \
-	"enable_reduce_pwr_scan", \
-	1, \
-	"Reduce power scan mode")
+#define CFG_SR_ENABLE_MODES CFG_INI_UINT( \
+		"sr_enable_modes",\
+		0x0,\
+		0xf,\
+		0x1,\
+		CFG_VALUE_OR_DEFAULT, \
+		"To decide for which mode SR feature is enabled")
+#define CFG_SR_ENABLE_MODES_ALL CFG(CFG_SR_ENABLE_MODES)
+#else
+#define CFG_SR_ENABLE_MODES_ALL
+#endif
 
 #define CFG_GENERIC_ALL \
 	CFG(CFG_ENABLE_DEBUG_PACKET_LOG) \
@@ -1035,7 +1095,8 @@ enum wlan_wds_mode {
 	CFG(CFG_RF_TEST_MODE_SUPP_ENABLED) \
 	CFG_WDS_MODE_ALL \
 	CFG(CFG_TX_RETRY_MULTIPLIER) \
-	CFG(CFG_MGMT_FRAME_HW_TX_RETRY_COUNT)\
-	CFG_6GHZ_STD_CONN_POLICY \
-	CFG(CFG_REDUCE_PWR_SCAN_MODE)
+	CFG(CFG_MGMT_FRAME_HW_TX_RETRY_COUNT) \
+	CFG_RELAX_6GHZ_CONN_POLICY \
+	CFG_EMLSR_MODE_ENABLED \
+	CFG_SR_ENABLE_MODES_ALL
 #endif /* __CFG_MLME_GENERIC_H */

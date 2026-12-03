@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -136,7 +136,9 @@ static QDF_STATUS p2p_vdev_check_valid(struct tx_action_context *tx_ctx)
 	    (tx_ctx->frame_info.sub_type == P2P_MGMT_ACTION) &&
 	    (tx_ctx->frame_info.public_action_type ==
 	     P2P_PUBLIC_ACTION_NOT_SUPPORT) &&
-	    (tx_ctx->frame_info.action_type == P2P_ACTION_NOT_SUPPORT)) {
+	    (tx_ctx->frame_info.action_type == P2P_ACTION_NOT_SUPPORT) &&
+	    !(wlan_vdev_mlme_feat_cap_get(vdev, WLAN_VDEV_F_SON) &&
+	      !tx_ctx->off_chan)) {
 		p2p_debug("drop action frame for SAP");
 		status = QDF_STATUS_E_FAILURE;
 	}
@@ -183,7 +185,9 @@ static QDF_STATUS p2p_vdev_check_valid(struct tx_action_context *tx_ctx)
 	    (tx_ctx->frame_info.sub_type == P2P_MGMT_ACTION) &&
 	    (tx_ctx->frame_info.public_action_type ==
 	     P2P_PUBLIC_ACTION_NOT_SUPPORT) &&
-	    (tx_ctx->frame_info.action_type == P2P_ACTION_NOT_SUPPORT)) {
+	    (tx_ctx->frame_info.action_type == P2P_ACTION_NOT_SUPPORT) &&
+	    !(wlan_vdev_mlme_feat_cap_get(vdev, WLAN_VDEV_F_SON) &&
+	      !tx_ctx->off_chan)) {
 		p2p_debug("drop action frame for SAP");
 		status = QDF_STATUS_E_FAILURE;
 	}
@@ -514,7 +518,6 @@ static uint8_t p2p_get_noa_attr_stream(
  * @p2p_ie:       pointer to p2p ie
  * @noa_attr:     pointer to noa attr
  * @total_len:    pointer to total length of ie
- * @noa_stream:   noa stream
  *
  * This function updates noa stream.
  *
@@ -660,6 +663,7 @@ static QDF_STATUS p2p_populate_mac_header(
 	uint16_t seq_num;
 	uint8_t pdev_id;
 	struct wlan_objmgr_vdev *vdev;
+	enum QDF_OPMODE opmode;
 
 	psoc = tx_ctx->p2p_soc_obj->soc;
 
@@ -678,14 +682,25 @@ static QDF_STATUS p2p_populate_mac_header(
 		peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
 					    WLAN_P2P_ID);
 	}
-	if (!peer && tx_ctx->rand_mac_tx) {
+	if (!peer) {
 		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
 							    tx_ctx->vdev_id,
 							    WLAN_P2P_ID);
 		if (vdev) {
-			mac_addr = wlan_vdev_mlme_get_macaddr(vdev);
-			peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
-						    WLAN_P2P_ID);
+			opmode = wlan_vdev_mlme_get_opmode(vdev);
+			/*
+			 * For NAN iface, retrieves mac address from vdev
+			 * as it is self peer. Also, rand_mac_tx would be
+			 * false as tx channel is not available.
+			 */
+			if (opmode == QDF_NAN_DISC_MODE ||
+			    tx_ctx->rand_mac_tx) {
+				mac_addr = wlan_vdev_mlme_get_macaddr(vdev);
+				peer = wlan_objmgr_get_peer(psoc, pdev_id,
+							    mac_addr,
+							    WLAN_P2P_ID);
+			}
+
 			wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
 		}
 	}
@@ -754,6 +769,12 @@ static char *p2p_get_frame_type_str(struct p2p_frame_info *frame_info)
 		return "GAS come back request";
 	case P2P_PUBLIC_ACTION_GAS_COMB_RSP:
 		return "GAS come back response";
+	case P2P_PUBLIC_ACTION_WNM_BTM_REQ:
+		return "BTM request";
+	case P2P_PUBLIC_ACTION_RRM_BEACON_REQ:
+		return "BEACON request";
+	case P2P_PUBLIC_ACTION_RRM_NEIGHBOR_RSP:
+		return "NEIGHBOR response";
 	default:
 		return "Other frame";
 	}
@@ -786,8 +807,8 @@ static void p2p_init_frame_info(struct p2p_frame_info *frame_info)
  *
  * Return: QDF_STATUS_SUCCESS - in case of success
  */
-QDF_STATUS p2p_get_frame_info(uint8_t *data_buf, uint32_t length,
-			      struct p2p_frame_info *frame_info)
+static QDF_STATUS p2p_get_frame_info(uint8_t *data_buf, uint32_t length,
+	struct p2p_frame_info *frame_info)
 {
 	uint8_t type;
 	uint8_t sub_type;
@@ -815,18 +836,43 @@ QDF_STATUS p2p_get_frame_info(uint8_t *data_buf, uint32_t length,
 		return QDF_STATUS_SUCCESS;
 
 	buf += P2P_ACTION_OFFSET;
-	if (length > P2P_PUBLIC_ACTION_FRAME_TYPE_OFFSET &&
-	    buf[0] == P2P_PUBLIC_ACTION_FRAME &&
-	    buf[1] == P2P_PUBLIC_ACTION_VENDOR_SPECIFIC &&
-	    !qdf_mem_cmp(&buf[2], P2P_OUI, P2P_OUI_SIZE)) {
-		buf = data_buf +
-			P2P_PUBLIC_ACTION_FRAME_TYPE_OFFSET;
-		action_type = buf[0];
-		if (action_type > P2P_PUBLIC_ACTION_PROV_DIS_RSP)
-			frame_info->public_action_type =
-				P2P_PUBLIC_ACTION_NOT_SUPPORT;
-		else
-			frame_info->public_action_type = action_type;
+	if (length > P2P_PUBLIC_ACTION_FRAME_TYPE_OFFSET) {
+		switch (buf[0]) {
+		case P2P_PUBLIC_ACTION_FRAME:
+			if (buf[1] == P2P_PUBLIC_ACTION_VENDOR_SPECIFIC &&
+			    !qdf_mem_cmp(&buf[2], P2P_OUI, P2P_OUI_SIZE)) {
+				buf = data_buf +
+					P2P_PUBLIC_ACTION_FRAME_TYPE_OFFSET;
+				action_type = buf[0];
+				if (action_type > P2P_PUBLIC_ACTION_PROV_DIS_RSP)
+					frame_info->public_action_type =
+						P2P_PUBLIC_ACTION_NOT_SUPPORT;
+				else
+					frame_info->public_action_type =
+						action_type;
+			}
+			break;
+		case WNM_ACTION_FRAME:
+			if (buf[1] == WNM_BSS_TM_REQUEST) {
+				action_type = buf[0];
+				frame_info->public_action_type =
+					P2P_PUBLIC_ACTION_WNM_BTM_REQ;
+			}
+			break;
+		case RRM_ACTION_FRAME:
+			if (buf[1] == RRM_RADIO_MEASURE_REQ) {
+				action_type = buf[0];
+				frame_info->public_action_type =
+					P2P_PUBLIC_ACTION_RRM_BEACON_REQ;
+			} else if (buf[1] == RRM_NEIGHBOR_RPT) {
+				action_type = buf[0];
+				frame_info->public_action_type =
+					P2P_PUBLIC_ACTION_RRM_NEIGHBOR_RSP;
+			}
+			break;
+		default:
+			break;
+		}
 	} else if (length > P2P_ACTION_FRAME_TYPE_OFFSET &&
 		   buf[0] == P2P_ACTION_VENDOR_SPECIFIC_CATEGORY &&
 		   !qdf_mem_cmp(&buf[1], P2P_OUI, P2P_OUI_SIZE)) {
@@ -847,22 +893,6 @@ QDF_STATUS p2p_get_frame_info(uint8_t *data_buf, uint32_t length,
 	p2p_debug("%s", p2p_get_frame_type_str(frame_info));
 
 	return QDF_STATUS_SUCCESS;
-}
-
-bool p2p_is_action_frame_of_p2p_type(uint8_t *data_buf, uint32_t length)
-{
-	struct p2p_frame_info frame_info = {0};
-	QDF_STATUS status;
-
-	status = p2p_get_frame_info(data_buf, length, &frame_info);
-	if (QDF_IS_STATUS_ERROR(status))
-		return false;
-
-	if (frame_info.public_action_type != P2P_PUBLIC_ACTION_NOT_SUPPORT ||
-	    frame_info.action_type != P2P_ACTION_NOT_SUPPORT)
-		return true;
-
-	return false;
 }
 
 #ifdef WLAN_FEATURE_P2P_DEBUG
@@ -939,9 +969,9 @@ static QDF_STATUS p2p_rx_update_connection_status(
 
 	if (rx_frame_info->public_action_type !=
 		P2P_PUBLIC_ACTION_NOT_SUPPORT)
-		p2p_info_rl("%s <--- OTA from " QDF_MAC_ADDR_FMT,
-			    p2p_get_frame_type_str(rx_frame_info),
-			    QDF_MAC_ADDR_REF(mac_from));
+		p2p_info("%s <--- OTA from " QDF_MAC_ADDR_FMT,
+			  p2p_get_frame_type_str(rx_frame_info),
+			  QDF_MAC_ADDR_REF(mac_from));
 
 	if ((rx_frame_info->public_action_type ==
 			P2P_PUBLIC_ACTION_PROV_DIS_REQ) ||
@@ -950,7 +980,7 @@ static QDF_STATUS p2p_rx_update_connection_status(
 	    (rx_frame_info->public_action_type ==
 			P2P_PUBLIC_ACTION_NEG_RSP)) {
 		p2p_status_update(p2p_soc_obj, P2P_GO_NEG_PROCESS);
-		p2p_info_rl("[P2P State]Inactive state to GO negotiation progress state");
+		p2p_info("[P2P State]Inactive state to GO negotiation progress state");
 	} else if (((rx_frame_info->public_action_type ==
 		     P2P_PUBLIC_ACTION_NEG_CNF) ||
 		   (rx_frame_info->public_action_type ==
@@ -958,12 +988,12 @@ static QDF_STATUS p2p_rx_update_connection_status(
 		   (p2p_soc_obj->connection_status ==
 		    P2P_GO_NEG_PROCESS)) {
 		p2p_status_update(p2p_soc_obj, P2P_GO_NEG_COMPLETED);
-		p2p_info_rl("[P2P State]GO negotiation progress to GO negotiation completed state");
+		p2p_info("[P2P State]GO negotiation progress to GO negotiation completed state");
 	} else if ((rx_frame_info->public_action_type ==
 		    P2P_PUBLIC_ACTION_INVIT_REQ) &&
 		   (p2p_soc_obj->connection_status == P2P_NOT_ACTIVE)) {
 		p2p_status_update(p2p_soc_obj, P2P_GO_NEG_COMPLETED);
-		p2p_info_rl("[P2P State]Inactive state to GO negotiation completed state Autonomous GO formation");
+		p2p_info("[P2P State]Inactive state to GO negotiation completed state Autonomous GO formation");
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -1159,31 +1189,17 @@ static QDF_STATUS p2p_mgmt_tx(struct tx_action_context *tx_ctx,
 	void *mac_addr;
 	uint8_t pdev_id;
 	struct wlan_objmgr_vdev *vdev;
-	struct wlan_objmgr_pdev *pdev;
+	enum QDF_OPMODE opmode;
 
 	psoc = tx_ctx->p2p_soc_obj->soc;
 	mgmt_param.tx_frame = packet;
 	mgmt_param.frm_len = buf_len;
 	mgmt_param.vdev_id = tx_ctx->vdev_id;
 	mgmt_param.pdata = frame;
-
-	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, tx_ctx->vdev_id,
-						    WLAN_P2P_ID);
-	if (!vdev)
-		return QDF_STATUS_E_INVAL;
-
-	pdev = wlan_vdev_get_pdev(vdev);
-	if (!pdev) {
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
-		return QDF_STATUS_E_INVAL;
-	}
-
 	mgmt_param.chanfreq = tx_ctx->chan_freq;
-
 	mgmt_param.qdf_ctx = wlan_psoc_get_qdf_dev(psoc);
 	if (!(mgmt_param.qdf_ctx)) {
 		p2p_err("qdf ctx is null");
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
 		return QDF_STATUS_E_INVAL;
 	}
 	p2p_mgmt_set_hw_retry_count(psoc, tx_ctx, &mgmt_param);
@@ -1198,15 +1214,33 @@ static QDF_STATUS p2p_mgmt_tx(struct tx_action_context *tx_ctx,
 		peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
 					    WLAN_P2P_ID);
 	}
-	if (!peer && tx_ctx->rand_mac_tx) {
+	if (!peer) {
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							    tx_ctx->vdev_id,
+							    WLAN_P2P_ID);
 		if (vdev) {
-			mac_addr = wlan_vdev_mlme_get_macaddr(vdev);
-			peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
-						    WLAN_P2P_ID);
+			opmode = wlan_vdev_mlme_get_opmode(vdev);
+			/*
+			 * For NAN iface, retrieves mac address from vdev
+			 * as it is self peer. Also, rand_mac_tx would be
+			 * false as tx channel is not available.
+			 */
+			if (opmode == QDF_NAN_DISC_MODE ||
+			    tx_ctx->rand_mac_tx) {
+				mac_addr = wlan_vdev_mlme_get_mldaddr(vdev);
+				/* for non-MLO case, mld address will zero */
+				if (qdf_is_macaddr_zero(
+					(struct qdf_mac_addr *)mac_addr))
+					mac_addr =
+					wlan_vdev_mlme_get_macaddr(vdev);
+
+				peer = wlan_objmgr_get_peer(psoc, pdev_id,
+							    mac_addr,
+							    WLAN_P2P_ID);
+			}
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
 		}
 	}
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
-
 	if (!peer) {
 		p2p_err("no valid peer");
 		return QDF_STATUS_E_INVAL;
@@ -2685,7 +2719,7 @@ p2p_process_set_rand_mac(struct p2p_set_mac_filter_req *set_filter_req)
 	struct wlan_objmgr_psoc *soc;
 	struct wlan_lmac_if_p2p_tx_ops *p2p_ops;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-	struct p2p_set_mac_filter param;
+	struct set_rx_mac_filter param;
 	struct p2p_vdev_priv_obj *p2p_vdev_obj;
 	struct wlan_objmgr_vdev *vdev;
 
@@ -2814,7 +2848,8 @@ p2p_is_vdev_support_rand_mac(struct wlan_objmgr_vdev *vdev)
 	mode = wlan_vdev_mlme_get_opmode(vdev);
 	if (mode == QDF_STA_MODE ||
 	    mode == QDF_P2P_CLIENT_MODE ||
-	    mode == QDF_P2P_DEVICE_MODE)
+	    mode == QDF_P2P_DEVICE_MODE ||
+	    mode == QDF_NAN_DISC_MODE)
 		return true;
 	return false;
 }
@@ -2884,11 +2919,11 @@ p2p_set_rand_mac(struct wlan_objmgr_psoc *soc, uint32_t vdev_id,
 	status = p2p_set_mac_filter(soc, vdev_id, mac, freq, true,
 				    p2p_set_mac_filter_callback, req_cookie);
 	if (status != QDF_STATUS_SUCCESS) {
-		p2p_err("random_mac:set mac fitler failure %d", status);
+		p2p_err("random_mac:set mac filter failure %d", status);
 	} else {
 		err = osif_request_wait_for_response(request);
 		if (err) {
-			p2p_err("random_mac:timeout for set mac fitler %d",
+			p2p_err("random_mac:timeout for set mac filter %d",
 				err);
 		} else {
 			priv = osif_request_priv(request);
@@ -3016,18 +3051,35 @@ void p2p_rand_mac_tx(struct wlan_objmgr_pdev *pdev,
 		     struct tx_action_context *tx_action)
 {
 	struct wlan_objmgr_psoc *soc;
+	struct wlan_objmgr_vdev *vdev;
 	QDF_STATUS status;
+	bool is_vdev_up;
 
 	if (!tx_action || !tx_action->p2p_soc_obj ||
 	    !tx_action->p2p_soc_obj->soc)
 		return;
 	soc = tx_action->p2p_soc_obj->soc;
 
+	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(pdev, tx_action->vdev_id,
+						    WLAN_P2P_ID);
+	if (!vdev) {
+		p2p_err("vdev is null id:%d", tx_action->vdev_id);
+		return;
+	}
+
+	/*
+	 * For PASN authentication frames, fw may request PASN authentication
+	 * with source address same as vdev mac address when vdev is not already
+	 * started. Allow RX_FILTER configuration for vdev mac address also if
+	 * vdev is not started to prevent PASN authentication frame drops.
+	 */
+	is_vdev_up = QDF_IS_STATUS_SUCCESS(wlan_vdev_is_up(vdev));
 	if (!tx_action->no_ack && tx_action->chan_freq &&
 	    tx_action->buf_len > MIN_MAC_HEADER_LEN &&
 	    p2p_is_vdev_support_rand_mac_by_id(soc, tx_action->vdev_id) &&
-	    p2p_is_random_mac(soc, tx_action->vdev_id,
-			      &tx_action->buf[SRC_MAC_ADDR_OFFSET])) {
+	    (p2p_is_random_mac(soc, tx_action->vdev_id,
+			      &tx_action->buf[SRC_MAC_ADDR_OFFSET]) ||
+	     !is_vdev_up)) {
 		status = p2p_request_random_mac(
 			soc, tx_action->vdev_id,
 			&tx_action->buf[SRC_MAC_ADDR_OFFSET],
@@ -3039,6 +3091,8 @@ void p2p_rand_mac_tx(struct wlan_objmgr_pdev *pdev,
 		else
 			tx_action->rand_mac_tx = false;
 	}
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
 }
 
 void
@@ -3090,7 +3144,6 @@ QDF_STATUS p2p_process_mgmt_tx(struct tx_action_context *tx_ctx)
 	struct wlan_objmgr_vdev *vdev;
 	QDF_STATUS status;
 	bool is_vdev_connected = false;
-	qdf_freq_t curr_op_freq;
 
 	status = p2p_tx_context_check_valid(tx_ctx);
 	if (status != QDF_STATUS_SUCCESS) {
@@ -3118,7 +3171,7 @@ QDF_STATUS p2p_process_mgmt_tx(struct tx_action_context *tx_ctx)
 	status = p2p_get_frame_info(tx_ctx->buf, tx_ctx->buf_len,
 			&(tx_ctx->frame_info));
 	if (status != QDF_STATUS_SUCCESS) {
-		p2p_err("unsupport frame");
+		p2p_err("unsupported frame");
 		status = QDF_STATUS_E_INVAL;
 		goto fail;
 	}
@@ -3153,13 +3206,9 @@ QDF_STATUS p2p_process_mgmt_tx(struct tx_action_context *tx_ctx)
 	if (mode == QDF_STA_MODE)
 		is_vdev_connected = wlan_cm_is_vdev_connected(vdev);
 
-	curr_op_freq = wlan_get_operation_chan_freq(vdev);
-
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
 
-	if (!tx_ctx->off_chan || !tx_ctx->chan_freq ||
-	    (curr_op_freq && curr_op_freq == tx_ctx->chan_freq &&
-	     !tx_ctx->duration)) {
+	if (!tx_ctx->off_chan || !tx_ctx->chan_freq) {
 		if (!tx_ctx->chan_freq)
 			p2p_check_and_update_channel(tx_ctx);
 		if (!tx_ctx->chan_freq && mode == QDF_STA_MODE &&
@@ -3347,10 +3396,6 @@ QDF_STATUS p2p_process_mgmt_tx_ack_cnf(
 	return QDF_STATUS_SUCCESS;
 }
 
-#define P2P_IS_SOCIAL_CHANNEL(center_freq)	\
-	(((center_freq) == 2412) || ((center_freq) == 2437) || \
-			((center_freq) == 2462))
-
 QDF_STATUS p2p_process_rx_mgmt(
 	struct p2p_rx_mgmt_event *rx_mgmt_event)
 {
@@ -3397,16 +3442,6 @@ QDF_STATUS p2p_process_rx_mgmt(
 		} else {
 			p2p_debug("p2p frame, extend roc accordingly");
 			p2p_extend_roc_timer(p2p_soc_obj, &frame_info);
-		}
-
-		if (frame_info.public_action_type ==
-		    P2P_PUBLIC_ACTION_NEG_REQ &&
-		    wlan_reg_is_24ghz_ch_freq(rx_mgmt->rx_freq) &&
-		    !P2P_IS_SOCIAL_CHANNEL(rx_mgmt->rx_freq)) {
-			p2p_debug("Drop P2P Negotiation Req due to non-Social channel: %d",
-				  rx_mgmt->rx_freq);
-			qdf_mem_free(rx_mgmt);
-			return QDF_STATUS_SUCCESS;
 		}
 	}
 

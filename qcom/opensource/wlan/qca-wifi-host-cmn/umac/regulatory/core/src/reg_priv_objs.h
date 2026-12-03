@@ -84,21 +84,22 @@ struct chan_change_cbk_entry {
 	void *arg;
 };
 
-#ifdef CONFIG_REG_CLIENT
-#define MAX_INDOOR_LIST_SIZE 3
+/**
+ * typedef reg_ctry_change_callback() - Regulatory country change callback
+ * @mac_ctx: Pointer to mac context
+ * @vdev_id: vdev ID
+ */
+typedef void (*reg_ctry_change_callback)(
+		uint8_t vdev_id);
 
 /**
- * struct indoor_concurrency_list - Active indoor station list
- * @vdev_id: vdev ID
- * @freq: frequency of the interface
- * @chan_range: Range of channels based on bandwidth
+ * struct ctry_change_cbk_entry - Country change callback entry
+ * @cbk: Callback
  */
-struct indoor_concurrency_list {
-	uint8_t vdev_id;
-	uint32_t freq;
-	const struct bonded_channel_freq *chan_range;
+struct ctry_change_cbk_entry {
+	reg_ctry_change_callback cbk;
 };
-#endif
+
 /**
  * struct wlan_regulatory_psoc_priv_obj - wlan regulatory psoc private object
  * @mas_chan_params: master channel parameters list
@@ -134,7 +135,13 @@ struct indoor_concurrency_list {
  * userspace
  * @coex_unsafe_chan_reg_disable: To disable reg channels for received coex
  * unsafe channels list
+ * @reg_afc_dev_type: AFC device deployment type from BDF
+ * @reg_is_eirp_support_preferred: Whether target prefers EIRP format for
+ * WMI Set TPC command
  * @sta_sap_scc_on_indoor_channel: Value of sap+sta scc on indoor support
+ * @fcc_rules_ptr : Value of fcc channel frequency and tx_power list received
+ * from firmware
+ * @set_fcc_channel: Flag to set fcc channels
  */
 struct wlan_regulatory_psoc_priv_obj {
 	struct mas_chan_params mas_chan_params[PSOC_MAX_PHY_REG_CAP];
@@ -175,6 +182,7 @@ struct wlan_regulatory_psoc_priv_obj {
 	bool user_ctry_set;
 	struct chan_change_cbk_entry cbk_list[REG_MAX_CHAN_CHANGE_CBKS];
 	uint8_t num_chan_change_cbks;
+	struct ctry_change_cbk_entry cc_cbk;
 	uint8_t ch_avoid_ind;
 	struct unsafe_ch_list unsafe_chan_list;
 	struct ch_avoid_ind_type avoid_freq_list;
@@ -202,7 +210,15 @@ struct wlan_regulatory_psoc_priv_obj {
 	bool coex_unsafe_chan_nb_user_prefer;
 	bool coex_unsafe_chan_reg_disable;
 #endif
+#ifdef CONFIG_AFC_SUPPORT
+	enum reg_afc_dev_deploy_type reg_afc_dev_type;
+	bool reg_is_eirp_support_preferred;
+#endif
 	bool sta_sap_scc_on_indoor_channel;
+#ifdef CONFIG_REG_CLIENT
+	struct cur_fcc_rule fcc_rules_ptr[MAX_NUM_FCC_RULES];
+#endif
+	bool set_fcc_channel;
 };
 
 /**
@@ -216,6 +232,8 @@ struct wlan_regulatory_psoc_priv_obj {
  * @mas_chan_list_6g_ap: master channel list for 6G AP, includes all power types
  * @mas_chan_list_6g_client: master channel list for 6G client, includes
  *	all power types
+ * @super_chan_list: 6G super channel list that includes the information of
+ * all 6G power modes for every 6G channel
  * @band_capability: bitmap of bands enabled, using enum reg_wifi_band as the
  *	bit position value
  * @reg_6g_superid: 6Ghz super domain id
@@ -231,6 +249,8 @@ struct wlan_regulatory_psoc_priv_obj {
  * @avoid_chan_ext_list: the extended avoid frequency list.
  * @afc_cb_lock: The spinlock to synchronize afc callbacks
  * @afc_cb_obj: The object containing the callback function and opaque argument
+ * @afc_pow_evt_cb_obj: The object containing the callback function and opaque
+ * argument for the AFC power event
  * @afc_request_id: The last AFC request id received from FW/halphy
  * @is_6g_afc_power_event_received: indicates if the AFC power event is
  * received
@@ -243,8 +263,12 @@ struct wlan_regulatory_psoc_priv_obj {
  * sent by the target
  * @is_reg_noaction_on_afc_pwr_evt: indicates whether regulatory needs to
  * take action when AFC Power event is received
+ * @reg_6g_thresh_priority_freq: All frequencies greater or equal will be given
+ * priority during channel selection by upper layer
+ * @reg_afc_dev_deployment_type: AFC device deployment type from BDF
  * @sta_sap_scc_on_indoor_channel: Value of sap+sta scc on indoor support
- * @indoor_concurrency_list: List of current indoor station interfaces
+ * @fcc_rules_ptr : Value of fcc channel frequency and tx_power list received
+ * from firmware
  */
 struct wlan_regulatory_pdev_priv_obj {
 	struct regulatory_channel cur_chan_list[NUM_CHANNELS];
@@ -256,6 +280,7 @@ struct wlan_regulatory_pdev_priv_obj {
 	bool is_6g_channel_list_populated;
 	struct regulatory_channel mas_chan_list_6g_ap[REG_CURRENT_MAX_AP_TYPE][NUM_6GHZ_CHANNELS];
 	struct regulatory_channel mas_chan_list_6g_client[REG_CURRENT_MAX_AP_TYPE][REG_MAX_CLIENT_TYPE][NUM_6GHZ_CHANNELS];
+	struct super_chan_info super_chan_list[NUM_6GHZ_CHANNELS];
 #endif
 #ifdef DISABLE_CHANNEL_LIST
 	struct regulatory_channel cache_disable_chan_list[NUM_CHANNELS];
@@ -297,6 +322,7 @@ struct wlan_regulatory_pdev_priv_obj {
 	enum reg_6g_client_type reg_cur_6g_client_mobility_type;
 	bool reg_rnr_tpe_usable;
 	bool reg_unspecified_ap_usable;
+	qdf_freq_t reg_6g_thresh_priority_freq;
 #endif
 #ifdef CONFIG_HOST_FIND_CHAN
 	enum reg_phymode max_phymode;
@@ -308,6 +334,7 @@ struct wlan_regulatory_pdev_priv_obj {
 #ifdef CONFIG_AFC_SUPPORT
 	qdf_spinlock_t afc_cb_lock;
 	struct afc_cb_handler afc_cb_obj;
+	struct afc_pow_evt_cb_handler afc_pow_evt_cb_obj;
 	uint64_t afc_request_id;
 	bool is_6g_afc_power_event_received;
 	bool is_6g_afc_expiry_event_received;
@@ -315,10 +342,11 @@ struct wlan_regulatory_pdev_priv_obj {
 	struct regulatory_channel mas_chan_list_6g_afc[NUM_6GHZ_CHANNELS];
 	struct reg_fw_afc_power_event *power_info;
 	bool is_reg_noaction_on_afc_pwr_evt;
+	enum reg_afc_dev_deploy_type reg_afc_dev_deployment_type;
 #endif
 	bool sta_sap_scc_on_indoor_channel;
 #ifdef CONFIG_REG_CLIENT
-	struct indoor_concurrency_list indoor_list[MAX_INDOOR_LIST_SIZE];
+	struct cur_fcc_rule fcc_rules_ptr[MAX_NUM_FCC_RULES];
 #endif
 };
 

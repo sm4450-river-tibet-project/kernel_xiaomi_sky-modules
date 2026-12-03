@@ -461,6 +461,62 @@ void copied_conn_req_lock_release(struct wlan_mlo_sta *sta_ctx)
 {
 	qdf_spin_unlock_bh(&sta_ctx->copied_conn_req_lock);
 }
+
+/**
+ * tsf_recalculation_lock_create - Create TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * Creates mutex/spinlock
+ *
+ * Return: void
+ */
+static inline void
+tsf_recalculation_lock_create(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_spinlock_create(&mldev->tsf_recalculation_lock);
+}
+
+/**
+ * tsf_recalculation_lock_destroy - Destroy TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * Destroy mutex/spinlock
+ *
+ * Return: void
+ */
+static inline void
+tsf_recalculation_lock_destroy(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_spinlock_destroy(&mldev->tsf_recalculation_lock);
+}
+
+/**
+ * tsf_recalculation_lock_acquire - Acquire TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * Acquire mutex/spinlock
+ *
+ * return: void
+ */
+static inline
+void tsf_recalculation_lock_acquire(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_spin_lock_bh(&mldev->tsf_recalculation_lock);
+}
+
+/**
+ * tsf_recalculation_lock_release - Release TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * release mutex/spinlock
+ *
+ * return: void
+ */
+static inline
+void tsf_recalculation_lock_release(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_spin_unlock_bh(&mldev->tsf_recalculation_lock);
+}
 #else /* WLAN_MLO_USE_SPINLOCK */
 static inline
 void ml_link_lock_create(struct mlo_mgr_context *mlo_ctx)
@@ -627,6 +683,62 @@ void copied_conn_req_lock_release(struct wlan_mlo_sta *sta_ctx)
 {
 	qdf_mutex_release(&sta_ctx->copied_conn_req_lock);
 }
+
+/**
+ * tsf_recalculation_lock_create - Create TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * Creates mutex/spinlock
+ *
+ * Return: void
+ */
+static inline void
+tsf_recalculation_lock_create(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_mutex_create(&mldev->tsf_recalculation_lock);
+}
+
+/**
+ * tsf_recalculation_lock_destroy - Destroy TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * Destroy mutex/spinlock
+ *
+ * Return: void
+ */
+static inline void
+tsf_recalculation_lock_destroy(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_mutex_destroy(&mldev->tsf_recalculation_lock);
+}
+
+/**
+ * tsf_recalculation_lock_acquire - Acquire TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * Acquire mutex/spinlock
+ *
+ * return: void
+ */
+static inline
+void tsf_recalculation_lock_acquire(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_mutex_acquire(&mldev->tsf_recalculation_lock);
+}
+
+/**
+ * tsf_recalculation_lock_release - Release TSF recalculation mutex/spinlock
+ * @mldev:  ML device context
+ *
+ * release mutex/spinlock
+ *
+ * return: void
+ */
+static inline
+void tsf_recalculation_lock_release(struct wlan_mlo_dev_context *mldev)
+{
+	qdf_mutex_release(&mldev->tsf_recalculation_lock);
+}
 #endif /* WLAN_MLO_USE_SPINLOCK */
 
 /**
@@ -660,6 +772,46 @@ QDF_STATUS wlan_mlo_mgr_psoc_disable(struct wlan_objmgr_psoc *psoc);
  */
 QDF_STATUS wlan_mlo_mgr_update_mld_addr(struct qdf_mac_addr *old_mac,
 					struct qdf_mac_addr *new_mac);
+
+/**
+ * wlan_mlo_is_mld_ctx_exist() - check whether MLD exist with MLD MAC address
+ * @mldaddr: MLD MAC address
+ *
+ * API to check whether MLD is present with MLD MAC address.
+ *
+ * Return: true, if it is present
+ *         false, if it is not present
+ */
+bool wlan_mlo_is_mld_ctx_exist(struct qdf_mac_addr *mldaddr);
+
+/**
+ * wlan_mlo_get_mld_ctx_by_mldaddr() - Get mld device context using mld
+ *                                     MAC address
+ *
+ * @mldaddr: MAC address of the MLD device
+ *
+ * API to get mld device context using the mld mac address
+ *
+ * Return: Pointer to mlo device context
+ */
+struct wlan_mlo_dev_context
+*wlan_mlo_get_mld_ctx_by_mldaddr(struct qdf_mac_addr *mldaddr);
+
+/**
+ * wlan_mlo_check_valid_config() - Check vap config is valid for mld
+ *
+ * @ml_dev: Pointer to structure of mlo device context
+ * @pdev: Reference pdev to check against MLD list
+ * @opmode: Operating mode of vdev (SAP/STA etc..)
+ *
+ * API to check if vaps config is valid
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wlan_mlo_check_valid_config(struct wlan_mlo_dev_context *ml_dev,
+				       struct wlan_objmgr_pdev *pdev,
+				       enum QDF_OPMODE opmode);
+
 #else
 static inline QDF_STATUS wlan_mlo_mgr_init(void)
 {

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -25,6 +25,8 @@
 #endif
 #include "wlan_serialization_api.h"
 #include <target_if_mlo_mgr.h>
+#include <cdp_txrx_cmn.h>
+#include <wlan_cfg.h>
 
 void mlo_get_link_information(struct qdf_mac_addr *mld_addr,
 			      struct mlo_link_info *info)
@@ -104,7 +106,7 @@ QDF_STATUS mlo_mlme_clone_sta_security(struct wlan_objmgr_vdev *vdev,
 	struct vdev_mlme_obj *vdev_mlme;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
-	if (!mlo_ctx || !mlo_ctx->mlme_ops ||
+	if (!req || !mlo_ctx || !mlo_ctx->mlme_ops ||
 	    !mlo_ctx->mlme_ops->mlo_mlme_ext_validate_conn_req)
 		return QDF_STATUS_E_FAILURE;
 
@@ -117,6 +119,29 @@ QDF_STATUS mlo_mlme_clone_sta_security(struct wlan_objmgr_vdev *vdev,
 			mlo_ctx->mlme_ops->mlo_mlme_ext_clone_security_param(
 				vdev_mlme, req);
 	}
+
+	return status;
+}
+
+QDF_STATUS mlo_mlme_sta_op_class(struct wlan_objmgr_vdev *vdev,
+				 uint8_t *ml_ie)
+{
+	struct mlo_mgr_context *mlo_ctx = wlan_objmgr_get_mlo_ctx();
+	struct vdev_mlme_obj *vdev_mlme;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!mlo_ctx || !mlo_ctx->mlme_ops ||
+	    !mlo_ctx->mlme_ops->mlo_mlme_ext_validate_conn_req)
+		return QDF_STATUS_E_FAILURE;
+
+	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
+	if (!vdev_mlme)
+		return QDF_STATUS_E_FAILURE;
+
+	if (mlo_ctx->mlme_ops->mlo_mlme_ext_sta_op_class)
+		status =
+			mlo_ctx->mlme_ops->mlo_mlme_ext_sta_op_class(
+				vdev_mlme, ml_ie);
 
 	return status;
 }
@@ -245,6 +270,19 @@ void mlo_mlme_peer_deauth(struct wlan_objmgr_peer *peer)
 	mlo_ctx->mlme_ops->mlo_mlme_ext_deauth(peer);
 }
 
+#ifdef UMAC_MLO_AUTH_DEFER
+void mlo_mlme_peer_process_auth(struct mlpeer_auth_params *auth_param)
+{
+	struct mlo_mgr_context *mlo_ctx = wlan_objmgr_get_mlo_ctx();
+
+	if (!mlo_ctx || !mlo_ctx->mlme_ops ||
+	    !mlo_ctx->mlme_ops->mlo_mlme_ext_peer_process_auth)
+		return;
+
+	mlo_ctx->mlme_ops->mlo_mlme_ext_peer_process_auth(auth_param);
+}
+#endif
+
 uint8_t mlo_get_link_vdev_ix(struct wlan_mlo_dev_context *ml_dev,
 			     struct wlan_objmgr_vdev *vdev)
 {
@@ -263,6 +301,39 @@ uint8_t mlo_get_link_vdev_ix(struct wlan_mlo_dev_context *ml_dev,
 }
 
 #ifdef WLAN_MLO_MULTI_CHIP
+int8_t wlan_mlo_get_max_num_links(void)
+{
+	struct mlo_mgr_context *mlo_ctx;
+
+	mlo_ctx = wlan_objmgr_get_mlo_ctx();
+	if (!mlo_ctx)
+		return WLAN_MLO_INVALID_NUM_LINKS;
+
+	return mlo_ctx->setup_info.tot_socs * WLAN_MAX_MLO_LINKS_PER_SOC;
+}
+
+int8_t wlan_mlo_get_num_active_links(void)
+{
+	struct mlo_mgr_context *mlo_ctx;
+
+	mlo_ctx = wlan_objmgr_get_mlo_ctx();
+	if (!mlo_ctx)
+		return WLAN_MLO_INVALID_NUM_LINKS;
+
+	return mlo_ctx->setup_info.tot_links;
+}
+
+uint16_t wlan_mlo_get_valid_link_bitmap(void)
+{
+	struct mlo_mgr_context *mlo_ctx;
+
+	mlo_ctx = wlan_objmgr_get_mlo_ctx();
+	if (!mlo_ctx)
+		return 0;
+
+	return mlo_ctx->setup_info.valid_link_bitmap;
+}
+
 uint16_t wlan_mlo_get_pdev_hw_link_id(struct wlan_objmgr_pdev *pdev)
 {
 	struct wlan_objmgr_psoc *psoc;
@@ -278,6 +349,8 @@ uint16_t wlan_mlo_get_pdev_hw_link_id(struct wlan_objmgr_pdev *pdev)
 
 	return hw_link_id;
 }
+
+qdf_export_symbol(wlan_mlo_get_pdev_hw_link_id);
 
 static void wlan_pdev_hw_link_iterator(struct wlan_objmgr_psoc *psoc,
 				       void *obj, void *arg)
@@ -323,6 +396,8 @@ wlan_mlo_get_pdev_by_hw_link_id(uint16_t hw_link_id,
 
 	return itr.pdev;
 }
+
+qdf_export_symbol(wlan_mlo_get_pdev_by_hw_link_id);
 #endif /*WLAN_MLO_MULTI_CHIP*/
 
 void mlo_get_ml_vdev_list(struct wlan_objmgr_vdev *vdev,
@@ -393,7 +468,7 @@ mlo_link_set_active(struct wlan_objmgr_psoc *psoc,
 }
 
 /**
- * mlo_release_ser_link_set_active_cmd() - relases serialization command for
+ * mlo_release_ser_link_set_active_cmd() - releases serialization command for
  *  forcing MLO link active/inactive
  * @vdev: Object manager vdev
  *
@@ -517,7 +592,6 @@ QDF_STATUS mlo_ser_set_link_req(struct mlo_link_set_active_req *req)
 	struct wlan_serialization_command cmd = {0, };
 	enum wlan_serialization_status ser_cmd_status;
 	QDF_STATUS status;
-	void *umac_cmd;
 	struct wlan_objmgr_vdev *vdev;
 
 	if (!req)
@@ -531,13 +605,6 @@ QDF_STATUS mlo_ser_set_link_req(struct mlo_link_set_active_req *req)
 		return status;
 	}
 
-	umac_cmd = qdf_mem_malloc(sizeof(*req));
-	if (!umac_cmd) {
-		status = QDF_STATUS_E_NOMEM;
-		goto out;
-	}
-	qdf_mem_copy(umac_cmd, req, sizeof(*req));
-
 	cmd.cmd_type = WLAN_SER_CMD_SET_MLO_LINK;
 	cmd.cmd_id = 0;
 	cmd.cmd_cb = mlo_ser_set_link_cb;
@@ -546,7 +613,7 @@ QDF_STATUS mlo_ser_set_link_req(struct mlo_link_set_active_req *req)
 	cmd.cmd_timeout_duration = MLO_SER_CMD_TIMEOUT_MS;
 	cmd.vdev = vdev;
 	cmd.is_blocking = true;
-	cmd.umac_cmd = umac_cmd;
+	cmd.umac_cmd = (void *)req;
 
 	ser_cmd_status = wlan_serialization_request(&cmd);
 	switch (ser_cmd_status) {
@@ -562,12 +629,9 @@ QDF_STATUS mlo_ser_set_link_req(struct mlo_link_set_active_req *req)
 		status = QDF_STATUS_E_FAILURE;
 	}
 
-out:
 	if (QDF_IS_STATUS_SUCCESS(status))
 		return status;
 
-	if (umac_cmd)
-		qdf_mem_free(umac_cmd);
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
 
 	return status;
@@ -583,4 +647,32 @@ void mlo_mlme_handle_sta_csa_param(struct wlan_objmgr_vdev *vdev,
 		return;
 
 	mlo_ctx->mlme_ops->mlo_mlme_ext_handle_sta_csa_param(vdev, csa_param);
+}
+
+QDF_STATUS
+mlo_get_mlstats_vdev_params(struct wlan_objmgr_psoc *psoc,
+			    struct mlo_stats_vdev_params *info,
+			    uint8_t vdev_id)
+{
+	struct wlan_objmgr_vdev *ml_vdev_list[WLAN_UMAC_MLO_MAX_VDEVS] = {0};
+	struct wlan_objmgr_vdev *vdev;
+	int i;
+	uint16_t ml_vdev_cnt = 0;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLO_MGR_ID);
+	if (!vdev) {
+		mlo_err("vdev object is NULL for vdev %d", vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	mlo_get_ml_vdev_list(vdev, &ml_vdev_cnt, ml_vdev_list);
+	for (i = 0; i < ml_vdev_cnt; i++) {
+		info->ml_vdev_id[i] = wlan_vdev_get_id(ml_vdev_list[i]);
+		mlo_release_vdev_ref(ml_vdev_list[i]);
+	}
+	info->ml_vdev_count = ml_vdev_cnt;
+	mlo_release_vdev_ref(vdev);
+
+	return QDF_STATUS_SUCCESS;
 }

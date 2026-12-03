@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2018, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -29,7 +29,7 @@
 #include "wlan_pmo_wow.h"
 
 /**
- * pmo_core_configure_dynamic_wake_events(): configure dyanmic wake events
+ * pmo_core_configure_dynamic_wake_events(): configure dynamic wake events
  * @wma: wma handle
  *
  * Some wake events need to be enabled dynamically. Control those here.
@@ -397,12 +397,10 @@ int pmo_core_psoc_clear_target_wake_up(struct wlan_objmgr_psoc *psoc);
  * pmo_core_psoc_target_suspend_acknowledge() - update target susspend status
  * @context: HTC_INIT_INFO->context
  * @wow_nack: true when wow is rejected
- * @reason_code : WoW status reason code
  *
  * Return: none
  */
-void pmo_core_psoc_target_suspend_acknowledge(void *context, bool wow_nack,
-					      uint16_t reason_code);
+void pmo_core_psoc_target_suspend_acknowledge(void *context, bool wow_nack);
 
 /**
  * pmo_core_psoc_wakeup_host_event_received() - received host wake up event

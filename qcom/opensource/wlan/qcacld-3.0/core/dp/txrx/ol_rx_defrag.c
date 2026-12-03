@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -148,7 +148,7 @@ static void ol_rx_frag_pull_hdr(htt_pdev_handle htt_pdev,
  * @msdu: msdu
  * @rx_desc_old_position: rx descriptor old position
  * @ind_old_position:index of old position
- * @rx_desc_len: rx desciptor length
+ * @rx_desc_len: rx descriptor length
  *
  * Return: None
  */
@@ -485,10 +485,10 @@ ol_rx_reorder_store_frag(ol_txrx_pdev_handle pdev,
 					  rx_reorder_array_elem->head);
 			rx_reorder_array_elem->head = NULL;
 			rx_reorder_array_elem->tail = NULL;
-			ol_txrx_err_rl("ol_rx_reorder_store:%s mismatch",
-				       (rxseq == frxseq)
-				       ? "address"
-				       : "seq number");
+			ol_txrx_err("\n ol_rx_reorder_store:%s mismatch\n",
+				   (rxseq == frxseq)
+				   ? "address"
+				   : "seq number");
 		}
 	}
 
@@ -814,7 +814,6 @@ ol_rx_defrag(ol_txrx_pdev_handle pdev,
 	switch (peer->security[index].sec_type) {
 	case htt_sec_type_tkip:
 		tkip_demic = 1;
-		fallthrough;
 	/* fall-through to rest of tkip ops */
 	case htt_sec_type_tkip_nomic:
 		while (cur) {

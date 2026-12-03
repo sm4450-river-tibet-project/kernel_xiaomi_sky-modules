@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -32,30 +32,6 @@
  */
 #define MON_DROP_REAP_LIMIT 64
 
-/*
- * The maximum headroom reserved for monitor destination buffer to
- * accomodate radiotap header and protocol flow tag
- */
-#ifdef DP_RX_MON_MEM_FRAG
-/*
- *  -------------------------------------------------
- * |       Protocol & Flow TAG      | Radiotap header|
- * |                                |  Length(128 B) |
- * |  ((4* QDF_NBUF_MAX_FRAGS) * 2) |                |
- *  -------------------------------------------------
- */
-#define DP_RX_MON_MAX_RADIO_TAP_HDR (128)
-#define DP_RX_MON_PF_TAG_LEN_PER_FRAG (4)
-#define DP_RX_MON_TOT_PF_TAG_LEN \
-	((DP_RX_MON_PF_TAG_LEN_PER_FRAG) * (QDF_NBUF_MAX_FRAGS))
-#define DP_RX_MON_MAX_MONITOR_HEADER \
-	((DP_RX_MON_TOT_PF_TAG_LEN * 2) + (DP_RX_MON_MAX_RADIO_TAP_HDR))
-#endif
-
-/* l2 header pad byte in case of Raw frame is Zero and 2 in non raw */
-#define DP_RX_MON_RAW_L2_HDR_PAD_BYTE (0)
-#define DP_RX_MON_NONRAW_L2_HDR_PAD_BYTE (2)
-
 QDF_STATUS dp_rx_pdev_mon_status_buffers_alloc(struct dp_pdev *pdev,
 					       uint32_t mac_id);
 QDF_STATUS dp_rx_pdev_mon_status_desc_pool_alloc(struct dp_pdev *pdev,
@@ -78,7 +54,7 @@ void dp_rx_pdev_mon_desc_pool_free(struct dp_pdev *pdev);
 /**
  * dp_rx_mon_dest_process() - Brain of the Rx processing functionality
  *	Called from the bottom half (tasklet/NET_RX_SOFTIRQ)
- * @soc: core txrx main contex
+ * @soc: core txrx main context
  * @int_ctx: interrupt context
  * @hal_ring: opaque pointer to the HAL Rx Ring, which will be serviced
  * @quota: No. of units (packets) that can be serviced in one shot.
@@ -146,7 +122,7 @@ dp_mon_dest_srng_drop_for_mac(struct dp_pdev *pdev, uint32_t mac_id);
 
 /**
  * dp_rxdma_err_process() - RxDMA error processing functionality
- * @soc: core txrx main contex
+ * @soc: core txrx main context
  * @mac_id: mac id which is one of 3 mac_ids
  * @hal_ring: opaque pointer to the HAL Rx Ring, which will be serviced
  * @quota: No. of units (packets) that can be serviced in one shot.
@@ -184,6 +160,18 @@ dp_rx_mon_link_desc_return(struct dp_pdev *dp_pdev,
 			   int mac_id)
 {
 	return QDF_STATUS_SUCCESS;
+}
+#endif
+
+#if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
+static inline uint16_t dp_rx_mon_get_rx_pkt_tlv_size(struct dp_soc *soc)
+{
+	return soc->curr_rx_pkt_tlv_size;
+}
+#else
+static inline uint16_t dp_rx_mon_get_rx_pkt_tlv_size(struct dp_soc *soc)
+{
+	return soc->rx_mon_pkt_tlv_size;
 }
 #endif
 
@@ -409,6 +397,7 @@ dp_rx_mon_parse_desc_buffer(struct dp_soc *dp_soc,
 			    bool *is_frag_p, uint32_t *total_frag_len_p,
 			    uint32_t *frag_len_p, uint16_t *l2_hdr_offset_p,
 			    qdf_frag_t rx_desc_tlv,
+			    void **first_rx_desc_tlv,
 			    bool *is_frag_non_raw_p, void *data)
 {
 	struct hal_rx_mon_dest_buf_info frame_info;
@@ -721,12 +710,88 @@ QDF_STATUS dp_rx_mon_alloc_parent_buffer(qdf_nbuf_t *head_msdu)
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef QCA_WIFI_MONITOR_MODE_NO_MSDU_START_TLV_SUPPORT
+
+#define RXDMA_DATA_DMA_BLOCK_SIZE 128
 static inline void
 dp_rx_mon_parse_desc_buffer(struct dp_soc *dp_soc,
 			    struct hal_rx_msdu_desc_info *msdu_info,
 			    bool *is_frag_p, uint32_t *total_frag_len_p,
-			    uint32_t *frag_len_p, uint16_t *l2_hdr_offset_p,
+			    uint32_t *frag_len_p,
+			    uint16_t *l2_hdr_offset_p,
 			    qdf_frag_t rx_desc_tlv,
+			    void **first_rx_desc_tlv,
+			    bool *is_frag_non_raw_p, void *data)
+{
+	struct hal_rx_mon_dest_buf_info frame_info;
+	uint32_t rx_pkt_tlv_len = dp_rx_mon_get_rx_pkt_tlv_size(dp_soc);
+
+	/*
+	 * HW structures call this L3 header padding
+	 * -- even though this is actually the offset
+	 * from the buffer beginning where the L2
+	 * header begins.
+	 */
+	*l2_hdr_offset_p =
+	hal_rx_msdu_end_l3_hdr_padding_get(dp_soc->hal_soc, data);
+
+	if (msdu_info->msdu_flags & HAL_MSDU_F_MSDU_CONTINUATION) {
+		/*
+		 * Set l3_hdr_pad for first frag. This can be later
+		 * changed based on decap format, detected in last frag
+		 */
+		*l2_hdr_offset_p = DP_RX_MON_RAW_L2_HDR_PAD_BYTE;
+		if (!(*is_frag_p)) {
+			*l2_hdr_offset_p = DP_RX_MON_RAW_L2_HDR_PAD_BYTE;
+			*first_rx_desc_tlv = rx_desc_tlv;
+		}
+
+		*is_frag_p = true;
+		*frag_len_p = (RX_MONITOR_BUFFER_SIZE - rx_pkt_tlv_len -
+			       *l2_hdr_offset_p) &
+			      (RXDMA_DATA_DMA_BLOCK_SIZE - 1);
+		*total_frag_len_p += *frag_len_p;
+	} else {
+		if (hal_rx_tlv_decap_format_get(dp_soc->hal_soc, rx_desc_tlv) ==
+		    HAL_HW_RX_DECAP_FORMAT_RAW)
+			frame_info.is_decap_raw = 1;
+
+		if (hal_rx_tlv_mpdu_len_err_get(dp_soc->hal_soc, rx_desc_tlv))
+			frame_info.mpdu_len_err = 1;
+
+		frame_info.l2_hdr_pad = hal_rx_msdu_end_l3_hdr_padding_get(
+						dp_soc->hal_soc, rx_desc_tlv);
+
+		if (*is_frag_p) {
+			/* Last fragment of msdu */
+			*frag_len_p = msdu_info->msdu_len - *total_frag_len_p;
+
+			/* Set this in the first frag priv data */
+			hal_rx_priv_info_set_in_tlv(dp_soc->hal_soc,
+						    *first_rx_desc_tlv,
+						    (uint8_t *)&frame_info,
+						    sizeof(frame_info));
+		} else {
+			*frag_len_p = msdu_info->msdu_len;
+			hal_rx_priv_info_set_in_tlv(dp_soc->hal_soc,
+						    rx_desc_tlv,
+						    (uint8_t *)&frame_info,
+						    sizeof(frame_info));
+		}
+		*is_frag_p = false;
+		*first_rx_desc_tlv = NULL;
+	}
+}
+#else
+
+static inline void
+dp_rx_mon_parse_desc_buffer(struct dp_soc *dp_soc,
+			    struct hal_rx_msdu_desc_info *msdu_info,
+			    bool *is_frag_p, uint32_t *total_frag_len_p,
+			    uint32_t *frag_len_p,
+			    uint16_t *l2_hdr_offset_p,
+			    qdf_frag_t rx_desc_tlv,
+			    qdf_frag_t first_rx_desc_tlv,
 			    bool *is_frag_non_raw_p, void *data)
 {
 	/*
@@ -756,6 +821,7 @@ dp_rx_mon_parse_desc_buffer(struct dp_soc *dp_soc,
 		*is_frag_p = false;
 	}
 }
+#endif
 
 static inline void dp_rx_mon_buffer_set_pktlen(qdf_nbuf_t msdu, uint32_t size)
 {

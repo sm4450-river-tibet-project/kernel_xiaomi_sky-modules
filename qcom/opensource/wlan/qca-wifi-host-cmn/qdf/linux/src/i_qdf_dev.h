@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -42,14 +41,8 @@ struct qdf_dev;
 #define __qdf_for_each_online_cpu(cpu) for_each_online_cpu(cpu)
 #define __qdf_for_each_cpu(cpu, maskp) \
 for_each_cpu(cpu, maskp)
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
-#define __qdf_for_each_cpu_not(cpu, maskp) \
-for_each_cpu_andnot(cpu, cpu_possible_mask, maskp)
-#else
 #define __qdf_for_each_cpu_not(cpu, maskp) \
 for_each_cpu_not(cpu, maskp)
-#endif
 
 /**
  * __qdf_dev_alloc_mem() - allocate memory
@@ -128,7 +121,6 @@ __qdf_dev_set_irq_affinity(uint32_t irnum, struct qdf_cpu_mask *cpmask)
 	return qdf_status_from_os_return(ret);
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0))
 /**
  * __qdf_topology_physical_package_id() - API to retrieve the
  * cluster info
@@ -137,28 +129,12 @@ __qdf_dev_set_irq_affinity(uint32_t irnum, struct qdf_cpu_mask *cpmask)
  * This function returns the cluster information for give cpu
  * core
  *
- * Return: Cluster ID of the CPU
- */
-static inline int __qdf_topology_physical_package_id(unsigned int cpu)
-{
-	return topology_cluster_id(cpu);
-}
-#else
-/**
- * __qdf_topology_physical_package_id() - API to retrieve the
- * cluster info
- * @cpu: cpu core
- *
- * This function returns the cluster information for give cpu
- * core
- *
- * Return: Cluster ID of the CPU
+ * Return: 1 for perf and 0 for non-perf cluster
  */
 static inline int __qdf_topology_physical_package_id(unsigned int cpu)
 {
 	return topology_physical_package_id(cpu);
 }
-#endif
 
 /**
  * __qdf_cpumask_subset() - API to check for subset in cpumasks

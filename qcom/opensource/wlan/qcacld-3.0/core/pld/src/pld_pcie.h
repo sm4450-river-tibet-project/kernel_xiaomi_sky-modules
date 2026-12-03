@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -76,10 +76,27 @@ static inline int pld_pcie_wlan_disable(struct device *dev,
 {
 	return 0;
 }
+
+static inline int pld_pcie_wlan_hw_enable(void)
+{
+	return 0;
+}
+
 #else
 int pld_pcie_wlan_enable(struct device *dev, struct pld_wlan_enable_cfg *config,
 			 enum pld_driver_mode mode, const char *host_version);
 int pld_pcie_wlan_disable(struct device *dev, enum pld_driver_mode mode);
+#ifdef FEATURE_CNSS_HW_SECURE_DISABLE
+static inline int pld_pcie_wlan_hw_enable(void)
+{
+	return cnss_wlan_hw_enable();
+}
+#else
+static inline int pld_pcie_wlan_hw_enable(void)
+{
+	return -EINVAL;
+}
+#endif
 #endif
 
 #if defined(CONFIG_PLD_PCIE_CNSS)
@@ -133,23 +150,6 @@ static inline int pld_pcie_wlan_pm_control(struct device *dev, bool vote)
 }
 #else
 static inline int pld_pcie_wlan_pm_control(struct device *dev, bool vote)
-{
-	return 0;
-}
-#endif
-
-#ifdef FEATURE_WLAN_FULL_POWER_DOWN_SUPPORT
-/**
- * pld_pcie_set_suspend_mode() - Set current WLAN suspend mode
- *
- * This function is to set current wlan suspend mode for CNSS2
- *
- * Return: 0 for success
- *         Non zero failure code for errors
- */
-int pld_pcie_set_suspend_mode(enum pld_suspend_mode mode);
-#else
-static inline int pld_pcie_set_suspend_mode(enum pld_suspend_mode mode)
 {
 	return 0;
 }
@@ -345,6 +345,11 @@ static inline int pld_pcie_get_pci_slot(struct device *dev)
 	return 0;
 }
 
+static inline struct kobject *pld_pcie_get_wifi_kobj(struct device *dev)
+{
+	return NULL;
+}
+
 static inline int pld_pcie_power_on(struct device *dev)
 {
 	return 0;
@@ -423,24 +428,7 @@ static inline bool pld_pcie_platform_driver_support(void)
 {
 	return false;
 }
-
-static inline int pld_pcie_set_wfc_mode(struct device *dev,
-					enum pld_wfc_mode wfc_mode)
-{
-	return 0;
-}
 #else
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-int pld_pcie_set_wfc_mode(struct device *dev,
-			  enum pld_wfc_mode wfc_mode);
-#else
-static inline int pld_pcie_set_wfc_mode(struct device *dev,
-					enum pld_wfc_mode wfc_mode)
-{
-	return 0;
-}
-#endif
-
 int pld_pcie_get_fw_files_for_target(struct device *dev,
 				     struct pld_fw_files *pfw_files,
 				     u32 target_type, u32 target_version);
@@ -659,6 +647,18 @@ static inline int pld_pcie_get_pci_slot(struct device *dev)
 static inline int pld_pcie_get_pci_slot(struct device *dev)
 {
 	return 0;
+}
+#endif
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+static inline struct kobject *pld_pcie_get_wifi_kobj(struct device *dev)
+{
+	return cnss_get_wifi_kobj(dev);
+}
+#else
+static inline struct kobject *pld_pcie_get_wifi_kobj(struct device *dev)
+{
+	return NULL;
 }
 #endif
 

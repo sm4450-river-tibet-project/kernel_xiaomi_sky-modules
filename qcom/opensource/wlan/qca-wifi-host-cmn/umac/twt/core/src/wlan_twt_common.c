@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -23,7 +23,7 @@
 #include <wlan_twt_public_structs.h>
 #include <wlan_objmgr_peer_obj.h>
 #include <wlan_twt_tgt_if_tx_api.h>
-#include "wlan_twt_cfg.h"
+#include "twt/core/src/wlan_twt_cfg.h"
 
 QDF_STATUS
 wlan_twt_tgt_caps_get_requestor(struct wlan_objmgr_psoc *psoc, bool *val)
@@ -421,9 +421,9 @@ wlan_twt_set_peer_capabilities(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	qdf_mutex_acquire(&peer_priv->twt_peer_lock);
+	twt_lock_acquire(&peer_priv->twt_peer_lock);
 	peer_priv->peer_capability = peer_cap;
-	qdf_mutex_release(&peer_priv->twt_peer_lock);
+	twt_lock_release(&peer_priv->twt_peer_lock);
 
 	twt_debug("set peer cap: 0x%x", peer_cap);
 	wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);
@@ -456,9 +456,9 @@ wlan_twt_get_peer_capabilities(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	qdf_mutex_acquire(&peer_priv->twt_peer_lock);
+	twt_lock_acquire(&peer_priv->twt_peer_lock);
 	*peer_cap = peer_priv->peer_capability;
-	qdf_mutex_release(&peer_priv->twt_peer_lock);
+	twt_lock_release(&peer_priv->twt_peer_lock);
 
 	twt_debug("get peer cap: 0x%x", *peer_cap);
 	wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);

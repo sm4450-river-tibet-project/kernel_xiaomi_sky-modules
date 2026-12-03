@@ -80,6 +80,14 @@ QDF_STATUS
 wlan_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, bool val);
 
 /**
+ * wlan_twt_cfg_is_twt_enabled() - API to check if TWT is enabled
+ * @psoc: Pointer to PSOC object
+ *
+ * Return: True if TWT is enabled else false
+ */
+bool wlan_twt_cfg_is_twt_enabled(struct wlan_objmgr_psoc *psoc);
+
+/**
  * wlan_twt_cfg_get_congestion_timeout() - get congestion timeout
  * @psoc: Pointer to global psoc
  * @val: pointer to output variable
@@ -180,5 +188,16 @@ wlan_twt_cfg_get_bcast_requestor(struct wlan_objmgr_psoc *psoc, bool *val);
  */
 QDF_STATUS
 wlan_twt_cfg_get_bcast_responder(struct wlan_objmgr_psoc *psoc, bool *val);
+
+/**
+ * wlan_twt_cfg_get_support_in_11n_mode() - Get TWT support in 11n mode
+ * @psoc: Pointer to global psoc
+ * @val: pointer to output variable
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_twt_cfg_get_support_in_11n_mode(struct wlan_objmgr_psoc *psoc,
+				     bool *val);
 #endif
 

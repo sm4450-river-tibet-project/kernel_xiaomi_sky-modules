@@ -1,13 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-# CONFIG_ARCH_PARROT was renamed to CONFIG_ARCH_RAVELIN; only the new name
-# exists in this tree. Accept either.
-ifneq ($(filter y,$(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_RAVELIN)),)
-include $(WLAN_PLATFORM_ROOT)/cnss2/parrot_gki_defconfig
-endif
-
-ccflags-y += -Wmissing-prototypes
-
 ifeq ($(CONFIG_CNSS_OUT_OF_TREE),y)
 ccflags-y += -I$(WLAN_PLATFORM_ROOT)/cnss_utils
 ccflags-y += -I$(WLAN_PLATFORM_ROOT)/inc
@@ -18,8 +10,6 @@ endif
 ifeq ($(CONFIG_CNSS_HW_SECURE_DISABLE), y)
 ccflags-y += -I$(WLAN_PLATFORM_ROOT)/../../securemsm-kernel/smcinvoke/
 ccflags-y += -I$(WLAN_PLATFORM_ROOT)/../../securemsm-kernel/linux/
-ccflags-y += -I$(WLAN_PLATFORM_ROOT)/../../securemsm-kernel/include/linux/
-ccflags-y += -I$(WLAN_PLATFORM_ROOT)/../../securemsm-kernel/include/uapi/linux/
 endif
 
 obj-$(CONFIG_CNSS2) += cnss2.o
@@ -31,5 +21,4 @@ cnss2-y += pci.o
 cnss2-y += power.o
 cnss2-y += genl.o
 cnss2-$(CONFIG_PCI_MSM) += pci_qcom.o
-cnss2-$(CONFIG_PCIE_QCOM_ECAM) += pci_qcom_ecam.o
-cnss2-$(CONFIG_CNSS2_QMI) += qmi.o coexistence_service_v01.o
+cnss2-$(CONFIG_CNSS2_QMI) += qmi.o coexistence_service_v01.o ip_multimedia_subsystem_private_service_v01.o

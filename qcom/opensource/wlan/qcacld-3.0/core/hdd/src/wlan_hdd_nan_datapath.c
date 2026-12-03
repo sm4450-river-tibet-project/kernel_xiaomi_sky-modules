@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -44,6 +44,7 @@
 #include "qdf_net_if.h"
 #include <cdp_txrx_misc.h>
 #include "wlan_fwol_ucfg_api.h"
+#include "wlan_dp_ucfg_api.h"
 
 /**
  * hdd_nan_datapath_target_config() - Configure NAN datapath features
@@ -203,6 +204,13 @@ static bool hdd_is_ndp_allowed(struct hdd_context *hdd_ctx)
 }
 #endif /* NDP_SAP_CONCURRENCY_ENABLE */
 
+static void hdd_swap_frequencies(uint32_t *a, uint32_t *b)
+{
+	*b ^= *a;
+	*a ^= *b;
+	*b ^= *a;
+}
+
 /**
  * hdd_ndi_config_ch_list() - Configure the channel list for NDI start
  * @hdd_ctx: hdd context
@@ -228,12 +236,8 @@ hdd_ndi_config_ch_list(struct hdd_context *hdd_ctx,
 		       tCsrChannelInfo *ch_info)
 {
 	struct regulatory_channel *cur_chan_list;
-	int i;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-	static const qdf_freq_t valid_freq[] = {NAN_SOCIAL_FREQ_5GHZ_UPPER_BAND,
-						NAN_SOCIAL_FREQ_5GHZ_LOWER_BAND,
-						NAN_SOCIAL_FREQ_2_4GHZ};
-	enum channel_state state;
+	int i = 0, swap_index = 0;
+	QDF_STATUS status;
 
 	ch_info->numOfChannels = 0;
 	cur_chan_list = qdf_mem_malloc(sizeof(*cur_chan_list) *
@@ -244,26 +248,14 @@ hdd_ndi_config_ch_list(struct hdd_context *hdd_ctx,
 	status = ucfg_reg_get_current_chan_list(hdd_ctx->pdev, cur_chan_list);
 	if (status != QDF_STATUS_SUCCESS) {
 		hdd_err_rl("Failed to get the current channel list");
-		status = QDF_STATUS_E_IO;
-		goto end;
+		qdf_mem_free(cur_chan_list);
+		return QDF_STATUS_E_IO;
 	}
 
 	ch_info->freq_list = qdf_mem_malloc(sizeof(uint32_t) * NUM_CHANNELS);
 	if (!ch_info->freq_list) {
-		status = QDF_STATUS_E_NOMEM;
-		goto end;
-	}
-
-	for (i = 0; i < ARRAY_SIZE(valid_freq); i++) {
-		state = wlan_reg_get_channel_state_for_freq(hdd_ctx->pdev,
-							    valid_freq[i]);
-		if (state != CHANNEL_STATE_DISABLE &&
-		    state != CHANNEL_STATE_INVALID) {
-			ch_info->freq_list[0] =  valid_freq[i];
-			ch_info->numOfChannels = 1;
-			status = QDF_STATUS_SUCCESS;
-			goto end;
-		}
+		qdf_mem_free(cur_chan_list);
+		return QDF_STATUS_E_NOMEM;
 	}
 
 	for (i = 0; i < NUM_CHANNELS; i++) {
@@ -285,19 +277,51 @@ hdd_ndi_config_ch_list(struct hdd_context *hdd_ctx,
 		if (wlan_reg_is_6ghz_chan_freq(cur_chan_list[i].center_freq))
 			continue;
 
-		ch_info->freq_list[0] = cur_chan_list[i].center_freq;
-		ch_info->numOfChannels = 1;
-		status = QDF_STATUS_SUCCESS;
-		goto end;
+		ch_info->freq_list[ch_info->numOfChannels++] =
+					cur_chan_list[i].center_freq;
 	}
 
 	if (!ch_info->numOfChannels) {
 		status = QDF_STATUS_E_NULL_VALUE;
 		qdf_mem_free(ch_info->freq_list);
+		goto end;
+	}
+
+	/**
+	 * Keep the valid channels in list in below order,
+	 * 149, 44, 6, rest of the channels
+	 */
+	for (i = ch_info->numOfChannels - 1; i >= 0; i--) {
+		if (ch_info->freq_list[i] != NAN_SOCIAL_FREQ_5GHZ_UPPER_BAND)
+			continue;
+		hdd_swap_frequencies(&ch_info->freq_list[i],
+				     &ch_info->freq_list[swap_index]);
+		swap_index++;
+		break;
+	}
+
+	for (i = ch_info->numOfChannels - 1; i >= 0; i--) {
+		if (ch_info->freq_list[i] != NAN_SOCIAL_FREQ_5GHZ_LOWER_BAND)
+			continue;
+
+		hdd_swap_frequencies(&ch_info->freq_list[i],
+				     &ch_info->freq_list[swap_index]);
+		swap_index++;
+		break;
+	}
+
+	for (i = ch_info->numOfChannels - 1; i >= 0; i--) {
+		if (ch_info->freq_list[i] != NAN_SOCIAL_FREQ_2_4GHZ)
+			continue;
+
+		hdd_swap_frequencies(&ch_info->freq_list[i],
+				     &ch_info->freq_list[swap_index]);
+		break;
 	}
 
 end:
 	qdf_mem_free(cur_chan_list);
+
 	return status;
 }
 
@@ -310,57 +334,53 @@ end:
 static int hdd_ndi_start_bss(struct hdd_adapter *adapter)
 {
 	QDF_STATUS status;
-	uint32_t roam_id;
-	struct csr_roam_profile *roam_profile;
-	mac_handle_t mac_handle;
-	uint8_t wmm_mode = 0;
+	struct bss_dot11_config dot11_cfg = {0};
+	struct start_bss_config ndi_bss_cfg = {0};
+	tCsrChannelInfo ch_info;
+	mac_handle_t mac_handle = hdd_adapter_get_mac_handle(adapter);
+	struct mac_context *mac = MAC_CONTEXT(mac_handle);
 	struct hdd_context *hdd_ctx;
-	uint8_t value = 0;
 
 	hdd_enter();
-
-	roam_profile = hdd_roam_profile(adapter);
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
-	status = ucfg_mlme_get_wmm_mode(hdd_ctx->psoc, &wmm_mode);
+	status = hdd_ndi_config_ch_list(hdd_ctx, &ch_info);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		hdd_err("Get wmm_mode failed");
+		hdd_err("Unable to retrieve channel list for NAN");
 		return -EINVAL;
 	}
 
-	if (HDD_WMM_USER_MODE_NO_QOS == wmm_mode) {
-		/* QoS not enabled in cfg file*/
-		roam_profile->uapsd_mask = 0;
-	} else {
-		/* QoS enabled, update uapsd mask from cfg file*/
-		status = ucfg_mlme_get_wmm_uapsd_mask(hdd_ctx->psoc, &value);
-		if (!QDF_IS_STATUS_SUCCESS(status)) {
-			hdd_err("Get uapsd_mask failed");
-			return -EINVAL;
-		}
-		roam_profile->uapsd_mask = value;
+	dot11_cfg.vdev_id = adapter->vdev_id;
+	dot11_cfg.bss_op_ch_freq = ch_info.freq_list[0];
+	dot11_cfg.phy_mode = eCSR_DOT11_MODE_AUTO;
+	if (!wlan_vdev_id_is_open_cipher(mac->pdev, adapter->vdev_id))
+		dot11_cfg.privacy = 1;
+
+	sme_get_network_params(mac, &dot11_cfg);
+	ndi_bss_cfg.vdev_id = adapter->vdev_id;
+	ndi_bss_cfg.oper_ch_freq = dot11_cfg.bss_op_ch_freq;
+	ndi_bss_cfg.nwType = dot11_cfg.nw_type;
+	ndi_bss_cfg.dot11mode = dot11_cfg.dot11_mode;
+
+	if (dot11_cfg.opr_rates.numRates) {
+		qdf_mem_copy(ndi_bss_cfg.operationalRateSet.rate,
+			     dot11_cfg.opr_rates.rate,
+			     dot11_cfg.opr_rates.numRates);
+		ndi_bss_cfg.operationalRateSet.numRates =
+					dot11_cfg.opr_rates.numRates;
 	}
 
-	roam_profile->csrPersona = adapter->device_mode;
-
-	status = hdd_ndi_config_ch_list(hdd_ctx, &roam_profile->ChannelInfo);
-	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		hdd_err("Get uapsd_mask failed");
-		return -EINVAL;
+	if (dot11_cfg.ext_rates.numRates) {
+		qdf_mem_copy(ndi_bss_cfg.extendedRateSet.rate,
+			     dot11_cfg.ext_rates.rate,
+			     dot11_cfg.ext_rates.numRates);
+		ndi_bss_cfg.extendedRateSet.numRates =
+				dot11_cfg.ext_rates.numRates;
 	}
-	roam_profile->SSIDs.numOfSSIDs = 1;
-	roam_profile->SSIDs.SSIDList->SSID.length = 0;
 
-	roam_profile->phyMode = eCSR_DOT11_MODE_AUTO;
-	roam_profile->BSSType = eCSR_BSS_TYPE_NDI;
-	roam_profile->BSSIDs.numOfBSSIDs = 1;
-	qdf_mem_copy((void *)(roam_profile->BSSIDs.bssid),
-		&adapter->mac_addr.bytes[0],
-		QDF_MAC_ADDR_SIZE);
+	status = sme_start_bss(mac_handle, adapter->vdev_id,
+			       &ndi_bss_cfg);
 
-	mac_handle = hdd_adapter_get_mac_handle(adapter);
-	status = sme_bss_start(mac_handle, adapter->vdev_id,
-			       roam_profile, &roam_id);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("NDI sme_RoamConnect session %d failed with status %d -> NotConnected",
 			adapter->vdev_id, status);
@@ -371,10 +391,7 @@ static int hdd_ndi_start_bss(struct hdd_adapter *adapter)
 		hdd_info("sme_RoamConnect issued successfully for NDI");
 	}
 
-	qdf_mem_free(roam_profile->ChannelInfo.freq_list);
-	roam_profile->ChannelInfo.freq_list = NULL;
-	roam_profile->ChannelInfo.numOfChannels = 0;
-
+	qdf_mem_free(ch_info.freq_list);
 	hdd_exit();
 
 	return 0;
@@ -461,7 +478,7 @@ static int hdd_get_random_nan_mac_addr(struct hdd_context *hdd_ctx,
 
 void hdd_ndp_event_handler(struct hdd_adapter *adapter,
 			   struct csr_roam_info *roam_info,
-			   uint32_t roam_id, eRoamCmdStatus roam_status,
+			   eRoamCmdStatus roam_status,
 			   eCsrRoamResult roam_result)
 {
 	bool success;
@@ -593,6 +610,8 @@ int hdd_init_nan_data_mode(struct hdd_adapter *adapter)
 	mac_handle_t mac_handle;
 	bool bval = false;
 	uint8_t enable_sifs_burst = 0;
+	struct wlan_objmgr_vdev *vdev;
+	uint16_t rts_profile = 0;
 
 	ret_val = hdd_vdev_create(adapter);
 	if (ret_val) {
@@ -603,8 +622,6 @@ int hdd_init_nan_data_mode(struct hdd_adapter *adapter)
 	mac_handle = hdd_ctx->mac_handle;
 
 	/* Configure self HT/VHT capabilities */
-	sme_set_curr_device_mode(mac_handle, adapter->device_mode);
-
 	status = ucfg_mlme_get_vht_enable2x2(hdd_ctx->psoc, &bval);
 	if (!QDF_IS_STATUS_SUCCESS(status))
 		hdd_err("unable to get vht_enable2x2");
@@ -616,9 +633,16 @@ int hdd_init_nan_data_mode(struct hdd_adapter *adapter)
 	hdd_roam_profile_init(adapter);
 	hdd_register_wext(wlan_dev);
 
-	status = hdd_init_tx_rx(adapter);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+	if (!vdev) {
+		ret_val = -EAGAIN;
+		goto error_init_txrx;
+	}
+
+	status = ucfg_dp_init_txrx(vdev);
 	if (QDF_STATUS_SUCCESS != status) {
-		hdd_err("hdd_init_tx_rx() init failed, status %d", status);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
+		hdd_err("ucfg_dp_init_tx_rx() init failed, status %d", status);
 		ret_val = -EAGAIN;
 		goto error_init_txrx;
 	}
@@ -634,6 +658,7 @@ int hdd_init_nan_data_mode(struct hdd_adapter *adapter)
 
 	set_bit(WMM_INIT_DONE, &adapter->event_flags);
 
+	/* ENABLE SIFS BURST */
 	status = ucfg_get_enable_sifs_burst(hdd_ctx->psoc, &enable_sifs_burst);
 	if (!QDF_IS_STATUS_SUCCESS(status))
 		hdd_err("Failed to get sifs burst value, use default");
@@ -645,14 +670,27 @@ int hdd_init_nan_data_mode(struct hdd_adapter *adapter)
 	if (0 != ret_val)
 		hdd_err("WMI_PDEV_PARAM_BURST_ENABLE set failed %d", ret_val);
 
+	/* RTS CTS PARAM  */
+	status = ucfg_fwol_get_rts_profile(hdd_ctx->psoc, &rts_profile);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_err("FAILED TO GET RTSCTS Profile status:%d", status);
+
+	ret_val = sme_cli_set_command(adapter->vdev_id,
+				      WMI_VDEV_PARAM_ENABLE_RTSCTS, rts_profile,
+				      VDEV_CMD);
+	if (ret_val)
+		hdd_err("FAILED TO SET RTSCTS Profile ret:%d", ret_val);
+
 	hdd_set_netdev_flags(adapter);
 
 	update_ndi_state(adapter, NAN_DATA_NDI_CREATING_STATE);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
 	return ret_val;
 
 error_wmm_init:
 	clear_bit(INIT_TX_RX_SUCCESS, &adapter->event_flags);
-	hdd_deinit_tx_rx(adapter);
+	ucfg_dp_deinit_txrx(vdev);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
 
 error_init_txrx:
 	hdd_wext_unregister(wlan_dev, true);
@@ -744,6 +782,8 @@ int hdd_ndi_set_mode(const char *iface_name)
 			return -EFAULT;
 		}
 		ndi_mac_addr = &random_ndi_mac.bytes[0];
+		ucfg_dp_update_inf_mac(hdd_ctx->psoc, &adapter->mac_addr,
+				       (struct qdf_mac_addr *)ndi_mac_addr);
 		hdd_update_dynamic_mac(hdd_ctx, &adapter->mac_addr,
 				       (struct qdf_mac_addr *)ndi_mac_addr);
 		qdf_mem_copy(&adapter->mac_addr, ndi_mac_addr, ETH_ALEN);
@@ -759,7 +799,7 @@ int hdd_ndi_set_mode(const char *iface_name)
 }
 #endif
 
-int hdd_ndi_start(char *iface_name, uint16_t transaction_id)
+int hdd_ndi_start(const char *iface_name, uint16_t transaction_id)
 {
 	int ret;
 	QDF_STATUS status;
@@ -849,7 +889,8 @@ static int hdd_delete_ndi_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 }
 #endif
 
-int hdd_ndi_delete(uint8_t vdev_id, char *iface_name, uint16_t transaction_id)
+int hdd_ndi_delete(uint8_t vdev_id, const char *iface_name,
+		   uint16_t transaction_id)
 {
 	int ret;
 	struct hdd_adapter *adapter;
@@ -1038,15 +1079,6 @@ void hdd_ndp_session_end_handler(struct hdd_adapter *adapter)
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_NAN_ID);
 }
 
-/**
- * hdd_ndp_new_peer_handler() - NDP new peer indication handler
- * @vdev_id: vdev id
- * @sta_id: station id
- * @peer_mac_addr: peer mac address
- * @first_peer: first peer
- *
- * Return: none
- */
 int hdd_ndp_new_peer_handler(uint8_t vdev_id, uint16_t sta_id,
 			struct qdf_mac_addr *peer_mac_addr, bool first_peer)
 {
@@ -1054,6 +1086,7 @@ int hdd_ndp_new_peer_handler(uint8_t vdev_id, uint16_t sta_id,
 	struct hdd_adapter *adapter;
 	struct hdd_station_ctx *sta_ctx;
 	struct csr_roam_info *roam_info;
+	struct wlan_objmgr_vdev *vdev;
 
 	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	if (!hdd_ctx)
@@ -1090,14 +1123,18 @@ int hdd_ndp_new_peer_handler(uint8_t vdev_id, uint16_t sta_id,
 	if (first_peer) {
 		hdd_debug("Set ctx connection state to connected");
 		/* Disable LRO/GRO for NDI Mode */
-		if (hdd_ctx->ol_enable &&
+		if (ucfg_dp_is_ol_enabled(hdd_ctx->psoc) &&
 		    !NAN_CONCURRENCY_SUPPORTED(hdd_ctx->psoc)) {
 			hdd_debug("Disable LRO/GRO in NDI Mode");
 			hdd_disable_rx_ol_in_concurrency(true);
 		}
 
-		hdd_bus_bw_compute_prev_txrx_stats(adapter);
-		hdd_bus_bw_compute_timer_start(hdd_ctx);
+		vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+		if (vdev) {
+			ucfg_dp_bus_bw_compute_prev_txrx_stats(vdev);
+			hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
+		}
+		ucfg_dp_bus_bw_compute_timer_start(hdd_ctx->psoc);
 		sta_ctx->conn_info.conn_state = eConnectionState_NdiConnected;
 		hdd_wmm_connect(adapter, roam_info, eCSR_BSS_TYPE_NDI);
 		wlan_hdd_netif_queue_control(
@@ -1121,6 +1158,7 @@ void hdd_cleanup_ndi(struct hdd_context *hdd_ctx,
 		     struct hdd_adapter *adapter)
 {
 	struct hdd_station_ctx *sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
+	struct wlan_objmgr_vdev *vdev;
 
 	if (sta_ctx->conn_info.conn_state != eConnectionState_NdiConnected) {
 		hdd_debug("NDI has no NDPs");
@@ -1133,9 +1171,13 @@ void hdd_cleanup_ndi(struct hdd_context *hdd_ctx,
 	wlan_hdd_netif_queue_control(adapter,
 				     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
 				     WLAN_CONTROL_PATH);
-	hdd_bus_bw_compute_reset_prev_txrx_stats(adapter);
-	hdd_bus_bw_compute_timer_try_stop(hdd_ctx);
-	if ((hdd_ctx->ol_enable &&
+	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+	if (vdev) {
+		ucfg_dp_bus_bw_compute_reset_prev_txrx_stats(vdev);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
+	}
+	ucfg_dp_bus_bw_compute_timer_try_stop(hdd_ctx->psoc);
+	if ((ucfg_dp_is_ol_enabled(hdd_ctx->psoc) &&
 	     !NAN_CONCURRENCY_SUPPORTED(hdd_ctx->psoc)) &&
 	    ((policy_mgr_get_connection_count(hdd_ctx->psoc) == 0) ||
 	     ((policy_mgr_get_connection_count(hdd_ctx->psoc) == 1) &&
@@ -1144,17 +1186,10 @@ void hdd_cleanup_ndi(struct hdd_context *hdd_ctx,
 						PM_STA_MODE,
 						NULL) == 1)))) {
 		hdd_debug("Enable LRO/GRO");
-		hdd_disable_rx_ol_in_concurrency(false);
+		ucfg_dp_rx_handle_concurrency(hdd_ctx->psoc, false);
 	}
 }
 
-/**
- * hdd_ndp_peer_departed_handler() - Handle NDP peer departed indication
- * @adapter: pointer to adapter context
- * @ind_params: indication parameters
- *
- * Return: none
- */
 void hdd_ndp_peer_departed_handler(uint8_t vdev_id, uint16_t sta_id,
 			struct qdf_mac_addr *peer_mac_addr, bool last_peer)
 {
@@ -1180,11 +1215,10 @@ void hdd_ndp_peer_departed_handler(uint8_t vdev_id, uint16_t sta_id,
 
 	hdd_delete_peer(sta_ctx, peer_mac_addr);
 
-	ucfg_nan_clear_peer_mc_list(hdd_ctx->psoc, adapter->vdev,
-				    peer_mac_addr);
-
 	if (last_peer) {
 		hdd_debug("No more ndp peers.");
+		ucfg_nan_clear_peer_mc_list(hdd_ctx->psoc, adapter->vdev,
+					    peer_mac_addr);
 		hdd_cleanup_ndi(hdd_ctx, adapter);
 		qdf_event_set(&adapter->peer_cleanup_done);
 		/*

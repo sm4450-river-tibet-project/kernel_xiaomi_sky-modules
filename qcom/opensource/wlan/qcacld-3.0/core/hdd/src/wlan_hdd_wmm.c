@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -60,6 +60,7 @@
 #include "cfg_ucfg_api.h"
 #include "wlan_hdd_object_manager.h"
 #include "wlan_hdd_cm_api.h"
+#include "wlan_dp_ucfg_api.h"
 
 #define HDD_WMM_UP_TO_AC_MAP_SIZE 8
 #define DSCP(x)	x
@@ -1509,7 +1510,7 @@ static void __hdd_wmm_do_implicit_qos(struct hdd_wmm_qos_context *qos_context)
 }
 
 /**
- * hdd_wmm_do_implicit_qos() - SSR wraper function for hdd_wmm_do_implicit_qos
+ * hdd_wmm_do_implicit_qos() - SSR wrapper function for hdd_wmm_do_implicit_qos
  * @work: pointer to work_struct
  *
  * Return: none
@@ -1629,7 +1630,7 @@ static inline QDF_STATUS hdd_custom_dscp_up_map(
  * hdd_wmm_dscp_initial_state() - initialize the WMM DSCP configuration
  * @adapter : [in]  pointer to Adapter context
  *
- * This function will initialize the WMM DSCP configuation of an
+ * This function will initialize the WMM DSCP configuration of an
  * adapter to an initial state.  The configuration can later be
  * overwritten via application APIs or via QoS Map sent OTA.
  *
@@ -1660,7 +1661,7 @@ QDF_STATUS hdd_wmm_dscp_initial_state(struct hdd_adapter *adapter)
  * hdd_wmm_adapter_init() - initialize the WMM configuration of an adapter
  * @adapter: [in]  pointer to Adapter context
  *
- * This function will initialize the WMM configuation and status of an
+ * This function will initialize the WMM configuration and status of an
  * adapter to an initial state.  The configuration can later be
  * overwritten via application APIs
  *
@@ -1805,21 +1806,82 @@ hdd_check_and_upgrade_udp_qos(struct hdd_adapter *adapter,
 }
 
 /**
- * hdd_wmm_classify_pkt() - Function which will classify an OS packet
- * into a WMM AC based on DSCP
- *
- * @adapter: adapter upon which the packet is being transmitted
+ * hdd_wmm_classify_critical_pkt() - Function checks and classifies critical skb
  * @skb: pointer to network buffer
- * @user_pri: user priority of the OS packet
- * @is_eapol: eapol packet flag
+ * @user_pri: user priority of the OS packet to be determined
+ * @is_critical: pointer to be marked true for a critical packet
  *
+ * Function checks if the packet is one of the critical packets and determines
+ * 'user_pri' for it. EAPOL, ARP, DHCP(v4,v6), NS, NA are considered critical.
+ *
+ * Note that wlan_hdd_mark_critical_pkt is used to mark packet type in CB for
+ * these critical packets. This is done as skb->cb amay be overwritten between
+ * _select_queue and_hard_start_xmit functions. hdd_wmm_classify_critical_pkt
+ * and wlan_hdd_mark_critical_pkt should be in sync w.r.t packet types.
+
  * Return: None
  */
 static
-void hdd_wmm_classify_pkt(struct hdd_adapter *adapter,
-			  struct sk_buff *skb,
-			  enum sme_qos_wmmuptype *user_pri,
-			  bool *is_eapol)
+void hdd_wmm_classify_critical_pkt(struct sk_buff *skb,
+				   enum sme_qos_wmmuptype *user_pri,
+				   bool *is_critical)
+{
+	enum qdf_proto_subtype proto_subtype;
+
+	 /* Send EAPOL on TID 6(VO). Rest are sent on TID 0(BE). */
+
+	if (qdf_nbuf_is_ipv4_eapol_pkt(skb)) {
+		*is_critical = true;
+		*user_pri = SME_QOS_WMM_UP_VO;
+	} else if (qdf_nbuf_is_ipv4_arp_pkt(skb)) {
+		*is_critical = true;
+		*user_pri = SME_QOS_WMM_UP_BE;
+	} else if (qdf_nbuf_is_ipv4_dhcp_pkt(skb)) {
+		*is_critical = true;
+		*user_pri = SME_QOS_WMM_UP_BE;
+	} else if (qdf_nbuf_is_ipv6_dhcp_pkt(skb)) {
+		*is_critical = true;
+		*user_pri = SME_QOS_WMM_UP_BE;
+	} else if (qdf_nbuf_is_icmpv6_pkt(skb)) {
+		proto_subtype = qdf_nbuf_get_icmpv6_subtype(skb);
+		switch (proto_subtype) {
+		case QDF_PROTO_ICMPV6_NA:
+		case QDF_PROTO_ICMPV6_NS:
+			*is_critical = true;
+			*user_pri = SME_QOS_WMM_UP_BE;
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+#ifdef DP_TRAFFIC_END_INDICATION
+/**
+ * hdd_wmm_traffic_end_indication_is_enable() - Get feature enable/disable
+ *                                              status
+ * @adapter: hdd adapter handle
+ *
+ * Return: true if feature is enable else false
+ */
+static inline bool
+hdd_wmm_traffic_end_indication_is_enable(struct hdd_adapter *adapter)
+{
+	return qdf_unlikely(adapter->traffic_end_ind_en);
+}
+#else
+static inline bool
+hdd_wmm_traffic_end_indication_is_enable(struct hdd_adapter *adapter)
+{
+	return false;
+}
+#endif
+
+static
+void hdd_wmm_get_user_priority_from_ip_tos(struct hdd_adapter *adapter,
+					   struct sk_buff *skb,
+					   enum sme_qos_wmmuptype *user_pri)
+
 {
 	unsigned char dscp;
 	unsigned char tos;
@@ -1827,6 +1889,7 @@ void hdd_wmm_classify_pkt(struct hdd_adapter *adapter,
 	struct iphdr *ip_hdr;
 	struct ipv6hdr *ipv6hdr;
 	unsigned char *pkt;
+	struct wlan_objmgr_psoc *psoc;
 
 	/* this code is executed for every packet therefore
 	 * all debug code is kept conditional
@@ -1917,24 +1980,66 @@ void hdd_wmm_classify_pkt(struct hdd_adapter *adapter,
 		if (eth_hdr->eth_II.h_proto ==
 			htons(HDD_ETHERTYPE_802_1_X)) {
 			tos = 0xC0;
-			*is_eapol = true;
 		} else
 			tos = 0;
 	}
 
 	dscp = (tos >> 2) & 0x3f;
+	if (hdd_wmm_traffic_end_indication_is_enable(adapter)) {
+		psoc = adapter->hdd_ctx->psoc;
+		ucfg_dp_traffic_end_indication_update_dscp(psoc,
+							   adapter->vdev_id,
+							   &dscp);
+	}
 	*user_pri = adapter->dscp_to_up_map[dscp];
-
-	/*
-	 * Upgrade the priority, if the user priority of this packet is
-	 * less than the configured threshold.
-	 */
-	hdd_check_and_upgrade_udp_qos(adapter, skb, user_pri);
 
 #ifdef HDD_WMM_DEBUG
 	hdd_debug("tos is %d, dscp is %d, up is %d", tos, dscp, *user_pri);
 #endif /* HDD_WMM_DEBUG */
 }
+
+/**
+ * hdd_wmm_classify_pkt() - Function to classify skb into WMM AC based on DSCP
+ *
+ * @adapter: adapter upon which the packet is being transmitted
+ * @skb: pointer to network buffer
+ * @user_pri: user priority of the OS packet
+ * @is_critical: pointer to be marked true for a critical packet
+ *
+ * Function checks if the packet is one of the critical packets and determines
+ * 'user_pri' for it. Else it uses IP TOS value to determine 'user_pri'.
+ * It is the responsibility of caller to set the user_pri to skb->priority.
+ * Return: None
+ */
+static
+void hdd_wmm_classify_pkt(struct hdd_adapter *adapter,
+			  struct sk_buff *skb,
+			  enum sme_qos_wmmuptype *user_pri,
+			  bool *is_critical)
+{
+	hdd_wmm_classify_critical_pkt(skb, user_pri, is_critical);
+
+	if (false == *is_critical) {
+		hdd_wmm_get_user_priority_from_ip_tos(adapter, skb, user_pri);
+		hdd_check_and_upgrade_udp_qos(adapter, skb, user_pri);
+	}
+}
+
+#ifdef QCA_SUPPORT_TX_MIN_RATES_FOR_SPECIAL_FRAMES
+void hdd_wmm_classify_pkt_cb(void *adapter,
+			     struct sk_buff *skb)
+{
+	enum sme_qos_wmmuptype user_pri;
+	bool is_critical;
+
+	hdd_wmm_classify_critical_pkt(skb, &user_pri, &is_critical);
+
+	if (is_critical) {
+		skb->priority = user_pri;
+		QDF_NBUF_CB_TX_EXTRA_IS_CRITICAL(skb) = true;
+	}
+}
+#endif
 
 #ifdef TX_MULTIQ_PER_AC
 /**
@@ -2018,20 +2123,20 @@ static uint16_t __hdd_get_queue_index(uint16_t up)
 /**
  * hdd_get_queue_index() - get queue index
  * @up: user priority
- * @is_eapol: is_eapol flag
+ * @is_critical: is_critical flag
  *
  * Return: queue_index
  */
 static
-uint16_t hdd_get_queue_index(uint16_t up, bool is_eapol)
+uint16_t hdd_get_queue_index(uint16_t up, bool is_critical)
 {
-	if (qdf_unlikely(is_eapol == true))
+	if (qdf_unlikely(is_critical))
 		return HDD_LINUX_AC_HI_PRIO;
 	return __hdd_get_queue_index(up);
 }
 #else
 static
-uint16_t hdd_get_queue_index(uint16_t up, bool is_eapol)
+uint16_t hdd_get_queue_index(uint16_t up, bool is_critical)
 {
 	return __hdd_get_queue_index(up);
 }
@@ -2043,9 +2148,8 @@ static uint16_t __hdd_wmm_select_queue(struct net_device *dev,
 	enum sme_qos_wmmuptype up = SME_QOS_WMM_UP_BE;
 	uint16_t index;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
-	bool is_crtical = false;
+	bool is_critical = false;
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
-	enum qdf_proto_subtype proto_subtype;
 
 	if (qdf_unlikely(!hdd_ctx || cds_is_driver_transitioning())) {
 		hdd_debug_rl("driver is transitioning! Using default(BE) queue.");
@@ -2054,39 +2158,17 @@ static uint16_t __hdd_wmm_select_queue(struct net_device *dev,
 	}
 
 	/* Get the user priority from IP header */
-	hdd_wmm_classify_pkt(adapter, skb, &up, &is_crtical);
-
-	if (qdf_nbuf_is_ipv4_arp_pkt(skb)) {
-		is_crtical = true;
-	} else if (qdf_nbuf_is_icmpv6_pkt(skb)) {
-		proto_subtype = qdf_nbuf_get_icmpv6_subtype(skb);
-		switch (proto_subtype) {
-		case QDF_PROTO_ICMPV6_NA:
-		case QDF_PROTO_ICMPV6_NS:
-			is_crtical = true;
-			break;
-		default:
-			break;
-		}
-	}
+	hdd_wmm_classify_pkt(adapter, skb, &up, &is_critical);
 
 	skb->priority = up;
-	index = hdd_get_queue_index(skb->priority, is_crtical);
+
+	index = hdd_get_queue_index(skb->priority, is_critical);
 
 	return hdd_get_tx_queue_for_ac(adapter, skb, index);
 }
 
-/**
- * hdd_wmm_select_queue() - Function which will classify the packet
- *       according to linux qdisc expectation.
- *
- * @dev: [in] pointer to net_device structure
- * @skb: [in] pointer to os packet
- *
- * Return: Qdisc queue index
- */
-static uint16_t hdd_wmm_select_queue(struct net_device *dev,
-				     struct sk_buff *skb)
+uint16_t hdd_wmm_select_queue(struct net_device *dev,
+			      struct sk_buff *skb)
 {
 	uint16_t q_index;
 
@@ -2651,7 +2733,7 @@ hdd_wlan_wmm_status_e hdd_wmm_addts(struct hdd_adapter *adapter,
 		hdd_wmm_disable_inactivity_timer(qos_context);
 		/* we can't tell the difference between when a request
 		 * fails because AP rejected it versus when SME
-		 * encounterd an internal error
+		 * encountered an internal error
 		 */
 		hdd_wmm_free_context(qos_context);
 		return HDD_WLAN_WMM_STATUS_SETUP_FAILED;

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -34,11 +34,6 @@
 #include "wlan_connectivity_logging.h"
 
 #define MAC_MAX_ADD_IE_LENGTH       2048
-/* Join probe request Retry  timer default (200)ms */
-#define JOIN_PROBE_REQ_TIMER_MS              200
-#define MAX_JOIN_PROBE_REQ                   5
-
-#define MAX_WAKELOCK_FOR_BSS_COLOR_CHANGE    2000
 
 /*
  * Following time is used to program WOW_TIMER_PATTERN to FW so that FW will
@@ -67,7 +62,6 @@
 #define QCN_IE_ATTR_ID_VERSION 1
 #define QCN_IE_ATTR_ID_VHT_MCS11 2
 #define QCN_IE_ATTR_ID_ALL 0xFF
-
 
 #define mlme_legacy_fatal(params...) QDF_TRACE_FATAL(QDF_MODULE_ID_MLME, params)
 #define mlme_legacy_err(params...) QDF_TRACE_ERROR(QDF_MODULE_ID_MLME, params)
@@ -101,17 +95,32 @@ struct pwr_channel_info {
 };
 
 /**
+ * struct peer_disconnect_stats_param -Peer disconnect stats params
+ * @vdev_id: vdev_id of the SAP vdev on which disconnect stats request is sent
+ * @is_disconn_stats_completed: Indicates if disconnect stats request is
+ * completed or not
+ * @disconn_stats_timer: Disconnect stats timer
+ */
+struct peer_disconnect_stats_param {
+	uint8_t vdev_id;
+	qdf_atomic_t is_disconn_stats_completed;
+	qdf_mc_timer_t disconn_stats_timer;
+};
+
+/**
  * struct wlan_mlme_psoc_ext_obj -MLME ext psoc priv object
  * @cfg:     cfg items
  * @rso_tx_ops: Roam Tx ops to send roam offload commands to firmware
  * @rso_rx_ops: Roam Rx ops to receive roam offload events from firmware
  * @wfa_testcmd: WFA config tx ops to send to FW
+ * @disconnect_stats_param: Peer disconnect stats related params for SAP case
  */
 struct wlan_mlme_psoc_ext_obj {
 	struct wlan_mlme_cfg cfg;
 	struct wlan_cm_roam_tx_ops rso_tx_ops;
 	struct wlan_cm_roam_rx_ops rso_rx_ops;
 	struct wlan_mlme_wfa_cmd wfa_testcmd;
+	struct peer_disconnect_stats_param disconnect_stats_param;
 };
 
 /**
@@ -138,7 +147,7 @@ struct sae_auth_retry {
 
 /**
  * struct peer_mlme_priv_obj - peer MLME component object
- * @last_pn_valid if last PN is valid
+ * @last_pn_valid: if last PN is valid
  * @last_pn: last pn received
  * @rmf_pn_replays: rmf pn replay count
  * @is_pmf_enabled: True if PMF is enabled
@@ -148,6 +157,9 @@ struct sae_auth_retry {
  * @allow_kickout: True if the peer can be kicked out. Peer can't be kicked
  *                 out if it is being steered
  * @nss: Peer NSS
+ * @peer_set_key_wakelock: wakelock to protect peer set key op with firmware
+ * @peer_set_key_runtime_wakelock: runtime pm wakelock for set key
+ * @is_key_wakelock_set: flag to check if key wakelock is pending to release
  * @assoc_rsp: assoc rsp IE received during connection
  */
 struct peer_mlme_priv_obj {
@@ -164,6 +176,9 @@ struct peer_mlme_priv_obj {
 	bool allow_kickout;
 #endif
 	uint8_t nss;
+	qdf_wake_lock_t peer_set_key_wakelock;
+	qdf_runtime_lock_t peer_set_key_runtime_wakelock;
+	bool is_key_wakelock_set;
 	struct element_info assoc_rsp;
 };
 
@@ -180,7 +195,7 @@ enum vdev_assoc_type {
 };
 
 /**
- * wlan_mlme_roam_state_info - Structure containing roaming
+ * struct wlan_mlme_roam_state_info - Structure containing roaming
  * state related details
  * @state: Roaming module state.
  * @mlme_operations_bitmap: Bitmap containing what mlme operations are in
@@ -207,9 +222,10 @@ struct wlan_mlme_roaming_config {
  * struct wlan_mlme_roam - Roam structure containing roam state and
  *  roam config info
  * @roam_sm: Structure containing roaming state related details
- * @roam_config: Roaming configurations structure
+ * @roam_cfg: Roaming configurations structure
  * @sae_single_pmk: Details for sae roaming using single pmk
  * @set_pmk_pending: RSO update status of PMK from set_key
+ * @sae_auth_ta: SAE pre-auth tx address
  */
 struct wlan_mlme_roam {
 	struct wlan_mlme_roam_state_info roam_sm;
@@ -218,6 +234,7 @@ struct wlan_mlme_roam {
 	struct wlan_mlme_sae_single_pmk sae_single_pmk;
 #endif
 	bool set_pmk_pending;
+	struct qdf_mac_addr sae_auth_ta;
 };
 
 #ifdef WLAN_FEATURE_MSCS
@@ -306,14 +323,14 @@ enum ft_ie_state {
 
 /**
  * struct ft_context - ft related information
- * @r0kh_id_len: rokh id len
- * @r0kh_id: rokh id
+ * @r0kh_id_len: r0kh id len
+ * @r0kh_id: r0kh id
  * @auth_ft_ie: auth ft ies received during preauth phase
- * @auth_ie_len: auth ie lengt
- * @reassoc_ft_ie: reassoc ft ies received during reassoc phas
+ * @auth_ie_len: auth ie length
+ * @reassoc_ft_ie: reassoc ft ies received during reassoc phase
  * @reassoc_ie_len: reassoc ie length
- * ric_ies: ric ie
- * ric_ies_length: ric ie len
+ * @ric_ies: ric ie
+ * @ric_ies_length: ric ie len
  * @set_ft_preauth_state: preauth state
  * @ft_state: ft state
  * @add_mdie: add mdie in assoc req
@@ -339,7 +356,7 @@ struct ft_context {
 /**
  * struct mlme_connect_info - mlme connect information
  * @timing_meas_cap: Timing meas cap
- * @oem_channel_info: oem channel info
+ * @chan_info: oem channel info
  * @tdls_chan_swit_prohibited: if tdls chan switch is prohobited by AP
  * @tdls_prohibited: if tdls is prohobited by AP
  * @uapsd_per_ac_bitmask: Used on STA, this is a static UAPSD mask setting
@@ -395,12 +412,14 @@ struct wait_for_key_timer {
  * @user_config_sap_ch_freq : Frequency from userspace to start SAP
  * @update_required_scc_sta_power: Change the 6 GHz power type of the
  * concurrent STA
+ * @ap_policy: Concurrent ap policy config
  */
 struct mlme_ap_config {
 	qdf_freq_t user_config_sap_ch_freq;
 #ifdef CONFIG_BAND_6GHZ
 	bool update_required_scc_sta_power;
 #endif
+	enum host_concurrent_ap_policy ap_policy;
 };
 
 /**
@@ -416,15 +435,15 @@ struct mlme_ap_config {
  * @assoc_type: vdev associate/reassociate type
  * @dynamic_cfg: current configuration of nss, chains for vdev.
  * @ini_cfg: Max configuration of nss, chains supported for vdev.
- * @sta_dynamic_oce_value: Dyanmic oce flags value for sta
+ * @sta_dynamic_oce_value: Dynamic oce flags value for sta
  * @disconnect_info: Disconnection information
  * @vdev_stop_type: vdev stop type request
- * @roam_off_state: Roam offload state
+ * @mlme_roam: Roam offload state
  * @cm_roam: Roaming configuration
  * @auth_log: Cached log records for SAE authentication frame
  * related information.
  * @bigtk_vdev_support: BIGTK feature support for this vdev (SAP)
- * @sae_auth_retry: SAE auth retry information
+ * @sae_retry: SAE auth retry information
  * @roam_reason_better_ap: roam due to better AP found
  * @hb_failure_rssi: heartbeat failure AP RSSI
  * @opr_rate_set: operational rates set
@@ -444,14 +463,11 @@ struct mlme_ap_config {
  * @ba_2k_jump_iot_ap: This is set to true if connected to the ba 2k jump IOT AP
  * @is_usr_ps_enabled: Is Power save enabled
  * @notify_co_located_ap_upt_rnr: Notify co located AP to update RNR or not
+ * @max_mcs_index: Max supported mcs index of vdev
+ * @vdev_traffic_type: to set if vdev is LOW_LATENCY or HIGH_TPUT
+ * @country_ie_for_all_band: take all band channel info in country ie
  * @mlme_ap: SAP related vdev private configurations
- * @bss_color_change_wakelock: wakelock to complete bss color change
- *				operation on bss color collision detection
- * @bss_color_change_runtime_lock: runtime lock to complete bss color change
- * @keep_alive_period: KEEPALIVE period in seconds
- * @peer_set_key_wakelock: wakelock to protect peer set key op with firmware
- * @peer_set_key_rt_wakelock: runtime pm wakelock for set key
- * @set_key_wakelock_counter: Counter for runtime pm wakelock
+ * @is_single_link_mlo_roam: Single link mlo roam flag
  */
 struct mlme_legacy_priv {
 	bool chan_switch_in_progress;
@@ -469,8 +485,13 @@ struct mlme_legacy_priv {
 	uint32_t vdev_stop_type;
 	struct wlan_mlme_roam mlme_roam;
 	struct wlan_cm_roam cm_roam;
-#ifdef WLAN_FEATURE_ROAM_OFFLOAD
-	struct wlan_log_record auth_log[MAX_ROAM_CANDIDATE_AP][WLAN_ROAM_MAX_CACHED_AUTH_FRAMES];
+#if defined(WLAN_FEATURE_ROAM_OFFLOAD) && \
+		defined(WLAN_FEATURE_CONNECTIVITY_LOGGING)
+	struct wlan_log_record
+	    auth_log[MAX_ROAM_CANDIDATE_AP][WLAN_ROAM_MAX_CACHED_AUTH_FRAMES];
+#elif defined(WLAN_FEATURE_ROAM_OFFLOAD) && defined(CONNECTIVITY_DIAG_EVENT)
+	struct wlan_diag_packet_info
+	    auth_log[MAX_ROAM_CANDIDATE_AP][WLAN_ROAM_MAX_CACHED_AUTH_FRAMES];
 #endif
 	bool bigtk_vdev_support;
 	struct sae_auth_retry sae_retry;
@@ -496,13 +517,15 @@ struct mlme_legacy_priv {
 	bool ba_2k_jump_iot_ap;
 	bool is_usr_ps_enabled;
 	bool notify_co_located_ap_upt_rnr;
+#ifdef WLAN_FEATURE_SON
+	uint8_t max_mcs_index;
+#endif
+	uint8_t vdev_traffic_type;
+	bool country_ie_for_all_band;
 	struct mlme_ap_config mlme_ap;
-	qdf_wake_lock_t bss_color_change_wakelock;
-	qdf_runtime_lock_t bss_color_change_runtime_lock;
-	uint16_t keep_alive_period;
-	qdf_wake_lock_t peer_set_key_wakelock;
-	qdf_runtime_lock_t peer_set_key_rt_wakelock;
-	qdf_atomic_t set_key_wakelock_counter;
+#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_FEATURE_ROAM_OFFLOAD)
+	bool is_single_link_mlo_roam;
+#endif
 };
 
 /**
@@ -774,30 +797,13 @@ bool mlme_get_peer_pmf_status(struct wlan_objmgr_peer *peer);
 
 /**
  * wlan_get_opmode_from_vdev_id() - Get opmode from vdevid
- * @psoc: PSOC pointer
+ * @pdev: pdev pointer
  * @vdev_id: vdev id
  *
  * Return: opmode
  */
 enum QDF_OPMODE wlan_get_opmode_from_vdev_id(struct wlan_objmgr_pdev *pdev,
 					     uint8_t vdev_id);
-
-/**
- * wlan_mlme_get_ssid_vdev_id() - get ssid
- * @pdev: pdev object
- * @vdev_id: vdev id
- * @ssid: SSID
- * @ssid_len: Length of SSID
- *
- * API to get the SSID of vdev id, it updates the SSID and its length
- * in @ssid, @ssid_len respectively
- *
- * Return: SUCCESS, if update is done
- *          FAILURE, if ssid length is > max ssid len
- */
-QDF_STATUS wlan_mlme_get_ssid_vdev_id(struct wlan_objmgr_pdev *pdev,
-				      uint8_t vdev_id,
-				      uint8_t *ssid, uint8_t *ssid_len);
 
 /**
  * wlan_mlme_get_bssid_vdev_id() - get bss peer mac address(BSSID) using vdev id
@@ -816,7 +822,7 @@ QDF_STATUS wlan_mlme_get_bssid_vdev_id(struct wlan_objmgr_pdev *pdev,
 				       struct qdf_mac_addr *bss_peer_mac);
 
 /**
- * csr_get_operation_chan_freq() - get operating chan freq of
+ * wlan_get_operation_chan_freq() - get operating chan freq of
  * given vdev
  * @vdev: vdev
  *
@@ -904,6 +910,7 @@ wlan_get_op_chan_freq_info_vdev_id(struct wlan_objmgr_pdev *pdev,
  * @oui: if present matches OUI also
  * @oui_length: if previous present, this is length of oui
  * @extracted_ie: if not NULL, copy the stripped IE to this buffer
+ * @eid_max_len: maximum length of IE @eid
  *
  * This utility function is used to strip of the requested IE if present
  * in IE buffer.
@@ -1143,28 +1150,6 @@ void mlme_reinit_control_config_lfr_params(struct wlan_objmgr_psoc *psoc,
 					   struct wlan_mlme_lfr_cfg *lfr);
 
 /**
- * wlan_mlme_mlo_sta_mlo_concurency_set_link() - Set links for MLO STA
- *
- * @vdev: vdev object
- * @reason: Reason for which link is forced
- * @mode: Force reason
- * @num_mlo_vdev: number of mlo vdev
- * @mlo_vdev_lst: MLO STA vdev list
-
- * Interface manager Set links for MLO STA
- *
- * Return: void
- */
-#ifdef WLAN_FEATURE_11BE_MLO
-void
-wlan_mlo_sta_mlo_concurency_set_link(struct wlan_objmgr_vdev *vdev,
-				     enum mlo_link_force_reason reason,
-				     enum mlo_link_force_mode mode,
-				     uint8_t num_mlo_vdev,
-				     uint8_t *mlo_vdev_lst);
-#endif
-
-/**
  * wlan_mlme_get_mac_vdev_id() - get vdev self mac address using vdev id
  * @pdev: pdev
  * @vdev_id: vdev_id
@@ -1179,6 +1164,32 @@ wlan_mlo_sta_mlo_concurency_set_link(struct wlan_objmgr_vdev *vdev,
 QDF_STATUS wlan_mlme_get_mac_vdev_id(struct wlan_objmgr_pdev *pdev,
 				     uint8_t vdev_id,
 				     struct qdf_mac_addr *self_mac);
+
+/**
+ * wlan_acquire_peer_key_wakelock -api to get key wakelock
+ * @pdev: pdev
+ * @mac_addr: peer mac addr
+ *
+ * This function acquires wakelock and prevent runtime pm during key
+ * installation
+ *
+ * Return: None
+ */
+void wlan_acquire_peer_key_wakelock(struct wlan_objmgr_pdev *pdev,
+				    uint8_t *mac_addr);
+
+/**
+ * wlan_release_peer_key_wakelock -api to release key wakelock
+ * @pdev: pdev
+ * @mac_addr: peer mac addr
+ *
+ * This function releases wakelock and allow runtime pm after key
+ * installation
+ *
+ * Return: None
+ */
+void wlan_release_peer_key_wakelock(struct wlan_objmgr_pdev *pdev,
+				    uint8_t *mac_addr);
 
 /**
  * wlan_get_sap_user_config_freq() - Get the user configured frequency
@@ -1278,29 +1289,13 @@ wlan_mlme_is_pmk_set_deferred(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+#ifdef WLAN_FEATURE_SAE
 /**
- * wlan_acquire_peer_key_wakelock -api to get key wakelock
- * @vdev: pointer to vdev object
- * @mac_addr: peer mac addr
+ * wlan_vdev_is_sae_auth_type() - is vdev SAE auth type
+ * @vdev: pointer to vdev
  *
- * This function acquires wakelock and prevent runtime pm during key
- * installation
- *
- * Return: None
+ * Return: true if vdev is SAE auth type
  */
-void wlan_acquire_peer_key_wakelock(struct wlan_objmgr_vdev *vdev,
-				    uint8_t *mac_addr);
-
-/**
- * wlan_release_peer_key_wakelock -api to release key wakelock
- * @vdev: pointer to vdev object
- * @mac_addr: peer mac addr
- *
- * This function releases wakelock and allow runtime pm after key
- * installation
- *
- * Return: None
- */
-void wlan_release_peer_key_wakelock(struct wlan_objmgr_vdev *vdev,
-				    uint8_t *mac_addr);
+bool wlan_vdev_is_sae_auth_type(struct wlan_objmgr_vdev *vdev);
+#endif /* WLAN_FEATURE_SAE */
 #endif

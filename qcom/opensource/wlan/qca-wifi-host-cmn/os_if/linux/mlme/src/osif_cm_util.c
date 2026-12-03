@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -27,7 +27,6 @@
 #include "wlan_cfg80211.h"
 #include "osif_cm_rsp.h"
 #include "wlan_cfg80211_scan.h"
-#include <scheduler_api.h>
 
 enum qca_sta_connect_fail_reason_codes
 osif_cm_mac_to_qca_connect_fail_reason(enum wlan_status_code internal_reason)
@@ -260,10 +259,19 @@ osif_cm_disconnect_complete_cb(struct wlan_objmgr_vdev *vdev,
 
 #ifdef CONN_MGR_ADV_FEATURE
 void osif_cm_unlink_bss(struct wlan_objmgr_vdev *vdev,
-			struct qdf_mac_addr *bssid)
+			struct vdev_osif_priv *osif_priv,
+			struct qdf_mac_addr *bssid,
+			uint8_t *ssid, uint8_t ssid_len)
 {
+	struct wiphy *wiphy = osif_priv->wdev->wiphy;
 	struct scan_filter *filter;
+	QDF_STATUS status;
 
+	status = __wlan_cfg80211_unlink_bss_list(wiphy, wlan_vdev_get_pdev(vdev),
+					bssid->bytes, ssid_len ? ssid : NULL,
+					ssid_len);
+	if (QDF_IS_STATUS_ERROR(status))
+		return;
 	filter = qdf_mem_malloc(sizeof(*filter));
 	if (!filter)
 		return;
@@ -316,6 +324,25 @@ osif_pmksa_candidate_notify_cb(struct wlan_objmgr_vdev *vdev,
 {
 	return osif_pmksa_candidate_notify(vdev, bssid, index, preauth);
 }
+
+/**
+ * osif_cm_send_keys_cb() - Send keys callback
+ * @vdev: vdev pointer
+ *
+ * This callback indicates os_if that
+ * so that os_if can stop all the activity on this connection
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+osif_cm_send_keys_cb(struct wlan_objmgr_vdev *vdev, uint8_t key_index,
+		     bool pairwise, enum wlan_crypto_cipher_type cipher_type)
+{
+	return osif_cm_send_vdev_keys(vdev,
+				       key_index,
+				       pairwise,
+				       cipher_type);
+}
 #else
 static inline QDF_STATUS
 osif_cm_disable_netif_queue(struct wlan_objmgr_vdev *vdev)
@@ -353,8 +380,6 @@ osif_cm_disconnect_start_cb(struct wlan_objmgr_vdev *vdev)
 static QDF_STATUS
 osif_cm_roam_start_cb(struct wlan_objmgr_vdev *vdev)
 {
-	scheduler_perfd_set_cpumask();
-	osif_cm_perfd_set_cpufreq(true);
 	return osif_cm_netif_queue_ind(vdev,
 				       WLAN_STOP_ALL_NETIF_QUEUE,
 				       WLAN_CONTROL_PATH);
@@ -372,8 +397,6 @@ osif_cm_roam_start_cb(struct wlan_objmgr_vdev *vdev)
 static QDF_STATUS
 osif_cm_roam_abort_cb(struct wlan_objmgr_vdev *vdev)
 {
-	osif_cm_perfd_set_cpufreq(false);
-	scheduler_perfd_clear_cpumask();
 	osif_cm_napi_serialize(false);
 	return osif_cm_netif_queue_ind(vdev,
 				       WLAN_WAKE_ALL_NETIF_QUEUE,
@@ -394,29 +417,7 @@ osif_cm_roam_abort_cb(struct wlan_objmgr_vdev *vdev)
 static QDF_STATUS
 osif_cm_roam_cmpl_cb(struct wlan_objmgr_vdev *vdev)
 {
-	osif_cm_perfd_set_cpufreq(false);
-	scheduler_perfd_clear_cpumask();
 	return osif_cm_napi_serialize(false);
-}
-
-/**
- * osif_cm_roam_rt_stats_evt_cb() - Roam stats callback
- * @roam_stats: roam_stats_event pointer
- * @idx: TLV idx for roam_stats_event
- *
- * This callback indicates os_if that roam stats event is received
- * so that os_if can send the event
- *
- * Return: void
- */
-
-static void
-osif_cm_roam_rt_stats_evt_cb(struct roam_stats_event *roam_stats,
-			     uint8_t idx)
-{
-	if (osif_cm_legacy_ops &&
-	    osif_cm_legacy_ops->roam_rt_stats_event_cb)
-		osif_cm_legacy_ops->roam_rt_stats_event_cb(roam_stats, idx);
 }
 #endif
 
@@ -477,21 +478,6 @@ osif_cm_cckm_preauth_cmpl_cb(struct wlan_objmgr_vdev *vdev,
 #endif
 #endif
 
-#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
-/**
- * osif_cm_perfd_reset_cpufreq_ctrl_cb() - Callback to reset CPU freq
- *
- * This callback indicates os_if to reset the request to boost CPU freq
- *
- * Return: None
- */
-static void osif_cm_perfd_reset_cpufreq_ctrl_cb(void)
-{
-	osif_cm_perfd_set_cpufreq(false);
-	scheduler_perfd_clear_cpumask();
-}
-#endif
-
 static struct mlme_cm_ops cm_ops = {
 	.mlme_cm_connect_complete_cb = osif_cm_connect_complete_cb,
 	.mlme_cm_failed_candidate_cb = osif_cm_failed_candidate_cb,
@@ -501,12 +487,12 @@ static struct mlme_cm_ops cm_ops = {
 #ifdef CONN_MGR_ADV_FEATURE
 	.mlme_cm_roam_sync_cb = osif_cm_roam_sync_cb,
 	.mlme_cm_pmksa_candidate_notify_cb = osif_pmksa_candidate_notify_cb,
+	.mlme_cm_send_keys_cb = osif_cm_send_keys_cb,
 #endif
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	.mlme_cm_roam_start_cb = osif_cm_roam_start_cb,
 	.mlme_cm_roam_abort_cb = osif_cm_roam_abort_cb,
 	.mlme_cm_roam_cmpl_cb = osif_cm_roam_cmpl_cb,
-	.mlme_cm_roam_rt_stats_cb = osif_cm_roam_rt_stats_evt_cb,
 #endif
 #ifdef WLAN_FEATURE_PREAUTH_ENABLE
 	.mlme_cm_ft_preauth_cmpl_cb = osif_cm_ft_preauth_cmpl_cb,
@@ -514,9 +500,9 @@ static struct mlme_cm_ops cm_ops = {
 	.mlme_cm_cckm_preauth_cmpl_cb = osif_cm_cckm_preauth_cmpl_cb,
 #endif
 #endif
-#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
-	.mlme_cm_perfd_reset_cpufreq_ctrl_cb =
-				osif_cm_perfd_reset_cpufreq_ctrl_cb,
+#ifdef WLAN_VENDOR_HANDOFF_CONTROL
+	.mlme_cm_get_vendor_handoff_params_cb =
+					osif_cm_vendor_handoff_params_cb,
 #endif
 };
 
@@ -587,6 +573,21 @@ QDF_STATUS osif_cm_connect_comp_ind(struct wlan_objmgr_vdev *vdev,
 	return ret;
 }
 
+#ifdef WLAN_VENDOR_HANDOFF_CONTROL
+QDF_STATUS osif_cm_vendor_handoff_params_cb(struct wlan_objmgr_psoc *psoc,
+					    void *vendor_handoff_context)
+{
+	osif_cm_get_vendor_handoff_params_cb cb = NULL;
+
+	if (osif_cm_legacy_ops)
+		cb = osif_cm_legacy_ops->vendor_handoff_params_cb;
+	if (cb)
+		return cb(psoc, vendor_handoff_context);
+
+	return QDF_STATUS_E_FAILURE;
+}
+#endif
+
 QDF_STATUS osif_cm_disconnect_comp_ind(struct wlan_objmgr_vdev *vdev,
 				       struct wlan_cm_discon_rsp *rsp,
 				       enum osif_cb_type type)
@@ -644,6 +645,22 @@ QDF_STATUS osif_cm_save_gtk(struct wlan_objmgr_vdev *vdev,
 
 	return ret;
 }
+
+QDF_STATUS
+osif_cm_send_vdev_keys(struct wlan_objmgr_vdev *vdev,
+		       uint8_t key_index,
+		       bool pairwise,
+		       enum wlan_crypto_cipher_type cipher_type)
+{
+	osif_cm_send_vdev_keys_cb cb = NULL;
+
+	if (osif_cm_legacy_ops)
+		cb = osif_cm_legacy_ops->send_vdev_keys_cb;
+	if (cb)
+		return cb(vdev, key_index, pairwise, cipher_type);
+
+	return QDF_STATUS_E_FAILURE;
+}
 #endif
 
 #ifdef WLAN_FEATURE_FILS_SK
@@ -672,18 +689,3 @@ void osif_cm_reset_legacy_cb(void)
 {
 	osif_cm_legacy_ops = NULL;
 }
-
-#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
-QDF_STATUS osif_cm_perfd_set_cpufreq(bool action)
-{
-	os_if_cm_perfd_set_cpufreq_ctrl_cb cb = NULL;
-	QDF_STATUS ret = QDF_STATUS_SUCCESS;
-
-	if (osif_cm_legacy_ops)
-		cb = osif_cm_legacy_ops->perfd_set_cpufreq_cb;
-	if (cb)
-		ret = cb(action);
-
-	return ret;
-}
-#endif

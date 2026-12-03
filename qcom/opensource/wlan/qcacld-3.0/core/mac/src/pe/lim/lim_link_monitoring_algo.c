@@ -45,13 +45,13 @@
 #include "lim_ft_defs.h"
 #include "lim_session.h"
 #include "lim_ser_des_utils.h"
-#include "wlan_blm_api.h"
+#include "wlan_dlm_api.h"
 
 /**
  * lim_delete_sta_util - utility function for deleting station context
  *
  * @mac_ctx: global MAC context
- * @msg: pointer to delte station context
+ * @msg: pointer to delete station context
  * @session_entry: PE session entry
  *
  * utility function called to clear up station context.
@@ -245,7 +245,7 @@ void lim_delete_sta_context(struct mac_context *mac_ctx,
 			ap_info.reject_ap_type = DRIVER_AVOID_TYPE;
 			ap_info.reject_reason = REASON_STA_KICKOUT;
 			ap_info.source = ADDED_BY_DRIVER;
-			wlan_blm_add_bssid_to_reject_list(mac_ctx->pdev,
+			wlan_dlm_add_bssid_to_reject_list(mac_ctx->pdev,
 							  &ap_info);
 
 			/* only break for STA role (non TDLS) */
@@ -468,9 +468,6 @@ void lim_handle_heart_beat_failure(struct mac_context *mac_ctx,
 		log_ptr->bcn_rx_cnt = session->LimRxedBeaconCntDuringHB;
 	WLAN_HOST_DIAG_LOG_REPORT(log_ptr);
 #endif /* FEATURE_WLAN_DIAG_SUPPORT */
-
-	/* Ensure HB Status for the session has been reseted */
-	session->LimHBFailureStatus = false;
 
 	if (LIM_IS_STA_ROLE(session) &&
 	    lim_is_sb_disconnect_allowed(session)) {

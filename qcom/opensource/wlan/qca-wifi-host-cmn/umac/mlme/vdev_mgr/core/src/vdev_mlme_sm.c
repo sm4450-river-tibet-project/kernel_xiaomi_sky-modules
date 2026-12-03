@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -1387,8 +1387,8 @@ static bool mlme_vdev_subst_suspend_csa_restart_event(void *ctx,
 		uint16_t event, uint16_t event_data_len, void *event_data)
 {
 	struct vdev_mlme_obj *vdev_mlme = (struct vdev_mlme_obj *)ctx;
-	bool status;
 	struct wlan_objmgr_psoc *psoc = wlan_vdev_get_psoc(vdev_mlme->vdev);
+	bool status;
 
 	switch (event) {
 	case WLAN_VDEV_SM_EV_CHAN_SWITCH_DISABLED:
@@ -1704,13 +1704,14 @@ static bool mlme_vdev_subst_mlo_sync_wait_event(void *ctx, uint16_t event,
 		break;
 
 	case WLAN_VDEV_SM_EV_DOWN:
-		mlme_vdev_sm_transition_to(vdev_mlme, WLAN_VDEV_S_STOP);
-		mlme_vdev_sm_deliver_event(vdev_mlme, WLAN_VDEV_SM_EV_STOP_REQ,
+		mlme_vdev_sm_transition_to(vdev_mlme, WLAN_VDEV_S_SUSPEND);
+		mlme_vdev_sm_deliver_event(vdev_mlme, event,
 					   event_data_len, event_data);
 		status = true;
 		break;
 
 	case WLAN_VDEV_SM_EV_RADAR_DETECTED:
+	case WLAN_VDEV_SM_EV_CSA_RESTART:
 		mlme_vdev_sm_transition_to(vdev_mlme, WLAN_VDEV_S_START);
 		mlme_vdev_sm_deliver_event(vdev_mlme,
 					   WLAN_VDEV_SM_EV_RESTART_REQ,
@@ -2090,7 +2091,7 @@ struct wlan_sm_state_info sm_info[] = {
 		(uint8_t)WLAN_VDEV_S_UP,
 		(uint8_t)WLAN_SM_ENGINE_STATE_NONE,
 		false,
-		"UP-MLO-SYNC-WAIT",
+		"UP-MLO_SYNC_WAIT",
 		mlme_vdev_subst_mlo_sync_wait_entry,
 		mlme_vdev_subst_mlo_sync_wait_exit,
 		mlme_vdev_subst_mlo_sync_wait_event
@@ -2100,7 +2101,7 @@ struct wlan_sm_state_info sm_info[] = {
 		(uint8_t)WLAN_VDEV_S_UP,
 		(uint8_t)WLAN_SM_ENGINE_STATE_NONE,
 		false,
-		"UP-UP-ACTIVE",
+		"UP-UP_ACTIVE",
 		mlme_vdev_subst_up_active_entry,
 		mlme_vdev_subst_up_active_exit,
 		mlme_vdev_subst_up_active_event

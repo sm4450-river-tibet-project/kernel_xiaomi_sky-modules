@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -37,24 +37,8 @@
 /* Preprocessor definitions and constants */
 #define QDF_MAX_SGLIST 4
 
-#define __QDF_DECLARE_FLEX_ARRAY(type, name) \
-	struct { \
-		struct {} dummy_struct; \
-		type name[]; \
-	}
-
-/* Define a QDF macro for declaring flexible arrays */
-#define QDF_FLEX_ARRAY(type, name) \
-	union { \
-		type name ## _first_element; \
-		__QDF_DECLARE_FLEX_ARRAY(type, name); \
-	}
-
 #define CPU_CLUSTER_TYPE_LITTLE 0
 #define CPU_CLUSTER_TYPE_PERF 1
-#if defined(NUM_SOC_PERF_CLUSTER) && (NUM_SOC_PERF_CLUSTER > 1)
-#define CPU_CLUSTER_TYPE_PERF2 2
-#endif
 
 /**
  * struct qdf_sglist - scatter-gather list
@@ -190,6 +174,16 @@ typedef __qdf_cpu_mask qdf_cpu_mask;
 typedef __qdf_netdev_t qdf_netdev_t;
 
 /**
+ * pointer to napi struct
+ */
+typedef __qdf_napi_struct qdf_napi_struct;
+
+/**
+ * pointer to net dev stats
+ */
+typedef __qdf_net_dev_stats qdf_net_dev_stats;
+
+/**
  * struct qdf_dma_map_info - Information inside a DMA map.
  * @nsegs: total number mapped segments
  * struct __dma_segs - Information of physical address.
@@ -286,12 +280,16 @@ enum qdf_driver_type {
 	QDF_DRIVER_TYPE_INVALID = 0x7FFFFFFF
 };
 
+#ifdef DP_UMAC_HW_RESET_SUPPORT
+typedef void (*qdf_mem_release_cb) (void *ctxt, void *elem, void *elem_list);
+#endif
+
 /* work queue(kernel thread)/DPC function callback */
 typedef void (*qdf_defer_fn_t)(void *);
 
 /*
  * Prototype of the critical region function that is to be
- * executed with spinlock held and interrupt disalbed
+ * executed with spinlock held and interrupt disabled
  */
 typedef bool (*qdf_irqlocked_func_t)(void *);
 
@@ -329,7 +327,7 @@ typedef bool (*qdf_irqlocked_func_t)(void *);
  * @QDF_MODULE_ID_XRATE: rate set handling
  * @QDF_MODULE_ID_INPUT: input handling
  * @QDF_MODULE_ID_CRYPTO: crypto work
- * @QDF_MODULE_ID_DUMPPKTS: IFF_LINK2 equivalant
+ * @QDF_MODULE_ID_DUMPPKTS: IFF_LINK2 equivalent
  * @QDF_MODULE_ID_DEBUG: IFF_DEBUG equivalent
  * @QDF_MODULE_ID_MLME: MLME
  * @QDF_MODULE_ID_RRM: Radio resource measurement
@@ -365,8 +363,8 @@ typedef bool (*qdf_irqlocked_func_t)(void *);
  * @QDF_MODULE_ID_HAL: Hal abstraction module ID
  * @QDF_MODULE_ID_SOC: SOC module ID
  * @QDF_MODULE_ID_OS_IF: OS-interface module ID
- * @QDF_MODULE_ID_TARGET_IF: targer interface module ID
- * @QDF_MODULE_ID_SCHEDULER: schduler module ID
+ * @QDF_MODULE_ID_TARGET_IF: target interface module ID
+ * @QDF_MODULE_ID_SCHEDULER: scheduler module ID
  * @QDF_MODULE_ID_MGMT_TXRX: management TX/RX module ID
  * @QDF_MODULE_ID_SERIALIZATION: serialization module ID
  * @QDF_MODULE_ID_PMO: PMO (power manager and offloads) Module ID
@@ -395,7 +393,7 @@ typedef bool (*qdf_irqlocked_func_t)(void *);
  * @QDF_MODULE_ID_CFR: CFR module ID
  * @QDF_MODULE_ID_DP_TX_CAPTURE: Tx capture enhancement feature ID
  * @QDF_MODULE_ID_INTEROP_ISSUES_AP: interop issues ap module ID
- * @QDF_MODULE_ID_BLACKLIST_MGR: Blacklist Manager module
+ * @QDF_MODULE_ID_DENYLIST_MGR: Denylist Manager module
  * @QDF_MODULE_ID_QLD: QCA Live Debug module ID
  * @QDF_MODULE_ID_DYNAMIC_MODE_CHG: Dynamic mode change module ID
  * @QDF_MODULE_ID_COEX: Coex related config module ID
@@ -437,6 +435,10 @@ typedef bool (*qdf_irqlocked_func_t)(void *);
  * @QDF_MODULE_ID_AFC: AFC module ID
  * @QDF_MODULE_ID_WIFI_RADAR: WIFI RADAR module ID
  * @QDF_MODULE_ID_TWT: TWT module ID
+ * @QDF_MODULE_ID_WLAN_PRE_CAC: WLAN PRE CAC module ID
+ * @QDF_MODULE_ID_T2LM: T2LM module ID
+ * @QDF_MODULE_ID_DP_SAWF: DP SAWF module ID
+ * @QDF_MODULE_ID_SCS: SCS module ID
  * @QDF_MODULE_ID_COAP: Constrained Application Protocol module ID
  * @QDF_MODULE_ID_ANY: anything
  * @QDF_MODULE_ID_MAX: Max place holder module ID
@@ -554,7 +556,7 @@ typedef enum {
 	QDF_MODULE_ID_CFR,
 	QDF_MODULE_ID_DP_TX_CAPTURE,
 	QDF_MODULE_ID_INTEROP_ISSUES_AP,
-	QDF_MODULE_ID_BLACKLIST_MGR,
+	QDF_MODULE_ID_DENYLIST_MGR,
 	QDF_MODULE_ID_QLD,
 	QDF_MODULE_ID_DYNAMIC_MODE_CHG,
 	QDF_MODULE_ID_COEX,
@@ -596,6 +598,11 @@ typedef enum {
 	QDF_MODULE_ID_AFC,
 	QDF_MODULE_ID_WIFI_RADAR,
 	QDF_MODULE_ID_TWT,
+	QDF_MODULE_ID_DP_UMAC_RESET,
+	QDF_MODULE_ID_WLAN_PRE_CAC,
+	QDF_MODULE_ID_T2LM,
+	QDF_MODULE_ID_DP_SAWF,
+	QDF_MODULE_ID_SCS,
 	QDF_MODULE_ID_COAP,
 	QDF_MODULE_ID_ANY,
 	QDF_MODULE_ID_MAX,
@@ -789,11 +796,15 @@ enum QDF_GLOBAL_MODE {
 #define qdf_kstrtoint __qdf_kstrtoint
 #define qdf_kstrtouint __qdf_kstrtouint
 
+#ifdef WLAN_FEATURE_11BE_MLO
+#define QDF_MAX_CONCURRENCY_PERSONA  (WLAN_MAX_VDEVS + 1)
+#else
 #ifdef WLAN_OPEN_P2P_INTERFACE
 /* This should match with WLAN_MAX_INTERFACES */
 #define QDF_MAX_CONCURRENCY_PERSONA  (WLAN_MAX_VDEVS)
 #else
 #define QDF_MAX_CONCURRENCY_PERSONA  (WLAN_MAX_VDEVS - 1)
+#endif
 #endif
 
 #define QDF_STA_MASK (1 << QDF_STA_MODE)
@@ -940,6 +951,14 @@ QDF_STATUS qdf_uint64_parse(const char *int_str, uint64_t *out_int);
 #define QDF_MAC_ADDR_FMT "%pM"
 #define QDF_MAC_ADDR_REF(a) (a)
 #endif /* WLAN_TRACE_HIDE_MAC_ADDRESS */
+
+#define QDF_SSID_FMT "%.*s"
+
+#if defined(WLAN_TRACE_HIDE_SSID)
+#define QDF_SSID_REF(_l, _s) 1, "*"
+#else
+#define QDF_SSID_REF(_l, _s) (_l), (_s)
+#endif /* WLAN_TRACE_HIDE_SSID */
 
 #define QDF_MAC_ADDR_BCAST_INIT { { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } }
 #define QDF_MAC_ADDR_ZERO_INIT { { 0, 0, 0, 0, 0, 0 } }
@@ -1126,6 +1145,22 @@ struct qdf_ipv6_addr {
  * Return: QDF_STATUS
  */
 QDF_STATUS qdf_ipv6_parse(const char *ipv6_str, struct qdf_ipv6_addr *out_addr);
+
+/**
+ * qdf_int32_array_parse() - parse the given string as int32 array
+ * @in_str: the input string to parse
+ * @out_array: the output uint32 array, populated on success
+ * @array_size: size of the array
+ * @out_size: size of the populated array
+ *
+ * This API is called to convert string (each value separated by
+ * a comma) into an uint32 array
+ *
+ * Return: QDF_STATUS
+ */
+
+QDF_STATUS qdf_int32_array_parse(const char *in_str, int32_t *out_array,
+				 qdf_size_t array_size, qdf_size_t *out_size);
 
 /**
  * qdf_uint32_array_parse() - parse the given string as uint32 array
@@ -1376,7 +1411,7 @@ struct qdf_tso_info_t {
 #define QDF_CE_TX_PKT_TYPE_BIT_S   6
 
 /**
- * QDF_CE_TX_PKT_OFFSET_BIT_S - 12 bits --> 16-27, in the CE desciptor
+ * QDF_CE_TX_PKT_OFFSET_BIT_S - 12 bits --> 16-27, in the CE descriptor
  *  the length of HTT/HTC descriptor
  */
 #define QDF_CE_TX_PKT_OFFSET_BIT_S  16
@@ -1429,12 +1464,6 @@ enum qdf_suspend_type {
  * @QDF_VDEV_SM_OUT_OF_SYNC: Vdev SM is out of sync and connect req received
  * when already connected
  * @QDF_STATS_REQ_TIMEDOUT: Stats request timedout
- * @QDF_RSO_STOP_RSP_TIMEOUT: Firmware hasn't sent RSO stop response
- * @QDF_HOST_WAKEUP_REASON_PAGEFAULT: Host wakeup because of pagefault
- * @QDF_SCHED_TIMEOUT: Scheduler watchdog timedout
- * @QDF_SELF_PEER_DEL_FAILED: Failed to send self peer deletion cmd to fw
- * @QDF_DEL_SELF_STA_FAILED: Received del self sta without del bss
- * @QDF_FLUSH_LOGS : Recovery needed when sending flush completion to userspace
  */
 enum qdf_hang_reason {
 	QDF_REASON_UNSPECIFIED,
@@ -1466,12 +1495,6 @@ enum qdf_hang_reason {
 	QDF_VDEV_SM_OUT_OF_SYNC,
 	QDF_STATS_REQ_TIMEDOUT,
 	QDF_TX_DESC_LEAK,
-	QDF_RSO_STOP_RSP_TIMEOUT,
-	QDF_HOST_WAKEUP_REASON_PAGEFAULT,
-	QDF_SCHED_TIMEOUT,
-	QDF_SELF_PEER_DEL_FAILED,
-	QDF_DEL_SELF_STA_FAILED,
-	QDF_FLUSH_LOGS,
 };
 
 /**
@@ -1600,7 +1623,7 @@ enum qdf_dp_a_status {
  * @QDF_DOMAIN_ATTR_SECURE_VMID: Domain attribute secure cmid
  * @QDF_DOMAIN_ATTR_FAST: Domain attribute fast
  * @QDF_DOMAIN_ATTR_PGTBL_INFO: Domain attribute pgtbl info
- * @QDF_DOMAIN_ATTR_USE_UPSTREAM_HINT: Domain attribute use upsteram hint
+ * @QDF_DOMAIN_ATTR_USE_UPSTREAM_HINT: Domain attribute use upstream hint
  * @QDF_DOMAIN_ATTR_EARLY_MAP: Domain attribute early map
  * @QDF_DOMAIN_ATTR_PAGE_TABLE_IS_COHERENT: Domain attribute page table
  * is coherrent

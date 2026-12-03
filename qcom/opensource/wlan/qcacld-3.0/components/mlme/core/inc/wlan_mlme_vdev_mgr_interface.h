@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -324,6 +324,16 @@ mlme_set_mbssid_info(struct wlan_objmgr_vdev *vdev,
 		     struct scan_mbssid_info *mbssid_info);
 
 /**
+ * mlme_get_mbssid_info() - get mbssid info
+ * @vdev: vdev pointer
+ * @mbss_11ax: mbss 11ax info
+ *
+ * Return: None
+ */
+void mlme_get_mbssid_info(struct wlan_objmgr_vdev *vdev,
+			  struct vdev_mlme_mbss_11ax *mbss_11ax);
+
+/**
  * mlme_set_tx_power() - set tx power
  * @vdev: vdev pointer
  * @tx_power: tx power to be set
@@ -424,6 +434,14 @@ void mlme_set_notify_co_located_ap_update_rnr(struct wlan_objmgr_vdev *vdev,
 					      bool update_rnr);
 
 /**
+ * wlan_is_vdev_traffic_ll_ht() - if vdev traffic type is low latency or high TP
+ * @vdev: vdev pointer
+ *
+ * Return: true is LL or HT is set.
+ */
+bool wlan_is_vdev_traffic_ll_ht(struct wlan_objmgr_vdev *vdev);
+
+/**
  * mlme_get_assoc_type() - get associate type
  * @vdev: vdev pointer
  *
@@ -484,6 +502,27 @@ void mlme_vdev_self_peer_delete_resp(struct del_vdev_params *param);
  */
 void mlme_vdev_del_resp(uint8_t vdev_id);
 
+#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_FEATURE_ROAM_OFFLOAD)
+/**
+ * mlme_set_single_link_mlo_roaming() - to set single link mlo roaming
+ * @vdev: vdev pointer
+ * @val: single link mlo roaming value true/false
+ *
+ * This API will set single link mlo roaming value.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+mlme_set_single_link_mlo_roaming(struct wlan_objmgr_vdev *vdev, bool val);
+
+/**
+ * mlme_get_single_link_mlo_roaming() - get single link mlo roaming
+ * @vdev: vdev pointer
+ *
+ * Return: single link mlo roaming boolean value true/false
+ */
+bool mlme_get_single_link_mlo_roaming(struct wlan_objmgr_vdev *vdev);
+#endif
 /**
  * wlan_sap_disconnect_all_p2p_client() - send SAP disconnect all P2P
  *	client event to the SAP event handler
@@ -509,4 +548,25 @@ QDF_STATUS wlan_sap_stop_bss(uint8_t vdev_id);
  */
 qdf_freq_t wlan_get_conc_freq(void);
 
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * wlan_handle_emlsr_sta_concurrency() - Handle concurrency scenarios with
+ * existing eMLSR connection when a new cktn request is received.
+ *
+ * @vdev: pointer to vdev on which new connection is coming up
+ * @ap_coming_up: Check if the new cktn request is SAP/P2P GO/NAN
+ * @sta_coming_up: Check if the new cktn request is STA/P2P Client
+ *
+ * Return: none
+ */
+void
+wlan_handle_emlsr_sta_concurrency(struct wlan_objmgr_vdev *vdev,
+				  bool ap_coming_up, bool sta_coming_up);
+#else
+static inline void
+wlan_handle_emlsr_sta_concurrency(struct wlan_objmgr_vdev *vdev,
+				  bool ap_coming_up, bool sta_coming_up)
+{
+}
+#endif
 #endif

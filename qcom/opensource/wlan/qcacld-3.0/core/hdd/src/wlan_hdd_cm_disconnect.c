@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -28,7 +28,6 @@
 #include <osif_cm_req.h>
 #include "wlan_hdd_cm_api.h"
 #include "wlan_ipa_ucfg_api.h"
-#include "wlan_hdd_periodic_sta_stats.h"
 #include "wlan_hdd_stats.h"
 #include "wlan_hdd_scan.h"
 #include "sme_power_save_api.h"
@@ -49,9 +48,8 @@
 #include "wlan_hdd_cfr.h"
 #include "wlan_roam_debug.h"
 #include "wma_api.h"
-#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
-#include "hif_main.h"
-#endif
+#include "wlan_hdd_hostapd.h"
+#include "wlan_dp_ucfg_api.h"
 
 void hdd_handle_disassociation_event(struct hdd_adapter *adapter,
 				     struct qdf_mac_addr *peer_macaddr)
@@ -59,6 +57,7 @@ void hdd_handle_disassociation_event(struct hdd_adapter *adapter,
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 	struct hdd_station_ctx *sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
 	ol_txrx_soc_handle soc = cds_get_context(QDF_MODULE_ID_SOC);
+	struct wlan_objmgr_vdev *vdev;
 
 	hdd_green_ap_start_state_mc(hdd_ctx, adapter->device_mode, false);
 
@@ -74,13 +73,17 @@ void hdd_handle_disassociation_event(struct hdd_adapter *adapter,
 
 	hdd_lpass_notify_disconnect(adapter);
 
-	hdd_del_latency_critical_client(
-		adapter,
-		hdd_convert_cfgdot11mode_to_80211mode(
-			sta_ctx->conn_info.dot11mode));
-	/* stop timer in sta/p2p_cli */
-	hdd_bus_bw_compute_reset_prev_txrx_stats(adapter);
-	hdd_bus_bw_compute_timer_try_stop(hdd_ctx);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+	if (vdev) {
+		ucfg_dp_del_latency_critical_client(vdev,
+			hdd_convert_cfgdot11mode_to_80211mode(
+				sta_ctx->conn_info.dot11mode));
+		/* stop timer in sta/p2p_cli */
+		ucfg_dp_bus_bw_compute_reset_prev_txrx_stats(vdev);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
+	}
+
+	ucfg_dp_bus_bw_compute_timer_try_stop(hdd_ctx->psoc);
 	cdp_display_txrx_hw_info(soc);
 }
 
@@ -99,11 +102,12 @@ static void hdd_cm_print_bss_info(struct hdd_station_ctx *hdd_sta_ctx)
 	conn_info = &hdd_sta_ctx->conn_info;
 
 	hdd_nofl_debug("*********** WIFI DATA LOGGER **************");
-	hdd_nofl_debug("freq: %d dot11mode %d AKM %d ssid: \"%.*s\" ,roam_count %d nss %d legacy %d mcs %d signal %d noise: %d",
+	hdd_nofl_debug("freq: %d dot11mode %d AKM %d ssid: \"" QDF_SSID_FMT "\" ,roam_count %d nss %d legacy %d mcs %d signal %d noise: %d",
 		       conn_info->chan_freq, conn_info->dot11mode,
 		       conn_info->last_auth_type,
-		       conn_info->last_ssid.SSID.length,
-		       conn_info->last_ssid.SSID.ssId, conn_info->roam_count,
+		       QDF_SSID_REF(conn_info->last_ssid.SSID.length,
+				    conn_info->last_ssid.SSID.ssId),
+		       conn_info->roam_count,
 		       conn_info->txrate.nss, conn_info->txrate.legacy,
 		       conn_info->txrate.mcs, conn_info->signal,
 		       conn_info->noise);
@@ -121,6 +125,7 @@ void __hdd_cm_disconnect_handler_pre_user_update(struct hdd_adapter *adapter)
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 	struct hdd_station_ctx *sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
 	uint32_t time_buffer_size;
+	struct wlan_objmgr_vdev *vdev;
 
 	hdd_stop_tsf_sync(adapter);
 	time_buffer_size = sizeof(sta_ctx->conn_info.connect_time);
@@ -135,7 +140,12 @@ void __hdd_cm_disconnect_handler_pre_user_update(struct hdd_adapter *adapter)
 				  sta_ctx->conn_info.bssid.bytes,
 				  false);
 
-	hdd_periodic_sta_stats_stop(adapter);
+	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_DP_ID);
+	if (vdev) {
+		ucfg_dp_periodic_sta_stats_stop(vdev);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
+	}
+
 	wlan_hdd_auto_shutdown_enable(hdd_ctx, true);
 
 	DPTRACE(qdf_dp_trace_mgmt_pkt(QDF_DP_TRACE_MGMT_PACKET_RECORD,
@@ -149,42 +159,14 @@ void __hdd_cm_disconnect_handler_pre_user_update(struct hdd_adapter *adapter)
 	hdd_place_marker(adapter, "DISCONNECTED", NULL);
 }
 
-/**
- * hdd_reset_sta_keep_alive_interval() - Reset STA keep alive interval
- * @adapter: HDD adapter pointer.
- * @hdd_ctx: HDD context pointer.
- *
- * Return: None.
- */
-static void
-hdd_reset_sta_keep_alive_interval(struct hdd_adapter *adapter,
-				  struct hdd_context *hdd_ctx)
-{
-	enum QDF_OPMODE device_mode = adapter->device_mode;
-	uint32_t keep_alive_interval;
-
-	if (adapter->keep_alive_interval)
-		return;
-
-	if (device_mode != QDF_STA_MODE) {
-		hdd_debug("Not supported for device mode %s = ",
-			  device_mode_to_string(device_mode));
-		return;
-	}
-
-	wlan_hdd_save_sta_keep_alive_interval(adapter, 0);
-	ucfg_mlme_get_sta_keep_alive_period(hdd_ctx->psoc,
-					    &keep_alive_interval);
-	hdd_vdev_send_sta_keep_alive_interval(adapter, hdd_ctx,
-					      keep_alive_interval);
-}
-
 void __hdd_cm_disconnect_handler_post_user_update(struct hdd_adapter *adapter,
 						  struct wlan_objmgr_vdev *vdev)
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 	struct hdd_station_ctx *sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
 	mac_handle_t mac_handle;
+	struct hdd_adapter *link_adapter;
+	struct hdd_station_ctx *link_sta_ctx;
 
 	mac_handle = hdd_ctx->mac_handle;
 
@@ -208,8 +190,20 @@ void __hdd_cm_disconnect_handler_post_user_update(struct hdd_adapter *adapter,
 						 SCAN_EVENT_TYPE_MAX, true);
 	}
 
+	if (adapter->device_mode == QDF_STA_MODE &&
+	    hdd_adapter_is_ml_adapter(adapter)) {
+		/* Clear connection info in assoc link adapter as well */
+		link_adapter = hdd_get_assoc_link_adapter(adapter);
+		if (link_adapter) {
+			link_sta_ctx =
+				WLAN_HDD_GET_STATION_CTX_PTR(link_adapter);
+			hdd_conn_remove_connect_info(link_sta_ctx);
+		}
+	}
 	/* Clear saved connection information in HDD */
 	hdd_conn_remove_connect_info(sta_ctx);
+
+	ucfg_dp_remove_conn_info(vdev);
 
 	/* Setting the RTS profile to original value */
 	if (sme_cli_set_command(adapter->vdev_id, WMI_VDEV_PARAM_ENABLE_RTSCTS,
@@ -229,11 +223,10 @@ void __hdd_cm_disconnect_handler_post_user_update(struct hdd_adapter *adapter,
 	}
 	wlan_hdd_clear_link_layer_stats(adapter);
 
-	adapter->hdd_stats.tx_rx_stats.cont_txtimeout_cnt = 0;
+	ucfg_dp_reset_cont_txtimeout_cnt(vdev);
 
-	hdd_nud_reset_tracking(adapter);
+	ucfg_dp_nud_reset_tracking(vdev);
 	hdd_reset_limit_off_chan(adapter);
-	hdd_reset_sta_keep_alive_interval(adapter, hdd_ctx);
 
 	hdd_cm_print_bss_info(sta_ctx);
 }
@@ -252,7 +245,6 @@ QDF_STATUS wlan_hdd_cm_issue_disconnect(struct hdd_adapter *adapter,
 {
 	QDF_STATUS status;
 	struct wlan_objmgr_vdev *vdev;
-	void *hif_ctx;
 	struct hdd_station_ctx *sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(adapter);
 
 	vdev = hdd_objmgr_get_vdev_by_user(adapter, WLAN_OSIF_CM_ID);
@@ -265,12 +257,7 @@ QDF_STATUS wlan_hdd_cm_issue_disconnect(struct hdd_adapter *adapter,
 				     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
 				     WLAN_CONTROL_PATH);
 
-	hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
-	if (hif_ctx)
-		/*
-		 * Trigger runtime sync resume before sending disconneciton
-		 */
-		hif_pm_runtime_sync_resume(hif_ctx, RTPM_ID_CONN_DISCONNECT);
+	qdf_rtpm_sync_resume();
 
 	wlan_rec_conn_info(adapter->vdev_id, DEBUG_CONN_DISCONNECT,
 			   sta_ctx->conn_info.bssid.bytes, 0, reason);
@@ -520,7 +507,7 @@ wlan_hdd_runtime_pm_wow_disconnect_handler(struct hdd_context *hdd_ctx)
 	hdd_debug("Runtime allowed : %d", hdd_ctx->runtime_pm_prevented);
 	qdf_spin_lock_irqsave(&hdd_ctx->pm_qos_lock);
 	if (hdd_ctx->runtime_pm_prevented) {
-		hif_pm_runtime_put(hif_ctx, RTPM_ID_QOS_NOTIFY);
+		qdf_rtpm_put(QDF_RTPM_PUT, QDF_RTPM_ID_PM_QOS_NOTIFY);
 		hdd_ctx->runtime_pm_prevented = false;
 	}
 	qdf_spin_unlock_irqrestore(&hdd_ctx->pm_qos_lock);
@@ -588,61 +575,9 @@ QDF_STATUS hdd_cm_napi_serialize_control(bool action)
 
 	hdd_napi_serialize(action);
 
-	/* reinit scan reject parms for napi off (roam abort/ho fail) */
+	/* reinit scan reject params for napi off (roam abort/ho fail) */
 	if (!action)
 		hdd_init_scan_reject_params(hdd_ctx);
 
 	return QDF_STATUS_SUCCESS;
 }
-
-#ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
-static inline
-uint16_t hdd_cm_get_perf_cpu_mask(void)
-{
-	int perf_cpu_cluster = hif_get_perf_cluster_bitmap();
-	int package_id;
-	unsigned int cpus;
-	uint16_t cpu_mask = 0;
-
-	qdf_for_each_online_cpu(cpus) {
-		package_id = qdf_topology_physical_package_id(cpus);
-		if (package_id >= 0 &&
-		    QDF_HAS_PARAM(perf_cpu_cluster, package_id))
-			cpu_mask |= (uint16_t)(1u << cpus);
-	}
-
-	return cpu_mask;
-}
-
-QDF_STATUS hdd_cm_perfd_set_cpufreq(bool action)
-{
-	struct wlan_core_minfreq req;
-	struct hdd_context *hdd_ctx;
-
-	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
-	if (unlikely(!hdd_ctx)) {
-		hdd_err("cannot get hdd_context");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (action) {
-		req.magic    = WLAN_CORE_MINFREQ_MAGIC;
-		req.reserved = 0; /* unused */
-		/* only perf cluster */
-		req.coremask = hdd_cm_get_perf_cpu_mask();
-		req.freq     = 0xfff;/* set to max freq */
-	} else {
-		req.magic    = WLAN_CORE_MINFREQ_MAGIC;
-		req.reserved = 0; /* unused */
-		req.coremask = 0; /* not valid */
-		req.freq     = 0; /* reset */
-	}
-
-	hdd_debug("CPU min freq to 0x%x coremask 0x%x", req.freq, req.coremask);
-	/* the following service function returns void */
-	wlan_hdd_send_svc_nlink_msg(hdd_ctx->radio_index,
-				    WLAN_SVC_CORE_MINFREQ,
-				    &req, sizeof(struct wlan_core_minfreq));
-	return QDF_STATUS_SUCCESS;
-}
-#endif

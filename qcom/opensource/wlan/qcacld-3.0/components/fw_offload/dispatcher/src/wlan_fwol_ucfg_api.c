@@ -276,7 +276,7 @@ ucfg_fwol_is_neighbor_report_req_supported(struct wlan_objmgr_psoc *psoc,
 }
 
 QDF_STATUS
-ucfg_fwol_get_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool *ie_whitelist)
+ucfg_fwol_get_ie_allowlist(struct wlan_objmgr_psoc *psoc, bool *ie_allowlist)
 {
 	struct wlan_fwol_psoc_obj *fwol_obj;
 
@@ -286,13 +286,13 @@ ucfg_fwol_get_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool *ie_whitelist)
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	*ie_whitelist = fwol_obj->cfg.ie_whitelist_cfg.ie_whitelist;
+	*ie_allowlist = fwol_obj->cfg.ie_allowlist_cfg.ie_allowlist;
 
 	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS
-ucfg_fwol_set_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool ie_whitelist)
+ucfg_fwol_set_ie_allowlist(struct wlan_objmgr_psoc *psoc, bool ie_allowlist)
 {
 	struct wlan_fwol_psoc_obj *fwol_obj;
 
@@ -302,7 +302,7 @@ ucfg_fwol_set_ie_whitelist(struct wlan_objmgr_psoc *psoc, bool ie_whitelist)
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	fwol_obj->cfg.ie_whitelist_cfg.ie_whitelist = ie_whitelist;
+	fwol_obj->cfg.ie_allowlist_cfg.ie_allowlist = ie_allowlist;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -428,8 +428,8 @@ QDF_STATUS ucfg_get_enable_phy_reg_retention(struct wlan_objmgr_psoc *psoc,
 }
 
 QDF_STATUS
-ucfg_fwol_get_all_whitelist_params(struct wlan_objmgr_psoc *psoc,
-				   struct wlan_fwol_ie_whitelist *whitelist)
+ucfg_fwol_get_all_allowlist_params(struct wlan_objmgr_psoc *psoc,
+				   struct wlan_fwol_ie_allowlist *allowlist)
 {
 	struct wlan_fwol_psoc_obj *fwol_obj;
 
@@ -439,7 +439,7 @@ ucfg_fwol_get_all_whitelist_params(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	*whitelist = fwol_obj->cfg.ie_whitelist_cfg;
+	*allowlist = fwol_obj->cfg.ie_allowlist_cfg;
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -701,6 +701,23 @@ QDF_STATUS ucfg_fwol_get_tsf_sync_enable(struct wlan_objmgr_psoc *psoc,
 	*tsf_sync_enable = fwol_obj->cfg.tsf_sync_enable;
 	return QDF_STATUS_SUCCESS;
 }
+
+#ifdef WLAN_FEATURE_TSF_ACCURACY
+QDF_STATUS ucfg_fwol_get_tsf_accuracy_configs(struct wlan_objmgr_psoc *psoc,
+					      struct wlan_fwol_tsf_accuracy_configs **config)
+{
+	struct wlan_fwol_psoc_obj *fwol_obj;
+
+	fwol_obj = fwol_get_psoc_obj(psoc);
+	if (!fwol_obj) {
+		fwol_err("Failed to get FWOL obj");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	*config = &fwol_obj->cfg.tsf_accuracy_configs;
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 
 #ifdef WLAN_FEATURE_TSF_PLUS_EXT_GPIO_IRQ
 QDF_STATUS
@@ -1223,6 +1240,10 @@ QDF_STATUS ucfg_fwol_configure_vdev_params(struct wlan_objmgr_psoc *psoc,
 			return status;
 
 		status = fwol_set_sap_sho(psoc, vdev_id, value);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
+
+		status = fwol_set_sap_wds_config(psoc, vdev_id);
 		if (QDF_IS_STATUS_ERROR(status))
 			return status;
 	}

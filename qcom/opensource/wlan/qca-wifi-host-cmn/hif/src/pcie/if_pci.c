@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -44,6 +44,111 @@
 #include "mp_dev.h"
 #include "hif_debug.h"
 
+#ifdef QCA_SUPPORT_LEGACY_INTERRUPTS
+char *legacy_ic_irqname[] = {
+"ce0",
+"ce1",
+"ce2",
+"ce3",
+"ce4",
+"ce5",
+"ce6",
+"ce7",
+"ce8",
+"ce9",
+"ce10",
+"ce11",
+"ce12",
+"ce13",
+"ce14",
+"ce15",
+"reo2sw8_intr2",
+"reo2sw7_intr2",
+"reo2sw6_intr2",
+"reo2sw5_intr2",
+"reo2sw4_intr2",
+"reo2sw3_intr2",
+"reo2sw2_intr2",
+"reo2sw1_intr2",
+"reo2sw0_intr2",
+"reo2sw8_intr",
+"reo2sw7_intr",
+"reo2sw6_inrr",
+"reo2sw5_intr",
+"reo2sw4_intr",
+"reo2sw3_intr",
+"reo2sw2_intr",
+"reo2sw1_intr",
+"reo2sw0_intr",
+"reo2status_intr2",
+"reo_status",
+"reo2rxdma_out_2",
+"reo2rxdma_out_1",
+"reo_cmd",
+"sw2reo6",
+"sw2reo5",
+"sw2reo1",
+"sw2reo",
+"rxdma2reo_mlo_0_dst_ring1",
+"rxdma2reo_mlo_0_dst_ring0",
+"rxdma2reo_mlo_1_dst_ring1",
+"rxdma2reo_mlo_1_dst_ring0",
+"rxdma2reo_dst_ring1",
+"rxdma2reo_dst_ring0",
+"rxdma2sw_dst_ring1",
+"rxdma2sw_dst_ring0",
+"rxdma2release_dst_ring1",
+"rxdma2release_dst_ring0",
+"sw2rxdma_2_src_ring",
+"sw2rxdma_1_src_ring",
+"sw2rxdma_0",
+"wbm2sw6_release2",
+"wbm2sw5_release2",
+"wbm2sw4_release2",
+"wbm2sw3_release2",
+"wbm2sw2_release2",
+"wbm2sw1_release2",
+"wbm2sw0_release2",
+"wbm2sw6_release",
+"wbm2sw5_release",
+"wbm2sw4_release",
+"wbm2sw3_release",
+"wbm2sw2_release",
+"wbm2sw1_release",
+"wbm2sw0_release",
+"wbm2sw_link",
+"wbm_error_release",
+"sw2txmon_src_ring",
+"sw2rxmon_src_ring",
+"txmon2sw_p1_intr1",
+"txmon2sw_p1_intr0",
+"txmon2sw_p0_dest1",
+"txmon2sw_p0_dest0",
+"rxmon2sw_p1_intr1",
+"rxmon2sw_p1_intr0",
+"rxmon2sw_p0_dest1",
+"rxmon2sw_p0_dest0",
+"sw_release",
+"sw2tcl_credit2",
+"sw2tcl_credit",
+"sw2tcl4",
+"sw2tcl5",
+"sw2tcl3",
+"sw2tcl2",
+"sw2tcl1",
+"sw2wbm1",
+"misc_8",
+"misc_7",
+"misc_6",
+"misc_5",
+"misc_4",
+"misc_3",
+"misc_2",
+"misc_1",
+"misc_0",
+};
+#endif
+
 #if (defined(QCA_WIFI_QCA6390) || defined(QCA_WIFI_QCA6490) || \
 	defined(QCA_WIFI_KIWI))
 #include "hal_api.h"
@@ -72,7 +177,7 @@
  * use TargetCPU warm reset * instead of SOC_GLOBAL_RESET
  */
 #define CPU_WARM_RESET_WAR
-#define WLAN_CFG_MAX_PCIE_GROUPS 2
+#define WLAN_CFG_MAX_PCIE_GROUPS 4
 #ifdef QCA_WIFI_QCN9224
 #define WLAN_CFG_MAX_CE_COUNT 16
 #else
@@ -209,7 +314,7 @@ irqreturn_t hif_pci_legacy_ce_interrupt_handler(int irq, void *arg)
 		}
 
 		/* Clear Legacy PCI line interrupts
-		 * IMPORTANT: INTR_CLR regiser has to be set
+		 * IMPORTANT: INTR_CLR register has to be set
 		 * after INTR_ENABLE is set to 0,
 		 * otherwise interrupt can not be really cleared
 		 */
@@ -337,7 +442,7 @@ int hif_get_irq_num(struct hif_opaque_softc *scn, int *irq, uint32_t size)
 
 
 /**
- * hif_pci_cancel_deferred_target_sleep() - cancels the defered target sleep
+ * hif_pci_cancel_deferred_target_sleep() - cancels the deferred target sleep
  * @scn: hif_softc
  *
  * Return: void
@@ -477,7 +582,7 @@ static void hif_pci_device_reset(struct hif_pci_softc *sc)
 /* CPU warm reset function
  * Steps:
  * 1. Disable all pending interrupts - so no pending interrupts on WARM reset
- * 2. Clear the FW_INDICATOR_ADDRESS -so Traget CPU initializes FW
+ * 2. Clear the FW_INDICATOR_ADDRESS -so Target CPU initializes FW
  *    correctly on WARM reset
  * 3. Clear TARGET CPU LF timer interrupt
  * 4. Reset all CEs to clear any pending CE tarnsactions
@@ -650,14 +755,14 @@ int hif_check_soc_status(struct hif_opaque_softc *hif_ctx)
 			   RTC_STATE_ADDRESS);
 	hif_debug("RTC_STATE_ADDRESS is %08x", val);
 
-	/* Try to wake up taget if it sleeps */
+	/* Try to wake up target if it sleeps */
 	hif_write32_mb(sc, sc->mem + PCIE_LOCAL_BASE_ADDRESS +
 		PCIE_SOC_WAKE_ADDRESS, PCIE_SOC_WAKE_V_MASK);
 	hif_debug("PCIE_SOC_WAKE_ADDRESS is %08x",
 		hif_read32_mb(sc, sc->mem + PCIE_LOCAL_BASE_ADDRESS +
 		PCIE_SOC_WAKE_ADDRESS));
 
-	/* Check if taget can be woken up */
+	/* Check if target can be woken up */
 	while (!hif_targ_is_awake(scn, sc->mem)) {
 		if (timeout_count >= PCIE_WAKE_TIMEOUT) {
 			hif_err("wake up timeout, %08x, %08x",
@@ -690,7 +795,7 @@ int hif_check_soc_status(struct hif_opaque_softc *hif_ctx)
  * __hif_pci_dump_registers(): dump other PCI debug registers
  * @scn: struct hif_softc
  *
- * This function dumps pci debug registers.  The parrent function
+ * This function dumps pci debug registers.  The parent function
  * dumps the copy engine registers before calling this function.
  *
  * Return: void
@@ -975,7 +1080,7 @@ void hif_pci_enable_power_management(struct hif_softc *hif_sc,
 		return;
 	}
 
-	hif_pm_runtime_start(hif_sc);
+	hif_rtpm_start(hif_sc);
 
 	if (!is_packet_log_enabled)
 		hif_enable_power_gating(pci_ctx);
@@ -1006,7 +1111,7 @@ void hif_pci_disable_power_management(struct hif_softc *hif_ctx)
 		return;
 	}
 
-	hif_pm_runtime_stop(hif_ctx);
+	hif_rtpm_stop(hif_ctx);
 }
 
 void hif_pci_display_stats(struct hif_softc *hif_ctx)
@@ -1046,7 +1151,7 @@ QDF_STATUS hif_pci_open(struct hif_softc *hif_ctx, enum qdf_bus_type bus_type)
 	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(hif_ctx);
 
 	hif_ctx->bus_type = bus_type;
-	hif_pm_runtime_open(hif_ctx);
+	hif_rtpm_open(hif_ctx);
 
 	qdf_spinlock_create(&sc->irq_lock);
 
@@ -1084,7 +1189,7 @@ static void hif_wake_target_cpu(struct hif_softc *scn)
  * @scn: hif_softc
  *
  * Clear the force wake register.  This is done by
- * hif_sleep_entry and cancel defered timer sleep.
+ * hif_sleep_entry and cancel deferred timer sleep.
  */
 static void soc_wake_reset(struct hif_softc *scn)
 {
@@ -1625,8 +1730,10 @@ int hif_pci_bus_configure(struct hif_softc *hif_sc)
 	if (((hif_sc->target_info.target_type == TARGET_TYPE_QCA8074) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA8074V2) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA9574) ||
+	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA5332) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA5018) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCN6122) ||
+	     (hif_sc->target_info.target_type == TARGET_TYPE_QCN9160) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA6018)) &&
 	    (hif_sc->bus_type == QDF_BUS_TYPE_AHB)) {
 		hif_sc->per_ce_irq = true;
@@ -1648,8 +1755,10 @@ int hif_pci_bus_configure(struct hif_softc *hif_sc)
 	if (((hif_sc->target_info.target_type == TARGET_TYPE_QCA8074) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA8074V2) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA9574) ||
+	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA5332) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA5018) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCN6122) ||
+	     (hif_sc->target_info.target_type == TARGET_TYPE_QCN9160) ||
 	     (hif_sc->target_info.target_type == TARGET_TYPE_QCA6018)) &&
 	    (hif_sc->bus_type == QDF_BUS_TYPE_PCI))
 		hif_debug("Skip irq config for PCI based 8074 target");
@@ -1685,7 +1794,7 @@ timer_free:
  */
 void hif_pci_close(struct hif_softc *hif_sc)
 {
-	hif_pm_runtime_close(hif_sc);
+	hif_rtpm_close(hif_sc);
 	hif_ce_close(hif_sc);
 }
 
@@ -1729,7 +1838,7 @@ static int hif_enable_pci_nopld(struct hif_pci_softc *sc,
 		hif_err(
 		   "dev id mismatch, config id = 0x%x, probing id = 0x%x",
 		   device_id, id->device);
-		/* pci link is down, so returing with error code */
+		/* pci link is down, so returning with error code */
 		return -EIO;
 	}
 
@@ -1960,8 +2069,7 @@ static int hif_pci_configure_legacy_irq(struct hif_pci_softc *sc)
 	hif_write32_mb(sc, sc->mem + PCIE_LOCAL_BASE_ADDRESS +
 		      PCIE_SOC_WAKE_ADDRESS, PCIE_SOC_WAKE_RESET);
 
-	if ((target_type == TARGET_TYPE_IPQ4019) ||
-			(target_type == TARGET_TYPE_AR900B)  ||
+	if ((target_type == TARGET_TYPE_AR900B)  ||
 			(target_type == TARGET_TYPE_QCA9984) ||
 			(target_type == TARGET_TYPE_AR9888) ||
 			(target_type == TARGET_TYPE_QCA9888) ||
@@ -1977,42 +2085,41 @@ end:
 	return ret;
 }
 
-static int hif_ce_srng_msi_free_irq(struct hif_softc *scn)
+static int hif_ce_srng_free_irq(struct hif_softc *scn)
 {
-	int ret;
-	int ce_id, irq, irq_id;
+	int ret = 0;
+	int ce_id, irq;
 	uint32_t msi_data_start;
 	uint32_t msi_data_count;
 	uint32_t msi_irq_start;
 	struct HIF_CE_state *ce_sc = HIF_GET_CE_STATE(scn);
 	struct CE_attr *host_ce_conf = ce_sc->host_ce_config;
+	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
 
-	ret = pld_get_user_msi_assignment(scn->qdf_dev->dev, "CE",
-					    &msi_data_count, &msi_data_start,
-					    &msi_irq_start);
-	if (ret)
-		return ret;
+	if (!pld_get_enable_intx(scn->qdf_dev->dev)) {
+		ret = pld_get_user_msi_assignment(scn->qdf_dev->dev, "CE",
+						  &msi_data_count,
+						  &msi_data_start,
+						  &msi_irq_start);
+		if (ret)
+			return ret;
+	}
 
 	/* needs to match the ce_id -> irq data mapping
 	 * used in the srng parameter configuration
 	 */
 	for (ce_id = 0; ce_id < scn->ce_count; ce_id++) {
-		unsigned int msi_data;
-
 		if (host_ce_conf[ce_id].flags & CE_ATTR_DISABLE_INTR)
 			continue;
 
 		if (!ce_sc->tasklets[ce_id].inited)
 			continue;
 
-		irq_id = scn->int_assignment->msi_idx[ce_id];
-		msi_data = irq_id + msi_irq_start;
-		irq = pld_get_msi_irq(scn->qdf_dev->dev, msi_data);
+		irq = sc->ce_irq_num[ce_id];
 
 		hif_ce_irq_remove_affinity_hint(irq);
 
-		hif_debug("%s: (ce_id %d, irq_id %d, msi_data %d, irq %d)",
-			  __func__, irq_id, ce_id, msi_data, irq);
+		hif_debug("%s: (ce_id %d, irq %d)", __func__, ce_id, irq);
 
 		pfrm_free_irq(scn->qdf_dev->dev, irq, &ce_sc->tasklets[ce_id]);
 	}
@@ -2068,9 +2175,9 @@ void hif_pci_nointrs(struct hif_softc *scn)
 
 	hif_pci_deconfigure_grp_irq(scn);
 
-	ret = hif_ce_srng_msi_free_irq(scn);
+	ret = hif_ce_srng_free_irq(scn);
 	if (ret != -EINVAL) {
-		/* ce irqs freed in hif_ce_srng_msi_free_irq */
+		/* ce irqs freed in hif_ce_srng_free_irq */
 
 		if (scn->wake_irq)
 			pfrm_free_irq(scn->qdf_dev->dev, scn->wake_irq, scn);
@@ -2154,40 +2261,6 @@ void hif_pci_disable_bus(struct hif_softc *scn)
 	}
 	hif_info("X");
 }
-
-#ifdef FEATURE_RUNTIME_PM
-/**
- * hif_pci_get_rpm_ctx() - Map corresponding hif_runtime_pm_ctx
- * @scn: hif context
- *
- * This function will map and return the corresponding
- * hif_runtime_pm_ctx based on pcie interface.
- *
- * Return: struct hif_runtime_pm_ctx pointer
- */
-struct hif_runtime_pm_ctx *hif_pci_get_rpm_ctx(struct hif_softc *scn)
-{
-	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
-
-	return &sc->rpm_ctx;
-}
-
-/**
- * hif_pci_get_dev() - Map corresponding device structure
- * @scn: hif context
- *
- * This function will map and return the corresponding
- * device structure based on pcie interface.
- *
- * Return: struct device pointer
- */
-struct device *hif_pci_get_dev(struct hif_softc *scn)
-{
-	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
-
-	return sc->dev;
-}
-#endif
 
 #define OL_ATH_PCI_PM_CONTROL 0x44
 
@@ -2290,6 +2363,17 @@ int hif_pci_bus_suspend(struct hif_softc *scn)
 
 	ret = hif_try_complete_tasks(scn);
 	if (QDF_IS_STATUS_ERROR(ret)) {
+		hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
+		return -EBUSY;
+	}
+
+	/*
+	 * In an unlikely case, if draining becomes infinite loop,
+	 * it returns an error, shall abort the bus suspend.
+	 */
+	ret = hif_drain_fw_diag_ce(scn);
+	if (ret) {
+		hif_err("draining fw_diag_ce goes infinite, so abort suspend");
 		hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
 		return -EBUSY;
 	}
@@ -2416,7 +2500,7 @@ int hif_pci_bus_resume(struct hif_softc *scn)
  * @scn: hif context
  *
  * Ensure that if we received the wakeup message before the irq
- * was disabled that the message is pocessed before suspending.
+ * was disabled that the message is processed before suspending.
  *
  * Return: -EBUSY if we fail to flush the tasklets.
  */
@@ -2433,7 +2517,7 @@ int hif_pci_bus_suspend_noirq(struct hif_softc *scn)
  * @scn: hif context
  *
  * Ensure that if we received the wakeup message before the irq
- * was disabled that the message is pocessed before suspending.
+ * was disabled that the message is processed before suspending.
  *
  * Return: -EBUSY if we fail to flush the tasklets.
  */
@@ -2794,12 +2878,6 @@ void hif_target_dump_access_log(void)
 #endif
 
 #ifndef HIF_AHB
-int hif_ahb_configure_legacy_irq(struct hif_pci_softc *sc)
-{
-	QDF_BUG(0);
-	return -EINVAL;
-}
-
 int hif_ahb_configure_irq(struct hif_pci_softc *sc)
 {
 	QDF_BUG(0);
@@ -2818,7 +2896,7 @@ static int hif_ce_msi_map_ce_to_irq(struct hif_softc *scn, int ce_id)
 {
 	struct hif_pci_softc *pci_scn = HIF_GET_PCI_SOFTC(scn);
 
-	return pci_scn->ce_msi_irq_num[ce_id];
+	return pci_scn->ce_irq_num[ce_id];
 }
 
 /* hif_srng_msi_irq_disable() - disable the irq for msi
@@ -2853,6 +2931,82 @@ static void hif_ce_legacy_msi_irq_enable(struct hif_softc *hif_sc, int ce_id)
 {
 	enable_irq(hif_ce_msi_map_ce_to_irq(hif_sc, ce_id));
 }
+
+#ifdef QCA_SUPPORT_LEGACY_INTERRUPTS
+/**
+ * hif_ce_configure_legacyirq() - Configure CE interrupts
+ * @scn: hif_softc pointer
+ *
+ * Configure CE legacy interrupts
+ *
+ * Return: int
+ */
+static int hif_ce_configure_legacyirq(struct hif_softc *scn)
+{
+	int ret = 0;
+	int irq, ce_id;
+	struct HIF_CE_state *ce_sc = HIF_GET_CE_STATE(scn);
+	struct CE_attr *host_ce_conf = ce_sc->host_ce_config;
+	struct hif_pci_softc *pci_sc = HIF_GET_PCI_SOFTC(scn);
+	int pci_slot;
+	qdf_device_t qdf_dev = scn->qdf_dev;
+
+	if (!pld_get_enable_intx(scn->qdf_dev->dev))
+		return -EINVAL;
+
+	scn->bus_ops.hif_irq_disable = &hif_ce_srng_msi_irq_disable;
+	scn->bus_ops.hif_irq_enable = &hif_ce_srng_msi_irq_enable;
+	scn->bus_ops.hif_map_ce_to_irq = &hif_ce_msi_map_ce_to_irq;
+
+	for (ce_id = 0; ce_id < scn->ce_count; ce_id++) {
+		if (host_ce_conf[ce_id].flags & CE_ATTR_DISABLE_INTR)
+			continue;
+
+		if (host_ce_conf[ce_id].flags & CE_ATTR_INIT_ON_DEMAND)
+			continue;
+
+		ret = pfrm_get_irq(scn->qdf_dev->dev,
+				   (struct qdf_pfm_hndl *)qdf_dev->cnss_pdev,
+				   legacy_ic_irqname[ce_id], ce_id, &irq);
+		if (ret) {
+			dev_err(scn->qdf_dev->dev, "get irq failed\n");
+			ret = -EFAULT;
+			goto skip;
+		}
+
+		pci_slot = hif_get_pci_slot(scn);
+		qdf_scnprintf(ce_irqname[pci_slot][ce_id],
+			      DP_IRQ_NAME_LEN, "pci%d_ce_%u", pci_slot, ce_id);
+		pci_sc->ce_irq_num[ce_id] = irq;
+
+		ret = pfrm_request_irq(scn->qdf_dev->dev, irq,
+				       hif_ce_interrupt_handler,
+				       IRQF_SHARED,
+				       ce_irqname[pci_slot][ce_id],
+				       &ce_sc->tasklets[ce_id]);
+		if (ret) {
+			hif_err("error = %d", ret);
+			return -EINVAL;
+		}
+	}
+
+skip:
+	return ret;
+}
+#else
+/**
+ * hif_ce_configure_legacyirq() - Configure CE interrupts
+ * @scn: hif_softc pointer
+ *
+ * Configure CE legacy interrupts
+ *
+ * Return: int
+ */
+static int hif_ce_configure_legacyirq(struct hif_softc *scn)
+{
+	return 0;
+}
+#endif
 
 int hif_ce_msi_configure_irq_by_ceid(struct hif_softc *scn, int ce_id)
 {
@@ -2895,7 +3049,7 @@ int hif_ce_msi_configure_irq_by_ceid(struct hif_softc *scn, int ce_id)
 	if (!ce_sc->tasklets[ce_id].inited)
 		goto skip;
 
-	pci_sc->ce_msi_irq_num[ce_id] = irq;
+	pci_sc->ce_irq_num[ce_id] = irq;
 
 	qdf_scnprintf(ce_irqname[pci_slot][ce_id],
 		      DP_IRQ_NAME_LEN, "pci%u_wlan_ce_%u",
@@ -3115,23 +3269,23 @@ void hif_pci_ce_irq_set_affinity_hint(
 		qdf_cpumask_clear(&pci_sc->ce_irq_cpu_mask[ce_id]);
 		qdf_cpumask_copy(&pci_sc->ce_irq_cpu_mask[ce_id],
 				 &ce_cpu_mask);
-		qdf_dev_modify_irq_status(pci_sc->ce_msi_irq_num[ce_id],
+		qdf_dev_modify_irq_status(pci_sc->ce_irq_num[ce_id],
 					  IRQ_NO_BALANCING, 0);
 		ret = qdf_dev_set_irq_affinity(
-			pci_sc->ce_msi_irq_num[ce_id],
+			pci_sc->ce_irq_num[ce_id],
 			(struct qdf_cpu_mask *)&pci_sc->ce_irq_cpu_mask[ce_id]);
-		qdf_dev_modify_irq_status(pci_sc->ce_msi_irq_num[ce_id],
+		qdf_dev_modify_irq_status(pci_sc->ce_irq_num[ce_id],
 					  0, IRQ_NO_BALANCING);
 		if (ret)
 			hif_err_rl("Set affinity %*pbl fails for CE IRQ %d",
 				   qdf_cpumask_pr_args(
 					&pci_sc->ce_irq_cpu_mask[ce_id]),
-				   pci_sc->ce_msi_irq_num[ce_id]);
+				   pci_sc->ce_irq_num[ce_id]);
 		else
 			hif_debug_rl("Set affinity %*pbl for CE IRQ: %d",
 				     qdf_cpumask_pr_args(
 					&pci_sc->ce_irq_cpu_mask[ce_id]),
-				     pci_sc->ce_msi_irq_num[ce_id]);
+				     pci_sc->ce_irq_num[ce_id]);
 	}
 }
 #endif /* #ifdef HIF_CPU_PERF_AFFINE_MASK */
@@ -3190,6 +3344,85 @@ void hif_pci_config_irq_affinity(struct hif_softc *scn)
 	hif_pci_ce_irq_set_affinity_hint(scn);
 }
 
+#ifdef QCA_SUPPORT_LEGACY_INTERRUPTS
+/**
+ * hif_grp_configure_legacyirq() - Configure DP interrupts
+ * @scn: hif_softc pointer
+ * @hif_ext_group: hif extended group pointer
+ *
+ * Configure DP legacy interrupts
+ *
+ * Return: int
+ */
+static int hif_grp_configure_legacyirq(struct hif_softc *scn,
+				       struct hif_exec_context *hif_ext_group)
+{
+	int ret = 0;
+	int irq = 0;
+	int j;
+	int pci_slot;
+	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
+	struct pci_dev *pdev = sc->pdev;
+	qdf_device_t qdf_dev = scn->qdf_dev;
+
+	for (j = 0; j < hif_ext_group->numirq; j++) {
+		ret = pfrm_get_irq(&pdev->dev,
+				   (struct qdf_pfm_hndl *)qdf_dev->cnss_pdev,
+				   legacy_ic_irqname[hif_ext_group->irq[j]],
+				   hif_ext_group->irq[j], &irq);
+		if (ret) {
+			dev_err(&pdev->dev, "get irq failed\n");
+			return -EFAULT;
+		}
+		hif_ext_group->os_irq[j] = irq;
+	}
+
+	hif_ext_group->irq_enable = &hif_exec_grp_irq_enable;
+	hif_ext_group->irq_disable = &hif_exec_grp_irq_disable;
+	hif_ext_group->irq_name = &hif_pci_get_irq_name;
+	hif_ext_group->work_complete = &hif_dummy_grp_done;
+
+	pci_slot = hif_get_pci_slot(scn);
+	for (j = 0; j < hif_ext_group->numirq; j++) {
+		irq = hif_ext_group->os_irq[j];
+		if (scn->irq_unlazy_disable)
+			qdf_dev_set_irq_status_flags(irq,
+						     QDF_IRQ_DISABLE_UNLAZY);
+
+		hif_debug("request_irq = %d for grp %d",
+			  irq, hif_ext_group->grp_id);
+
+		ret = pfrm_request_irq(scn->qdf_dev->dev, irq,
+				       hif_ext_group_interrupt_handler,
+				       IRQF_SHARED | IRQF_NO_SUSPEND,
+				       legacy_ic_irqname[hif_ext_group->irq[j]],
+				       hif_ext_group);
+		if (ret) {
+			hif_err("request_irq failed ret = %d", ret);
+			return -EFAULT;
+		}
+		hif_ext_group->os_irq[j] = irq;
+	}
+	hif_ext_group->irq_requested = true;
+	return 0;
+}
+#else
+/**
+ * hif_grp_configure_legacyirq() - Configure DP interrupts
+ * @scn: hif_softc pointer
+ * @hif_ext_group: hif extended group pointer
+ *
+ * Configure DP legacy interrupts
+ *
+ * Return: int
+ */
+static int hif_grp_configure_legacyirq(struct hif_softc *scn,
+				       struct hif_exec_context *hif_ext_group)
+{
+	return 0;
+}
+#endif
+
 int hif_pci_configure_grp_irq(struct hif_softc *scn,
 			      struct hif_exec_context *hif_ext_group)
 {
@@ -3197,6 +3430,9 @@ int hif_pci_configure_grp_irq(struct hif_softc *scn,
 	int irq = 0;
 	int j;
 	int pci_slot;
+
+	if (pld_get_enable_intx(scn->qdf_dev->dev))
+		return hif_grp_configure_legacyirq(scn, hif_ext_group);
 
 	hif_ext_group->irq_enable = &hif_exec_grp_irq_enable;
 	hif_ext_group->irq_disable = &hif_exec_grp_irq_disable;
@@ -3310,22 +3546,24 @@ int hif_configure_irq(struct hif_softc *scn)
 	}
 
 	switch (scn->target_info.target_type) {
-	case TARGET_TYPE_IPQ4019:
-		ret = hif_ahb_configure_legacy_irq(sc);
-		break;
 	case TARGET_TYPE_QCA8074:
 	case TARGET_TYPE_QCA8074V2:
 	case TARGET_TYPE_QCA6018:
 	case TARGET_TYPE_QCA5018:
+	case TARGET_TYPE_QCA5332:
 	case TARGET_TYPE_QCA9574:
+	case TARGET_TYPE_QCN9160:
 		ret = hif_ahb_configure_irq(sc);
+		break;
+	case TARGET_TYPE_QCN9224:
+		ret = hif_ce_configure_legacyirq(scn);
 		break;
 	default:
 		ret = hif_pci_configure_legacy_irq(sc);
 		break;
 	}
 	if (ret < 0) {
-		hif_err("hif_pci_configure_legacy_irq error = %d", ret);
+		hif_err("error = %d", ret);
 		return ret;
 	}
 end:
@@ -3361,7 +3599,7 @@ static void hif_trigger_timer_irq(struct hif_softc *scn)
  * hif_target_sync() : ensure the target is ready
  * @scn: hif control structure
  *
- * Informs fw that we plan to use legacy interupts so that
+ * Informs fw that we plan to use legacy interrupts so that
  * it can begin booting. Ensures that the fw finishes booting
  * before continuing. Should be called before trying to write
  * to the targets other registers for the first time.
@@ -3449,6 +3687,7 @@ static void hif_pci_get_soc_info_pld(struct hif_pci_softc *sc,
 	scn->cmem_size = info.dev_mem_info[0].size;
 	scn->target_info.target_version = info.soc_id;
 	scn->target_info.target_revision = 0;
+	scn->target_info.soc_version = info.device_version.major_version;
 }
 
 static void hif_pci_get_soc_info_nopld(struct hif_pci_softc *sc,
@@ -3471,6 +3710,7 @@ static bool hif_is_pld_based_target(struct hif_pci_softc *sc,
 	case AR6320_DEVICE_ID:
 	case QCN7605_DEVICE_ID:
 	case KIWI_DEVICE_ID:
+	case MANGO_DEVICE_ID:
 		return true;
 	}
 	return false;
@@ -3499,6 +3739,7 @@ static void hif_pci_init_reg_windowing_support(struct hif_pci_softc *sc,
 	case TARGET_TYPE_QCA6490:
 	case TARGET_TYPE_QCA6390:
 	case TARGET_TYPE_KIWI:
+	case TARGET_TYPE_MANGO:
 		sc->use_register_windowing = true;
 		qdf_spinlock_create(&sc->register_access_lock);
 		sc->register_window = 0;
@@ -3720,7 +3961,8 @@ int hif_pci_addr_in_boundary(struct hif_softc *scn, uint32_t offset)
 	    tgt_info->target_type == TARGET_TYPE_QCA6490 ||
 	    tgt_info->target_type == TARGET_TYPE_QCN7605 ||
 	    tgt_info->target_type == TARGET_TYPE_QCA8074 ||
-	    tgt_info->target_type == TARGET_TYPE_KIWI) {
+	    tgt_info->target_type == TARGET_TYPE_KIWI ||
+	    tgt_info->target_type == TARGET_TYPE_MANGO) {
 		/*
 		 * Need to consider offset's memtype for QCA6290/QCA8074,
 		 * also mem_len and DRAM_BASE_ADDRESS/DRAM_SIZE need to be
@@ -3777,9 +4019,10 @@ int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 	uint32_t timeout, value;
 	struct hif_softc *scn = (struct hif_softc *)hif_handle;
 	struct hif_pci_softc *pci_scn = HIF_GET_PCI_SOFTC(scn);
+	int ret, status = 0;
 
 	/* Prevent runtime PM or trigger resume firstly */
-	if (hif_pm_runtime_get_sync(hif_handle, RTPM_ID_HIF_FORCE_WAKE)) {
+	if (hif_rtpm_get(HIF_RTPM_GET_SYNC, HIF_RTPM_ID_FORCE_WAKE)) {
 		hif_err("runtime pm get failed");
 		return -EINVAL;
 	}
@@ -3790,10 +4033,13 @@ int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 	else
 		timeout = 0;
 
-	if (pld_force_wake_request_sync(scn->qdf_dev->dev, timeout)) {
-		hif_err("force wake request send failed");
+	ret = pld_force_wake_request_sync(scn->qdf_dev->dev, timeout);
+	if (ret) {
+		hif_err("force wake request(timeout %u) send failed: %d",
+			timeout, ret);
 		HIF_STATS_INC(pci_scn, mhi_force_wake_failure, 1);
-		return -EINVAL;
+		status = -EINVAL;
+		goto release_rtpm_ref;
 	}
 
 	/* If device's M1 state-change event races here, it can be ignored,
@@ -3825,11 +4071,22 @@ int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 		hif_err("force wake handshake failed, reg value = 0x%x",
 			value);
 		HIF_STATS_INC(pci_scn, soc_force_wake_failure, 1);
-		return -ETIMEDOUT;
+		status = -ETIMEDOUT;
+		goto release_rtpm_ref;
 	}
 
 	HIF_STATS_INC(pci_scn, soc_force_wake_success, 1);
 	return 0;
+
+release_rtpm_ref:
+	/* Release runtime PM force wake */
+	ret = hif_rtpm_put(HIF_RTPM_PUT_ASYNC, HIF_RTPM_ID_FORCE_WAKE);
+	if (ret) {
+		hif_err("runtime pm put failure: %d", ret);
+		return ret;
+	}
+
+	return status;
 }
 
 int hif_force_wake_release(struct hif_opaque_softc *hif_handle)
@@ -3851,7 +4108,7 @@ int hif_force_wake_release(struct hif_opaque_softc *hif_handle)
 	HIF_STATS_INC(pci_scn, mhi_force_wake_release_success, 1);
 
 	/* Release runtime PM force wake */
-	ret = hif_pm_runtime_put(hif_handle, RTPM_ID_HIF_FORCE_WAKE);
+	ret = hif_rtpm_put(HIF_RTPM_PUT_ASYNC, HIF_RTPM_ID_FORCE_WAKE);
 	if (ret) {
 		hif_err("runtime pm put failure");
 		return ret;
@@ -3872,6 +4129,7 @@ int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 	struct hif_softc *scn = (struct hif_softc *)hif_handle;
 	struct hif_pci_softc *pci_scn = HIF_GET_PCI_SOFTC(scn);
 	uint32_t timeout;
+	int ret;
 
 	HIF_STATS_INC(pci_scn, mhi_force_wake_request_vote, 1);
 
@@ -3880,8 +4138,10 @@ int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 	else
 		timeout = 0;
 
-	if (pld_force_wake_request_sync(scn->qdf_dev->dev, timeout)) {
-		hif_err("force wake request send failed");
+	ret = pld_force_wake_request_sync(scn->qdf_dev->dev, timeout);
+	if (ret) {
+		hif_err("force wake request(timeout %u) send failed: %d",
+			timeout, ret);
 		HIF_STATS_INC(pci_scn, mhi_force_wake_failure, 1);
 		return -EINVAL;
 	}

@@ -31,6 +31,7 @@
 #define HAL_RX_OFFSET(block, field) block##_##field##_OFFSET
 #define HAL_RX_LSB(block, field) block##_##field##_LSB
 #define HAL_RX_MASK(block, field) block##_##field##_MASK
+#define HAL_RX_TLV_L3_TYPE_INVALID 0xFFFF
 
 #define HAL_RX_GET(_ptr, block, field) \
 	(((*((volatile uint32_t *)_ptr + (HAL_RX_OFFSET(block, field)>>2))) & \
@@ -131,7 +132,9 @@ struct hal_rx_mon_dest_buf_info {
 	uint8_t first_buffer:1,
 		last_buffer:1,
 		is_decap_raw:1,
-		reserved_1:5;
+		mpdu_len_err:1,
+		l2_hdr_pad:2,
+		reserved_1:2;
 };
 
 /**
@@ -223,7 +226,7 @@ struct hal_rx_mpdu_desc_info {
 	uint16_t msdu_count;
 	uint16_t mpdu_seq; /* 12 bits for length */
 	uint32_t mpdu_flags;
-	uint32_t peer_meta_data; /* sw progamed meta-data:MAC Id & peer Id */
+	uint32_t peer_meta_data; /* sw programmed meta-data:MAC Id & peer Id */
 	uint16_t bar_frame;
 	uint8_t tid:4,
 		reserved:4;
@@ -585,6 +588,9 @@ enum hal_reo_error_code {
  * @ HAL_RXDMA_AMSDU_FRAGMENT    : Rx PCU reported A-MSDU
  *                                 present as well as a fragmented MPDU
  * @ HAL_RXDMA_MULTICAST_ECHO    : RX OLE reported a multicast echo
+ * @ HAL_RXDMA_AMSDU_ADDR_MISMATCH : RX OLE reported AMSDU address mismatch
+ * @ HAL_RXDMA_UNAUTHORIZED_WDS  : RX PCU reported unauthorized wds
+ * @ HAL_RXDMA_GROUPCAST_AMSDU_OR_WDS :RX PCU reported group cast AMSDU or WDS
  * @ HAL_RXDMA_ERR_WAR           : RxDMA WAR dummy errors
  */
 enum hal_rxdma_error_code {
@@ -604,6 +610,9 @@ enum hal_rxdma_error_code {
 	HAL_RXDMA_ERR_FLUSH_REQUEST,
 	HAL_RXDMA_AMSDU_FRAGMENT,
 	HAL_RXDMA_MULTICAST_ECHO,
+	HAL_RXDMA_AMSDU_ADDR_MISMATCH,
+	HAL_RXDMA_UNAUTHORIZED_WDS,
+	HAL_RXDMA_GROUPCAST_AMSDU_OR_WDS,
 	HAL_RXDMA_ERR_WAR = 31,
 	HAL_RXDMA_ERR_MAX
 };
@@ -952,19 +961,19 @@ hal_rx_mpdu_start_sw_peer_id_get(hal_soc_handle_t hal_soc_hdl,
 }
 
 /**
- * hal_rx_mpdu_peer_meta_data_get() - Retrieve PEER_META_DATA
+ * hal_rx_tlv_peer_meta_data_get() - Retrieve PEER_META_DATA
  * @hal_soc_hdl: hal soc handle
  * @buf: pointer to rx pkt TLV.
  *
  * Return: peer meta data
  */
 static inline uint32_t
-hal_rx_mpdu_peer_meta_data_get(hal_soc_handle_t hal_soc_hdl,
-			       uint8_t *buf)
+hal_rx_tlv_peer_meta_data_get(hal_soc_handle_t hal_soc_hdl,
+			      uint8_t *buf)
 {
 	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
 
-	return hal_soc->ops->hal_rx_mpdu_peer_meta_data_get(buf);
+	return hal_soc->ops->hal_rx_tlv_peer_meta_data_get(buf);
 }
 
 /*
@@ -1119,6 +1128,26 @@ hal_rx_msdu_end_da_is_mcbc_get(hal_soc_handle_t hal_soc_hdl, uint8_t *buf)
 }
 
 /**
+ * hal_rx_msdu_end_is_tkip_mic_err: API to check if pkt has mic error
+ * from rx_msdu_end TLV
+ *
+ * @buf: pointer to the start of RX PKT TLV headers
+ *
+ * Return: tkip_mic_err
+ */
+static inline uint8_t
+hal_rx_msdu_end_is_tkip_mic_err(hal_soc_handle_t hal_soc_hdl,
+				uint8_t *buf)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_rx_msdu_end_is_tkip_mic_err)
+		return hal_soc->ops->hal_rx_msdu_end_is_tkip_mic_err(buf);
+	else
+		return 0;
+}
+
+/**
  * hal_rx_msdu_end_first_msdu_get: API to get first msdu status
  * from rx_msdu_end TLV
  * @hal_soc_hdl: hal soc handle
@@ -1235,6 +1264,27 @@ void hal_rx_reo_buf_paddr_get(hal_soc_handle_t hal_soc_hdl,
 					rx_desc,
 					buf_info);
 
+}
+
+/**
+ * hal_rx_wbm_rel_buf_paddr_get: Gets the physical address and
+ * cookie from the WBM release ring element
+ *
+ * @ hal_rx_desc_cookie: Opaque cookie pointer used by HAL to get to
+ * the current descriptor
+ * @ buf_info: structure to return the buffer information
+ * Return: void
+ */
+static inline
+void hal_rx_wbm_rel_buf_paddr_get(hal_soc_handle_t hal_soc_hdl,
+				  hal_ring_desc_t rx_desc,
+				  struct hal_buf_info *buf_info)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_rx_wbm_rel_buf_paddr_get)
+		return hal_soc->ops->hal_rx_wbm_rel_buf_paddr_get(rx_desc,
+								  buf_info);
 }
 
 /**
@@ -1730,7 +1780,7 @@ uint32_t hal_rx_msdu_start_reception_type_get(hal_soc_handle_t hal_soc_hdl,
 
 /**
  * hal_reo_status_get_header_generic - Process reo desc info
- * @d - Pointer to reo descriptior
+ * @d - Pointer to reo descriptor
  * @b - tlv type info
  * @h - Pointer to hal_reo_status_header where info to be stored
  * @hal- pointer to hal_soc structure
@@ -2444,6 +2494,48 @@ uint32_t hal_rx_mpdu_end_offset_get(hal_soc_handle_t hal_soc_hdl)
 	return hal_soc->ops->hal_rx_mpdu_end_offset_get();
 }
 
+#ifdef CONFIG_WORD_BASED_TLV
+/**
+ * hal_rx_mpdu_start_wmask_get(): Get the MPDU start word mask
+ *
+ * @hal_soc_hdl: HAL SOC handle
+ * return: mpdu_start_tlv word mask value
+ */
+static inline
+uint32_t hal_rx_mpdu_start_wmask_get(hal_soc_handle_t hal_soc_hdl)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (!hal_soc || !hal_soc->ops) {
+		hal_err("hal handle is NULL");
+		QDF_BUG(0);
+		return 0;
+	}
+
+	return hal_soc->ops->hal_rx_mpdu_start_wmask_get();
+}
+
+/**
+ * hal_rx_msdu_end_wmask_get(): Get the MSDU END word mask
+ *
+ * @hal_soc_hdl: HAL SOC handle
+ * return: msdu_end_tlv word mask value
+ */
+static inline
+uint32_t hal_rx_msdu_end_wmask_get(hal_soc_handle_t hal_soc_hdl)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (!hal_soc || !hal_soc->ops) {
+		hal_err("hal handle is NULL");
+		QDF_BUG(0);
+		return 0;
+	}
+
+	return hal_soc->ops->hal_rx_msdu_end_wmask_get();
+}
+#endif
+
 /**
  * hal_rx_attn_offset_get(): Get the ATTENTION offset from
  * rx_pkt_tlvs structure
@@ -2598,7 +2690,7 @@ hal_get_reo_ent_desc_qdesc_addr(hal_soc_handle_t hal_soc_hdl, uint8_t *desc)
 	return NULL;
 }
 
-static inline uint8_t *
+static inline uint64_t
 hal_rx_get_qdesc_addr(hal_soc_handle_t hal_soc_hdl, uint8_t *dst_ring_desc,
 		      uint8_t *buf)
 {
@@ -2607,7 +2699,7 @@ hal_rx_get_qdesc_addr(hal_soc_handle_t hal_soc_hdl, uint8_t *dst_ring_desc,
 	if (hal_soc->ops->hal_rx_get_qdesc_addr)
 		return hal_soc->ops->hal_rx_get_qdesc_addr(dst_ring_desc, buf);
 
-	return NULL;
+	return 0;
 }
 
 static inline void
@@ -2662,13 +2754,15 @@ hal_rx_tlv_get_freq(hal_soc_handle_t hal_soc_hdl, uint8_t *buf)
 }
 
 static inline void hal_mpdu_desc_info_set(hal_soc_handle_t hal_soc_hdl,
-					  void *mpdu_desc_info, uint32_t val)
+					  void *desc,
+					  void *mpdu_desc_info,
+					  uint32_t val)
 {
 	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
 
 	if (hal_soc->ops->hal_mpdu_desc_info_set)
 		return hal_soc->ops->hal_mpdu_desc_info_set(
-				hal_soc_hdl, mpdu_desc_info, val);
+				hal_soc_hdl, desc, mpdu_desc_info, val);
 }
 
 static inline void hal_msdu_desc_info_set(hal_soc_handle_t hal_soc_hdl,
@@ -2833,7 +2927,7 @@ hal_rx_reo_buf_type_get(hal_soc_handle_t hal_soc_hdl, hal_ring_desc_t rx_desc)
  * hal_rx_reo_prev_pn_get() - Get the previous pn from ring descriptor.
  * @hal_soc_hdl: HAL SoC handle
  * @ring_desc: REO ring descriptor
- * @prev_pn: Buffer to populate the previos PN
+ * @prev_pn: Buffer to populate the previous PN
  *
  * Return: None
  */
@@ -2865,6 +2959,92 @@ hal_rx_mpdu_info_ampdu_flag_get(hal_soc_handle_t hal_soc_hdl, uint8_t *buf)
 	return hal_soc->ops->hal_rx_mpdu_info_ampdu_flag_get(buf);
 }
 
+#ifdef REO_SHARED_QREF_TABLE_EN
+/**
+ * hal_reo_shared_qaddr_write(): Write REo tid queue addr
+ * LUT shared by SW and HW at the index given by peer id
+ * and tid.
+ *
+ * @hal_soc: hal soc pointer
+ * @reo_qref_addr: pointer to index pointed to be peer_id
+ * and tid
+ * @tid: tid queue number
+ * @hw_qdesc_paddr: reo queue addr
+ */
+static inline void
+hal_reo_shared_qaddr_write(hal_soc_handle_t hal_soc_hdl,
+			   uint16_t peer_id,
+			   int tid,
+			   qdf_dma_addr_t hw_qdesc_paddr)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_reo_shared_qaddr_write)
+		return hal_soc->ops->hal_reo_shared_qaddr_write(hal_soc_hdl,
+				peer_id, tid, hw_qdesc_paddr);
+}
+
+/**
+ * hal_reo_shared_qaddr_init(): Initialize reo qref LUT
+ * @hal_soc: Hal soc pointer
+ * @qref_reset: reset qref LUT
+ *
+ * Write MLO and Non MLO table start addr to HW reg
+ *
+ * Return: void
+ */
+static inline void
+hal_reo_shared_qaddr_init(hal_soc_handle_t hal_soc_hdl, int qref_reset)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_reo_shared_qaddr_init)
+		return hal_soc->ops->hal_reo_shared_qaddr_init(hal_soc_hdl,
+							       qref_reset);
+}
+
+/**
+ * hal_reo_shared_qaddr_cache_clear(): Set and unset 'clear_qdesc_array'
+ * bit in reo reg for shared qref feature. This is done for every MLO
+ * connection to clear HW reo internal storage for clearing stale entry
+ * of prev peer having same peer id
+ *
+ * @hal_soc: Hal soc pointer
+ *
+ * Write MLO and Non MLO table start addr to HW reg
+ *
+ * Return: void
+ */
+static inline void hal_reo_shared_qaddr_cache_clear(hal_soc_handle_t hal_soc_hdl)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_reo_shared_qaddr_cache_clear)
+		return hal_soc->ops->hal_reo_shared_qaddr_cache_clear(hal_soc_hdl);
+}
+
+#else
+static inline void
+hal_reo_shared_qaddr_write(hal_soc_handle_t hal_soc_hdl,
+			   uint16_t peer_id,
+			   int tid,
+			   qdf_dma_addr_t hw_qdesc_paddr) {}
+static inline void
+hal_reo_shared_qaddr_init(hal_soc_handle_t hal_soc_hdl, int qref_reset) {}
+
+static inline void
+hal_reo_shared_qaddr_cache_clear(hal_soc_handle_t hal_soc_hdl) {}
+
+#endif /* REO_SHARED_QREF_TABLE_EN */
+
+static inline uint8_t
+hal_reo_shared_qaddr_is_enable(hal_soc_handle_t hal_soc_hdl)
+{
+	struct hal_soc *hal = (struct hal_soc *)hal_soc_hdl;
+
+	return hal->reo_qref.reo_qref_table_en;
+}
+
 #ifdef WLAN_FEATURE_MARK_FIRST_WAKEUP_PACKET
 static inline uint8_t
 hal_get_first_wow_wakeup_packet(hal_soc_handle_t hal_soc_hdl, uint8_t *buf)
@@ -2875,4 +3055,34 @@ hal_get_first_wow_wakeup_packet(hal_soc_handle_t hal_soc_hdl, uint8_t *buf)
 }
 #endif
 
+static inline uint32_t
+hal_rx_tlv_l3_type_get(hal_soc_handle_t hal_soc_hdl, uint8_t *buf)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	return hal_soc->ops->hal_rx_tlv_l3_type_get ?
+		hal_soc->ops->hal_rx_tlv_l3_type_get(buf) :
+			HAL_RX_TLV_L3_TYPE_INVALID;
+}
+
+/**
+ * hal_get_tsf_time() - Get tsf time
+ * @hal_soc_hdl: HAL soc handle
+ * @mac_id: mac_id
+ * @tsf: pointer to update tsf value
+ * @tsf_sync_soc_time: pointer to update tsf sync time
+ *
+ * Return: None.
+ */
+static inline void
+hal_get_tsf_time(hal_soc_handle_t hal_soc_hdl, uint32_t tsf_id,
+		 uint32_t mac_id, uint64_t *tsf,
+		 uint64_t *tsf_sync_soc_time)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_get_tsf_time)
+		hal_soc->ops->hal_get_tsf_time(hal_soc_hdl, tsf_id, mac_id,
+					       tsf, tsf_sync_soc_time);
+}
 #endif /* _HAL_RX_H */

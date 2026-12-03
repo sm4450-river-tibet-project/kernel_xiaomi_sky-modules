@@ -203,7 +203,7 @@ enum HOST_TWT_DISABLE_REASON {
  * @ext_conf_present: If requestor/responder extend config is present.
  * @twt_role: values from enum TWT_ROLE.
  * @twt_oper: values from enum TWT_OPERATION.
- * @dis_reason_code: values from enum HOST_TWT_DISABLE_REASON.
+ * @dis_reason_code: values from disable reason code.
  */
 struct twt_disable_param {
 	uint32_t pdev_id;
@@ -325,7 +325,7 @@ struct twt_ack_context {
 /**
  * twt_en_dis_context - twt enable/disable private context
  * @twt_role: twt role. When the upper layer is invoking requestor/responder
- * enable/disable command via the TWT component API, Firmare WMI event
+ * enable/disable command via the TWT component API, Firmware WMI event
  * doesn't have the info in the event params to distinguish if this enable or
  * disable is for requestor or responder, hence TWT component stores this role
  * before the request is sent to the firmware.
@@ -691,6 +691,7 @@ struct twt_pause_dialog_cmd_param {
  * @dialog_id: TWT dialog ID
  * @suspend_duration: TWT suspend duration in microseconds
  * @next_twt_size: next TWT size
+ * @sp_start_offset: value to offset the start of service period
  */
 struct twt_nudge_dialog_cmd_param {
 	uint32_t vdev_id;
@@ -698,6 +699,7 @@ struct twt_nudge_dialog_cmd_param {
 	uint32_t dialog_id;
 	uint32_t suspend_duration;
 	uint32_t next_twt_size;
+	int32_t sp_start_offset;
 };
 
 /* enum HOST_TWT_PAUSE_STATUS - status code of pause TWT dialog
@@ -767,6 +769,7 @@ enum HOST_TWT_NUDGE_STATUS {
 	HOST_TWT_NUDGE_STATUS_NO_RESOURCE,
 	HOST_TWT_NUDGE_STATUS_NO_ACK,
 	HOST_TWT_NUDGE_STATUS_UNKNOWN_ERROR,
+	HOST_TWT_NUDGE_STATUS_ALREADY_PAUSED,
 	HOST_TWT_NUDGE_STATUS_CHAN_SW_IN_PROGRESS,
 	HOST_TWT_NUDGE_STATUS_ROAM_IN_PROGRESS,
 	HOST_TWT_NUDGE_STATUS_SCAN_IN_PROGRESS,

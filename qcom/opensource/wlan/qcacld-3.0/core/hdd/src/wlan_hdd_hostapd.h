@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022, 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -45,6 +45,20 @@ enum csr_akm_type
 hdd_translate_rsn_to_csr_auth_type(uint8_t auth_suite[4]);
 
 /**
+ * hdd_filter_ft_info() -
+ * This function to filter fast BSS transition related IE
+ * @frame: pointer to the input frame.
+ * @len: input frame length.
+ * @ft_info_len: store the total length of FT related IE.
+ *
+ * Return: pointer to a buffer which stored the FT related IE
+ * This is a malloced memory that must be freed by the caller
+ */
+
+void *hdd_filter_ft_info(const uint8_t *frame,
+			 size_t len, uint32_t *ft_info_len);
+
+/**
  * hdd_softap_set_channel_change() -
  * This function to support SAP channel change with CSA IE
  * set in the beacons.
@@ -63,7 +77,7 @@ int hdd_softap_set_channel_change(struct net_device *dev,
 					bool forced);
 /**
  * hdd_stop_sap_set_tx_power() - Function to set tx power
- * for unsafe chanel if restriction bit mask is set else stop the SAP.
+ * for unsafe channel if restriction bit mask is set else stop the SAP.
  *
  * @psoc: PSOC object information
  * @vdev_id: vdev id
@@ -74,7 +88,7 @@ int hdd_softap_set_channel_change(struct net_device *dev,
  *
  */
 void hdd_stop_sap_set_tx_power(struct wlan_objmgr_psoc *psoc,
-			       struct hdd_adapter *adapte);
+			       struct hdd_adapter *adapter);
 
 #ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
 /**
@@ -87,13 +101,14 @@ void hdd_stop_sap_set_tx_power(struct wlan_objmgr_psoc *psoc,
  *
  * Invokes the necessary API to perform channel switch for the SAP or GO
  *
- * Return: None
+ * Return: QDF_STATUS_SUCCESS if successfully
  */
-void hdd_sap_restart_with_channel_switch(struct wlan_objmgr_psoc *psoc,
-					 struct hdd_adapter *adapter,
-					 uint32_t target_chan_freq,
-					 uint32_t target_bw,
-					 bool forced);
+QDF_STATUS hdd_sap_restart_with_channel_switch(struct wlan_objmgr_psoc *psoc,
+					       struct hdd_adapter *ap_adapter,
+					       uint32_t target_chan_freq,
+					       uint32_t target_bw,
+					       bool forced);
+
 /**
  * hdd_sap_restart_chan_switch_cb() - Function to restart SAP with
  * a different channel
@@ -104,13 +119,27 @@ void hdd_sap_restart_with_channel_switch(struct wlan_objmgr_psoc *psoc,
  *
  * This function restarts SAP with a different channel
  *
- * Return: None
+ * Return: QDF_STATUS_SUCCESS if successfully
  *
  */
-void hdd_sap_restart_chan_switch_cb(struct wlan_objmgr_psoc *psoc,
-				    uint8_t vdev_id, uint32_t ch_freq,
-				    uint32_t channel_bw,
-				    bool forced);
+QDF_STATUS hdd_sap_restart_chan_switch_cb(struct wlan_objmgr_psoc *psoc,
+					  uint8_t vdev_id, uint32_t ch_freq,
+					  uint32_t channel_bw, bool forced);
+
+/**
+ * wlan_hdd_check_cc_intf_cb() - Check force SCC for vdev interface.
+ * @psoc: PSOC object information
+ * @vdev_id: vdev id
+ * @ch_freq: channel frequency to switch to
+ *
+ * This function will return a channel frequency to avoid MCC for SAP/GO.
+ *
+ * Return: QDF_STATUS_SUCCESS if successfully
+ *
+ */
+QDF_STATUS wlan_hdd_check_cc_intf_cb(struct wlan_objmgr_psoc *psoc,
+				     uint8_t vdev_id, uint32_t *ch_freq);
+
 /**
  * wlan_hdd_get_channel_for_sap_restart() - Function to get
  * suitable channel and restart SAP
@@ -151,7 +180,7 @@ wlan_get_sap_acs_band(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
  * @ch_params: output channel parameters
  *
  * This function is used to get prefer sap target channel bw during sap force
- * scc CSA. The new bw will not exceed the orginal bw during start ap
+ * scc CSA. The new bw will not exceed the original bw during start ap
  * request.
  *
  * Return: QDF_STATUS_SUCCESS if successfully
@@ -312,7 +341,7 @@ static inline QDF_STATUS hdd_get_sap_ht2040_mode(
  * wlan_hdd_cfg80211_stop_ap() - stop sap
  * @wiphy: Pointer to wiphy
  * @dev: Pointer to netdev
- * @link_id: Link id for which this stop_ap is recevied.
+ * @link_id: Link id for which this stop_ap is received.
  *
  * Return: zero for success non-zero for failure
  */
@@ -326,15 +355,11 @@ int wlan_hdd_cfg80211_stop_ap(struct wiphy *wiphy,
 int wlan_hdd_cfg80211_start_ap(struct wiphy *wiphy,
 			       struct net_device *dev,
 			       struct cfg80211_ap_settings *params);
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
-int wlan_hdd_cfg80211_change_beacon(struct wiphy *wiphy,
-				    struct net_device *dev,
-				    struct cfg80211_ap_update *params);
-#else
+
 int wlan_hdd_cfg80211_change_beacon(struct wiphy *wiphy,
 				    struct net_device *dev,
 				    struct cfg80211_beacon_data *params);
-#endif
+
 /**
  * hdd_is_peer_associated - is peer connected to softap
  * @adapter: pointer to softap adapter
@@ -354,6 +379,26 @@ QDF_STATUS wlan_hdd_config_acs(struct hdd_context *hdd_ctx,
 			       struct hdd_adapter *adapter);
 
 void hdd_sap_indicate_disconnect_for_sta(struct hdd_adapter *adapter);
+
+/**
+ * hdd_handle_acs_2g_preferred_sap_conc() - Handle 2G pereferred SAP
+ * concurrency with GO
+ * @psoc: soc object
+ * @sap_ctx: sap context
+ * @sap_config: sap config
+ *
+ * In SAP+GO concurrency, if GO is started on 2G and SAP is
+ * doing ACS with 2G preferred channel list, then we will
+ * move GO to 5G band. The purpose is to have more choice
+ * in SAP ACS instead of starting on GO home channel for SCC.
+ * This API is to check such condition and move GO to 5G.
+ *
+ * Return: void
+ */
+void
+hdd_handle_acs_2g_preferred_sap_conc(struct wlan_objmgr_psoc *psoc,
+				     struct hdd_adapter *adapter,
+				     struct sap_config *sap_config);
 
 /**
  * wlan_hdd_disable_channels() - Cache the channels
@@ -431,4 +476,20 @@ static inline void wlan_hdd_mlo_reset(struct hdd_adapter *adapter)
 {
 }
 #endif /* end WLAN_FEATURE_11BE_MLO */
+
+#ifdef WLAN_FEATURE_SAP_ACS_OPTIMIZE
+/**
+ * hdd_sap_is_acs_in_progress() - API to return if ACS is in progress
+ * @vdev: pointer t vdev object
+ *
+ * Return: bool
+ */
+bool hdd_sap_is_acs_in_progress(struct wlan_objmgr_vdev *vdev);
+#else
+static inline
+bool hdd_sap_is_acs_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
+#endif
 #endif /* end #if !defined(WLAN_HDD_HOSTAPD_H) */

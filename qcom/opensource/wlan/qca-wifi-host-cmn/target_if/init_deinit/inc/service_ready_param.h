@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021,2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -27,6 +27,9 @@
 #include "qdf_types.h"
 #ifdef WLAN_SUPPORT_RF_CHARACTERIZATION
 #include "wmi_unified_param.h"
+#endif
+#ifdef WLAN_FEATURE_11BE_MLO
+#include "wlan_mlo_mgr_public_structs.h"
 #endif
 
 
@@ -265,6 +268,10 @@ struct wlan_psoc_host_hw_mode_caps {
  * @eht_cap_info_internal: EHT PHY internal feature capability
  * @eht_supp_mcs_ext_2G: 2G EHT Supported MCS Set for Rx/Tx as per 11be D1.2
  * @eht_supp_mcs_ext_5G: 5G EHT Supported MCS Set for Rx/Tx as per 11be D1.2
+ * @eht_ppet2G: 2G EHT PPET info
+ * @eht_ppet5G: 5G EHT PPET info
+ * @emlcap: EML Capabilities info
+ * @mldcap: MLD Capabilities info
  */
 struct wlan_psoc_host_mac_phy_caps_ext2 {
 	uint32_t hw_mode_id;
@@ -281,6 +288,12 @@ struct wlan_psoc_host_mac_phy_caps_ext2 {
 	uint32_t eht_cap_info_internal;
 	uint32_t eht_supp_mcs_ext_2G[PSOC_HOST_EHT_MCS_NSS_MAP_2G_SIZE];
 	uint32_t eht_supp_mcs_ext_5G[PSOC_HOST_EHT_MCS_NSS_MAP_5G_SIZE];
+	struct wlan_psoc_host_ppe_threshold eht_ppet2G;
+	struct wlan_psoc_host_ppe_threshold eht_ppet5G;
+#endif
+#ifdef WLAN_FEATURE_11BE_MLO
+	struct wlan_mlo_eml_cap emlcap;
+	struct wlan_mlo_mld_cap mldcap;
 #endif
 };
 
@@ -341,6 +354,7 @@ struct wlan_psoc_host_spectral_scaling_params {
  * @supports_aSpectral: Agile Spectral support for this chain mask.
  * @supports_aSpectral_160: Agile Spectral support in 160 MHz.
  * @supports_aDFS_160: Agile DFS support in 160 MHz for this chain mask.
+ * @supports_aDFS_320: Agile DFS support in 320 MHz for this chain mask.
  * @chain_mask_2G: 2G support for this chain mask.
  * @chain_mask_5G: 5G support for this chain mask.
  * @chain_mask_tx: Tx support for this chain mask.
@@ -360,7 +374,10 @@ struct wlan_psoc_host_chainmask_capabilities {
 		 supports_aSpectral:1,
 		 supports_aSpectral_160:1,
 		 supports_aDFS_160:1,
-		 reserved:19,
+#ifdef WLAN_FEATURE_11BE
+		 supports_aDFS_320:1,
+#endif
+		 reserved:17,
 		 chain_mask_2G:1,
 		 chain_mask_5G:1,
 		 chain_mask_tx:1,
@@ -438,7 +455,13 @@ struct wlan_psoc_host_service_ext_param {
  * @max_users_ul_mumimo: Max number of users per-PPDU for Uplink MU-MIMO
  * @twt_ack_support_cap: TWT ack capability support
  * @target_cap_flags: Rx peer metadata version number used by target
- * @sar_flag: SAR flag info
+ * @ul_mumimo_tx_2g: UL MUMIMO Tx support for 2GHz
+ * @ul_mumimo_tx_5g: UL MUMIMO Tx support for 5GHz
+ * @ul_mumimo_tx_5g: UL MUMIMO Tx support for 6GHz
+ * @ul_mumimo_rx_2g: UL MUMIMO Rx support for 2GHz
+ * @ul_mumimo_rx_5g: UL MUMIMO Rx support for 5GHz
+ * @ul_mumimo_rx_6g: UL MUMIMO Rx support for 6GHz
+ * @afc_dev_type: AFC deployment type
  */
 struct wlan_psoc_host_service_ext2_param {
 	uint8_t reg_db_version_major;
@@ -456,7 +479,15 @@ struct wlan_psoc_host_service_ext2_param {
 	uint16_t max_users_ul_mumimo;
 	uint32_t twt_ack_support_cap:1;
 	uint32_t target_cap_flags;
-	uint32_t sar_flag;
+	uint8_t ul_mumimo_tx_2g:1,
+		ul_mumimo_tx_5g:1,
+		ul_mumimo_tx_6g:1,
+		ul_mumimo_rx_2g:1,
+		ul_mumimo_rx_5g:1,
+		ul_mumimo_rx_6g:1;
+#if defined(CONFIG_AFC_SUPPORT)
+	enum reg_afc_dev_deploy_type afc_dev_type;
+#endif
 };
 
 #endif /* _SERVICE_READY_PARAM_H_*/

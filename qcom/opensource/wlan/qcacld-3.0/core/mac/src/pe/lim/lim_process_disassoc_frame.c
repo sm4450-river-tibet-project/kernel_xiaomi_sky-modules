@@ -20,7 +20,7 @@
 /*
  *
  * This file lim_process_disassoc_frame.cc contains the code
- * for processing Disassocation Frame.
+ * for processing Disassociation Frame.
  * Author:        Chandra Modumudi
  * Date:          03/24/02
  * History:-
@@ -42,7 +42,7 @@
 #include "lim_ser_des_utils.h"
 #include "lim_send_messages.h"
 #include "sch_api.h"
-#include "wlan_blm_api.h"
+#include "wlan_dlm_api.h"
 #include "wlan_connectivity_logging.h"
 
 /**
@@ -152,9 +152,9 @@ lim_process_disassoc_frame(struct mac_context *mac, uint8_t *pRxPacketInfo,
 			reasonCode, pe_session->limMlmState,
 			pe_session->limSmeState,
 			GET_LIM_SYSTEM_ROLE(pe_session));
-	wlan_connectivity_mgmt_event((struct wlan_frame_hdr *)pHdr,
+	wlan_connectivity_mgmt_event(mac->psoc, (struct wlan_frame_hdr *)pHdr,
 				     pe_session->vdev_id, reasonCode,
-				     0, frame_rssi, 0, 0, 0,
+				     0, frame_rssi, 0, 0, 0, 0,
 				     WLAN_DISASSOC_RX);
 	lim_diag_event_report(mac, WLAN_PE_DIAG_DISASSOC_FRAME_EVENT,
 		pe_session, 0, reasonCode);
@@ -310,7 +310,7 @@ lim_process_disassoc_frame(struct mac_context *mac, uint8_t *pRxPacketInfo,
 
 		ap_info.retry_delay = 0;
 		ap_info.expected_rssi = frame_rssi +
-			wlan_blm_get_rssi_blacklist_threshold(mac->pdev);
+			wlan_dlm_get_rssi_denylist_threshold(mac->pdev);
 		qdf_mem_copy(ap_info.bssid.bytes, pHdr->sa, QDF_MAC_ADDR_SIZE);
 		ap_info.reject_reason = REASON_ASSOC_REJECT_POOR_RSSI;
 		ap_info.source = ADDED_BY_DRIVER;

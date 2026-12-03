@@ -23,7 +23,16 @@
 #include "dp_be.h"
 #include "dp_be_tx.h"
 #include "dp_be_rx.h"
+#ifdef WIFI_MONITOR_SUPPORT
+#if !defined(DISABLE_MON_CONFIG) && defined(QCA_MONITOR_2_0_SUPPORT)
+#include "dp_mon_2.0.h"
+#endif
+#include "dp_mon.h"
+#endif
 #include <hal_be_api.h>
+#ifdef WLAN_SUPPORT_PPEDS
+#include "be/dp_ppeds.h"
+#endif
 
 /* Generic AST entry aging timer value */
 #define DP_AST_AGING_TIMER_DEFAULT_MS	5000
@@ -35,8 +44,13 @@ static struct wlan_cfg_tcl_wbm_ring_num_map g_tcl_wbm_map_array[MAX_TCL_DATA_RIN
 	{.tcl_ring_num = 0, .wbm_ring_num = 0, .wbm_rbm_id = HAL_BE_WBM_SW0_BM_ID, .for_ipa = 0},
 	{1, 4, HAL_BE_WBM_SW4_BM_ID, 0},
 	{2, 2, HAL_BE_WBM_SW2_BM_ID, 0},
+#ifdef QCA_WIFI_KIWI_V2
+	{3, 5, HAL_BE_WBM_SW5_BM_ID, 0},
+	{4, 6, HAL_BE_WBM_SW6_BM_ID, 0}
+#else
 	{3, 6, HAL_BE_WBM_SW5_BM_ID, 0},
 	{4, 7, HAL_BE_WBM_SW6_BM_ID, 0}
+#endif
 };
 #else
 #define DP_TX_VDEV_ID_CHECK_ENABLE 1
@@ -50,6 +64,25 @@ static struct wlan_cfg_tcl_wbm_ring_num_map g_tcl_wbm_map_array[MAX_TCL_DATA_RIN
 };
 #endif
 
+#ifdef WLAN_SUPPORT_PPEDS
+static struct cdp_ppe_txrx_ops dp_ops_ppe_be = {
+	.ppeds_entry_attach = dp_ppeds_attach_vdev_be,
+	.ppeds_entry_detach = dp_ppeds_detach_vdev_be,
+	.ppeds_set_int_pri2tid = dp_ppeds_set_int_pri2tid_be,
+	.ppeds_update_int_pri2tid = dp_ppeds_update_int_pri2tid_be,
+	.ppeds_entry_dump = dp_ppeds_dump_ppe_vp_tbl_be,
+	.ppeds_enable_pri2tid = dp_ppeds_vdev_enable_pri2tid_be,
+};
+
+static void dp_ppeds_rings_status(struct dp_soc *soc)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+
+	dp_print_ring_stat_from_hal(soc, &be_soc->reo2ppe_ring, REO2PPE);
+	dp_print_ring_stat_from_hal(soc, &be_soc->ppe2tcl_ring, PPE2TCL);
+}
+#endif
+
 static void dp_soc_cfg_attach_be(struct dp_soc *soc)
 {
 	struct wlan_cfg_dp_soc_ctxt *soc_cfg_ctx = soc->wlan_cfg_ctx;
@@ -60,6 +93,9 @@ static void dp_soc_cfg_attach_be(struct dp_soc *soc)
 
 	/* this is used only when dmac mode is enabled */
 	soc->num_rx_refill_buf_rings = 1;
+
+	soc->wlan_cfg_ctx->notify_frame_support =
+				DP_MARK_NOTIFY_FRAME_SUPPORT;
 }
 
 qdf_size_t dp_get_context_size_be(enum dp_context_type context_type)
@@ -115,11 +151,40 @@ void dp_cc_wbm_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
 }
 #endif
 
+#if defined(WLAN_SUPPORT_RX_FISA)
+static QDF_STATUS dp_fisa_fst_cmem_addr_init(struct dp_soc *soc)
+{
+	dp_info("cmem base 0x%llx, total size 0x%llx avail_size 0x%llx",
+		soc->cmem_base, soc->cmem_total_size, soc->cmem_avail_size);
+	/* get CMEM for cookie conversion */
+	if (soc->cmem_avail_size < DP_CMEM_FST_SIZE) {
+		dp_err("cmem_size 0x%llx bytes < 16K", soc->cmem_avail_size);
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	soc->fst_cmem_size = DP_CMEM_FST_SIZE;
+
+	soc->fst_cmem_base = soc->cmem_base +
+			     (soc->cmem_total_size - soc->cmem_avail_size);
+	soc->cmem_avail_size -= soc->fst_cmem_size;
+
+	dp_info("fst_cmem_base 0x%llx, fst_cmem_size 0x%llx",
+		soc->fst_cmem_base, soc->fst_cmem_size);
+
+	return QDF_STATUS_SUCCESS;
+}
+#else /* !WLAN_SUPPORT_RX_FISA */
+static QDF_STATUS dp_fisa_fst_cmem_addr_init(struct dp_soc *soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 /**
  * dp_cc_reg_cfg_init() - initialize and configure HW cookie
 			  conversion register
  * @soc: SOC handle
- * @is_4k_align: page address 4k alignd
+ * @is_4k_align: page address 4k aligned
  *
  * Return: None
  */
@@ -180,17 +245,40 @@ static inline QDF_STATUS dp_hw_cc_cmem_addr_init(struct dp_soc *soc)
 {
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 
-	dp_info("cmem base 0x%llx, size 0x%llx",
-		soc->cmem_base, soc->cmem_size);
+	dp_info("cmem base 0x%llx, total size 0x%llx avail_size 0x%llx",
+		soc->cmem_base, soc->cmem_total_size, soc->cmem_avail_size);
 	/* get CMEM for cookie conversion */
-	if (soc->cmem_size < DP_CC_PPT_MEM_SIZE) {
-		dp_err("cmem_size %llu bytes < 4K", soc->cmem_size);
+	if (soc->cmem_avail_size < DP_CC_PPT_MEM_SIZE) {
+		dp_err("cmem_size 0x%llx bytes < 4K", soc->cmem_avail_size);
 		return QDF_STATUS_E_RESOURCES;
 	}
 	be_soc->cc_cmem_base = (uint32_t)(soc->cmem_base +
 					  DP_CC_MEM_OFFSET_IN_CMEM);
 
+	soc->cmem_avail_size -= DP_CC_PPT_MEM_SIZE;
+
+	dp_info("cc_cmem_base 0x%x, cmem_avail_size 0x%llx",
+		be_soc->cc_cmem_base, soc->cmem_avail_size);
 	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS dp_get_cmem_allocation(struct dp_soc *soc,
+					 uint8_t for_feature)
+{
+	QDF_STATUS status = QDF_STATUS_E_NOMEM;
+
+	switch (for_feature) {
+	case COOKIE_CONVERSION:
+		status = dp_hw_cc_cmem_addr_init(soc);
+		break;
+	case FISA_FST:
+		status = dp_fisa_fst_cmem_addr_init(soc);
+		break;
+	default:
+		dp_err("Invalid CMEM request");
+	}
+
+	return status;
 }
 
 #else
@@ -207,6 +295,13 @@ static inline QDF_STATUS dp_hw_cc_cmem_addr_init(struct dp_soc *soc)
 {
 	return QDF_STATUS_SUCCESS;
 }
+
+static QDF_STATUS dp_get_cmem_allocation(struct dp_soc *soc,
+					 uint8_t for_feature)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
 #endif
 
 QDF_STATUS
@@ -317,6 +412,10 @@ dp_hw_cookie_conversion_init(struct dp_soc_be *be_soc,
 				     DP_CC_PPT_ENTRY_HW_APEND_BITS_4K_ALIGNED));
 
 		ppt_index = ppt_id_start + i;
+
+		if (ppt_index >= DP_CC_PPT_MAX_ENTRIES)
+			qdf_assert_always(0);
+
 		spt_desc[i].ppt_index = ppt_index;
 
 		be_soc->page_desc_base[ppt_index].page_v_addr =
@@ -369,12 +468,68 @@ dp_hw_cookie_conversion_deinit(struct dp_soc_be *be_soc,
 }
 #endif
 
+#ifdef WLAN_SUPPORT_PPEDS
+static QDF_STATUS dp_soc_ppe_attach_be(struct dp_soc *soc)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+	struct cdp_ops *cdp_ops = soc->cdp_soc.ops;
+
+	/*
+	 * Check if PPE DS is enabled.
+	 */
+	if (!wlan_cfg_get_dp_soc_is_ppe_enabled(soc->wlan_cfg_ctx))
+		return QDF_STATUS_SUCCESS;
+
+	if (dp_ppeds_attach_soc_be(be_soc) != QDF_STATUS_SUCCESS)
+		return QDF_STATUS_SUCCESS;
+
+	cdp_ops->ppe_ops = &dp_ops_ppe_be;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS dp_soc_ppe_detach_be(struct dp_soc *soc)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+	struct cdp_ops *cdp_ops = soc->cdp_soc.ops;
+
+	if (!wlan_cfg_get_dp_soc_is_ppe_enabled(soc->wlan_cfg_ctx))
+		return QDF_STATUS_E_FAILURE;
+
+	dp_ppeds_detach_soc_be(be_soc);
+
+	cdp_ops->ppe_ops = NULL;
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+static QDF_STATUS dp_ppeds_init_soc_be(struct dp_soc *soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS dp_ppeds_deinit_soc_be(struct dp_soc *soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS dp_soc_ppe_attach_be(struct dp_soc *soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS dp_soc_ppe_detach_be(struct dp_soc *soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* WLAN_SUPPORT_PPEDS */
+
 static QDF_STATUS dp_soc_detach_be(struct dp_soc *soc)
 {
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	int i = 0;
 
-	dp_tx_deinit_bank_profiles(be_soc);
+	dp_soc_ppe_detach_be(soc);
 
 	for (i = 0; i < MAX_TXDESC_POOLS; i++)
 		dp_hw_cookie_conversion_detach(be_soc,
@@ -390,6 +545,85 @@ static QDF_STATUS dp_soc_detach_be(struct dp_soc *soc)
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef WLAN_MLO_MULTI_CHIP
+#ifdef WLAN_MCAST_MLO
+static inline void
+dp_mlo_mcast_init(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
+
+	be_vdev->mcast_primary = false;
+	be_vdev->seq_num = 0;
+	dp_tx_mcast_mlo_reinject_routing_set(soc,
+					     (void *)&be_vdev->mcast_primary);
+	if (vdev->opmode == wlan_op_mode_ap) {
+		if (vdev->mlo_vdev)
+			hal_tx_vdev_mcast_ctrl_set(vdev->pdev->soc->hal_soc,
+						   vdev->vdev_id,
+						   HAL_TX_MCAST_CTRL_DROP);
+		else
+			hal_tx_vdev_mcast_ctrl_set(vdev->pdev->soc->hal_soc,
+						   vdev->vdev_id,
+						   HAL_TX_MCAST_CTRL_FW_EXCEPTION);
+	}
+}
+
+static inline void
+dp_mlo_mcast_deinit(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
+
+	be_vdev->seq_num = 0;
+	be_vdev->mcast_primary = false;
+	vdev->mlo_vdev = false;
+}
+#else
+static inline void
+dp_mlo_mcast_init(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+}
+
+static inline void
+dp_mlo_mcast_deinit(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+}
+#endif
+static void dp_mlo_init_ptnr_list(struct dp_vdev *vdev)
+{
+	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
+
+	qdf_mem_set(be_vdev->partner_vdev_list,
+		    WLAN_MAX_MLO_CHIPS * WLAN_MAX_MLO_LINKS_PER_SOC,
+		    CDP_INVALID_VDEV_ID);
+}
+
+static void dp_get_rx_hash_key_be(struct dp_soc *soc,
+				  struct cdp_lro_hash_config *lro_hash)
+{
+	dp_mlo_get_rx_hash_key(soc, lro_hash);
+}
+#else
+static inline void
+dp_mlo_mcast_init(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+}
+
+static inline void
+dp_mlo_mcast_deinit(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+}
+
+static void dp_mlo_init_ptnr_list(struct dp_vdev *vdev)
+{
+}
+
+static void dp_get_rx_hash_key_be(struct dp_soc *soc,
+				  struct cdp_lro_hash_config *lro_hash)
+{
+	dp_get_rx_hash_key_bytes(lro_hash);
+}
+#endif
+
 static QDF_STATUS dp_soc_attach_be(struct dp_soc *soc,
 				   struct cdp_soc_attach_params *params)
 {
@@ -400,7 +634,8 @@ static QDF_STATUS dp_soc_attach_be(struct dp_soc *soc,
 	int i = 0;
 
 	max_tx_rx_desc_num = WLAN_CFG_NUM_TX_DESC_MAX * MAX_TXDESC_POOLS +
-		WLAN_CFG_RX_SW_DESC_NUM_SIZE_MAX * MAX_RXDESC_POOLS;
+		WLAN_CFG_RX_SW_DESC_NUM_SIZE_MAX * MAX_RXDESC_POOLS +
+		WLAN_CFG_NUM_PPEDS_TX_DESC_MAX * MAX_PPE_TXDESC_POOLS;
 	/* estimate how many SPT DDR pages needed */
 	num_spt_pages = max_tx_rx_desc_num / DP_CC_SPT_PAGE_MAX_ENTRIES;
 	num_spt_pages = num_spt_pages <= DP_CC_PPT_MAX_ENTRIES ?
@@ -414,13 +649,16 @@ static QDF_STATUS dp_soc_attach_be(struct dp_soc *soc,
 	}
 
 	soc->wbm_sw0_bm_id = hal_tx_get_wbm_sw0_bm_id();
-	qdf_status = dp_tx_init_bank_profiles(be_soc);
 
-	qdf_status = dp_hw_cc_cmem_addr_init(soc);
+	qdf_status = dp_get_cmem_allocation(soc, COOKIE_CONVERSION);
 	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
 		goto fail;
 
 	dp_soc_mlo_fill_params(soc, params);
+
+	qdf_status = dp_soc_ppe_attach_be(soc);
+	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
+		goto fail;
 
 	for (i = 0; i < MAX_TXDESC_POOLS; i++) {
 		num_entries = wlan_cfg_get_num_tx_desc(soc->wlan_cfg_ctx);
@@ -432,6 +670,10 @@ static QDF_STATUS dp_soc_attach_be(struct dp_soc *soc,
 		if (!QDF_IS_STATUS_SUCCESS(qdf_status))
 			goto fail;
 	}
+
+	qdf_status = dp_get_cmem_allocation(soc, FISA_FST);
+	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
+		goto fail;
 
 	for (i = 0; i < MAX_RXDESC_POOLS; i++) {
 		num_entries =
@@ -456,6 +698,7 @@ static QDF_STATUS dp_soc_deinit_be(struct dp_soc *soc)
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	int i = 0;
 
+	dp_tx_deinit_bank_profiles(be_soc);
 	for (i = 0; i < MAX_TXDESC_POOLS; i++)
 		dp_hw_cookie_conversion_deinit(be_soc,
 					       &be_soc->tx_cc_ctx[i]);
@@ -463,6 +706,8 @@ static QDF_STATUS dp_soc_deinit_be(struct dp_soc *soc)
 	for (i = 0; i < MAX_RXDESC_POOLS; i++)
 		dp_hw_cookie_conversion_deinit(be_soc,
 					       &be_soc->rx_cc_ctx[i]);
+
+	dp_ppeds_deinit_soc_be(soc);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -472,6 +717,8 @@ static QDF_STATUS dp_soc_init_be(struct dp_soc *soc)
 	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	int i = 0;
+
+	dp_ppeds_init_soc_be(soc);
 
 	for (i = 0; i < MAX_TXDESC_POOLS; i++) {
 		qdf_status =
@@ -493,6 +740,10 @@ static QDF_STATUS dp_soc_init_be(struct dp_soc *soc)
 	hal_tx_vdev_mismatch_routing_set(soc->hal_soc,
 					 HAL_TX_VDEV_MISMATCH_FW_NOTIFY);
 
+	qdf_status = dp_tx_init_bank_profiles(be_soc);
+	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
+		goto fail;
+
 	/* write WBM/REO cookie conversion CFG register */
 	dp_cc_reg_cfg_init(soc, true);
 
@@ -506,11 +757,15 @@ static QDF_STATUS dp_pdev_attach_be(struct dp_pdev *pdev,
 				    struct cdp_pdev_attach_params *params)
 {
 	dp_pdev_mlo_fill_params(pdev, params);
+	dp_mlo_update_link_to_pdev_map(pdev->soc, pdev);
+
 	return QDF_STATUS_SUCCESS;
 }
 
 static QDF_STATUS dp_pdev_detach_be(struct dp_pdev *pdev)
 {
+	dp_mlo_update_link_to_pdev_unmap(pdev->soc, pdev);
+
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -518,10 +773,15 @@ static QDF_STATUS dp_vdev_attach_be(struct dp_soc *soc, struct dp_vdev *vdev)
 {
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
+	struct dp_pdev *pdev = vdev->pdev;
+
+	if (vdev->opmode == wlan_op_mode_monitor)
+		return QDF_STATUS_SUCCESS;
 
 	be_vdev->vdev_id_check_en = DP_TX_VDEV_ID_CHECK_ENABLE;
 
 	be_vdev->bank_id = dp_tx_get_bank_profile(be_soc, be_vdev);
+	vdev->bank_id = be_vdev->bank_id;
 
 	if (be_vdev->bank_id == DP_BE_INVALID_BANK_ID) {
 		QDF_BUG(0);
@@ -535,9 +795,16 @@ static QDF_STATUS dp_vdev_attach_be(struct dp_soc *soc, struct dp_vdev *vdev)
 					vdev->vdev_id,
 					DP_AST_AGING_TIMER_DEFAULT_MS);
 
-		hal_tx_vdev_mcast_ctrl_set(soc->hal_soc, vdev->vdev_id,
-					   HAL_TX_MCAST_CTRL_MEC_NOTIFY);
+		if (pdev->isolation)
+			hal_tx_vdev_mcast_ctrl_set(soc->hal_soc, vdev->vdev_id,
+						   HAL_TX_MCAST_CTRL_FW_EXCEPTION);
+		else
+			hal_tx_vdev_mcast_ctrl_set(soc->hal_soc, vdev->vdev_id,
+						   HAL_TX_MCAST_CTRL_MEC_NOTIFY);
 	}
+
+	dp_mlo_mcast_init(soc, vdev);
+	dp_mlo_init_ptnr_list(vdev);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -547,7 +814,15 @@ static QDF_STATUS dp_vdev_detach_be(struct dp_soc *soc, struct dp_vdev *vdev)
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
 
+	if (vdev->opmode == wlan_op_mode_monitor)
+		return QDF_STATUS_SUCCESS;
+
+	if (vdev->opmode == wlan_op_mode_ap)
+		dp_mlo_mcast_deinit(soc, vdev);
+
 	dp_tx_put_bank_profile(be_soc, be_vdev);
+	dp_clr_mlo_ptnr_list(soc, vdev);
+
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -555,6 +830,31 @@ qdf_size_t dp_get_soc_context_size_be(void)
 {
 	return sizeof(struct dp_soc_be);
 }
+
+#ifdef CONFIG_WORD_BASED_TLV
+/**
+ * dp_rxdma_ring_wmask_cfg_be() - Setup RXDMA ring word mask config
+ * @soc: Common DP soc handle
+ * @htt_tlv_filter: Rx SRNG TLV and filter setting
+ *
+ * Return: none
+ */
+static inline void
+dp_rxdma_ring_wmask_cfg_be(struct dp_soc *soc,
+			   struct htt_rx_ring_tlv_filter *htt_tlv_filter)
+{
+	htt_tlv_filter->rx_msdu_end_wmask =
+				 hal_rx_msdu_end_wmask_get(soc->hal_soc);
+	htt_tlv_filter->rx_mpdu_start_wmask =
+				 hal_rx_mpdu_start_wmask_get(soc->hal_soc);
+}
+#else
+static inline void
+dp_rxdma_ring_wmask_cfg_be(struct dp_soc *soc,
+			   struct htt_rx_ring_tlv_filter *htt_tlv_filter)
+{
+}
+#endif
 
 #ifdef NO_RX_PKT_HDR_TLV
 /**
@@ -582,7 +882,7 @@ dp_rxdma_ring_sel_cfg_be(struct dp_soc *soc)
 	htt_tlv_filter.mpdu_start = 1;
 	htt_tlv_filter.msdu_end = 1;
 	htt_tlv_filter.packet = 1;
-	htt_tlv_filter.packet_header = 1;
+	htt_tlv_filter.packet_header = 0;
 
 	htt_tlv_filter.ppdu_start = 0;
 	htt_tlv_filter.ppdu_end = 0;
@@ -611,13 +911,24 @@ dp_rxdma_ring_sel_cfg_be(struct dp_soc *soc)
 	htt_tlv_filter.rx_msdu_start_offset = 0;
 	htt_tlv_filter.rx_attn_offset = 0;
 
-	htt_tlv_filter.rx_packet_offset = soc->rx_pkt_tlv_size;
+	/*
+	 * For monitor mode, the packet hdr tlv is enabled later during
+	 * filter update
+	 */
+	if (soc->cdp_soc.ol_ops->get_con_mode &&
+	    soc->cdp_soc.ol_ops->get_con_mode() == QDF_GLOBAL_MONITOR_MODE)
+		htt_tlv_filter.rx_packet_offset = soc->rx_mon_pkt_tlv_size;
+	else
+		htt_tlv_filter.rx_packet_offset = soc->rx_pkt_tlv_size;
+
 	/*Not subscribing rx_pkt_header*/
 	htt_tlv_filter.rx_header_offset = 0;
 	htt_tlv_filter.rx_mpdu_start_offset =
 				hal_rx_mpdu_start_offset_get(soc->hal_soc);
 	htt_tlv_filter.rx_msdu_end_offset =
 				hal_rx_msdu_end_offset_get(soc->hal_soc);
+
+	dp_rxdma_ring_wmask_cfg_be(soc, &htt_tlv_filter);
 
 	for (i = 0; i < MAX_PDEV_CNT; i++) {
 		struct dp_pdev *pdev = soc->pdev_list[i];
@@ -704,7 +1015,16 @@ dp_rxdma_ring_sel_cfg_be(struct dp_soc *soc)
 	htt_tlv_filter.rx_msdu_start_offset = 0;
 	htt_tlv_filter.rx_attn_offset = 0;
 
-	htt_tlv_filter.rx_packet_offset = soc->rx_pkt_tlv_size;
+	/*
+	 * For monitor mode, the packet hdr tlv is enabled later during
+	 * filter update
+	 */
+	if (soc->cdp_soc.ol_ops->get_con_mode &&
+	    soc->cdp_soc.ol_ops->get_con_mode() == QDF_GLOBAL_MONITOR_MODE)
+		htt_tlv_filter.rx_packet_offset = soc->rx_mon_pkt_tlv_size;
+	else
+		htt_tlv_filter.rx_packet_offset = soc->rx_pkt_tlv_size;
+
 	htt_tlv_filter.rx_header_offset =
 				hal_rx_pkt_tlv_offset_get(soc->hal_soc);
 	htt_tlv_filter.rx_mpdu_start_offset =
@@ -979,6 +1299,7 @@ static QDF_STATUS dp_soc_ppe_srng_init(struct dp_soc *soc)
 {
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	struct wlan_cfg_dp_soc_ctxt *soc_cfg_ctx;
+	hal_soc_handle_t hal_soc = soc->hal_soc;
 
 	soc_cfg_ctx = soc->wlan_cfg_ctx;
 
@@ -995,6 +1316,8 @@ static QDF_STATUS dp_soc_ppe_srng_init(struct dp_soc *soc)
 			  soc->ctrl_psoc,
 			  WLAN_MD_DP_SRNG_REO2PPE,
 			  "reo2ppe_ring");
+
+	hal_reo_config_reo2ppe_dest_info(hal_soc);
 
 	if (dp_srng_init(soc, &be_soc->ppe2tcl_ring, PPE2TCL, 0, 0)) {
 		dp_err("%pK: dp_srng_init failed for ppe2tcl_ring", soc);
@@ -1017,6 +1340,12 @@ static QDF_STATUS dp_soc_ppe_srng_init(struct dp_soc *soc)
 			  soc->ctrl_psoc,
 			  WLAN_MD_DP_SRNG_PPE_RELEASE,
 			  "ppe_release_ring");
+#ifdef WLAN_SUPPORT_PPEDS
+	if (dp_ppeds_register_soc_be(be_soc)) {
+		dp_err("%pK: ppeds registration failed", soc);
+		goto fail;
+	}
+#endif
 
 	return QDF_STATUS_SUCCESS;
 fail:
@@ -1231,11 +1560,13 @@ static struct dp_peer *
 dp_mlo_peer_find_hash_find_be(struct dp_soc *soc,
 			      uint8_t *peer_mac_addr,
 			      int mac_addr_is_aligned,
-			      enum dp_mod_id mod_id)
+			      enum dp_mod_id mod_id,
+			      uint8_t vdev_id)
 {
 	union dp_align_mac_addr local_mac_addr_aligned, *mac_addr;
 	uint32_t index;
 	struct dp_peer *peer;
+	struct dp_vdev *vdev;
 	dp_mld_peer_hash_obj_t mld_hash_obj;
 
 	mld_hash_obj = dp_mlo_get_peer_hash_obj(soc);
@@ -1254,22 +1585,43 @@ dp_mlo_peer_find_hash_find_be(struct dp_soc *soc,
 		mac_addr = &local_mac_addr_aligned;
 	}
 
+	if (vdev_id != DP_VDEV_ALL) {
+		vdev = dp_vdev_get_ref_by_id(soc, vdev_id, mod_id);
+		if (!vdev) {
+			dp_err("vdev is null\n");
+			return NULL;
+		}
+	} else {
+		vdev = NULL;
+	}
 	/* search mld peer table if no link peer for given mac address */
 	index = dp_mlo_peer_find_hash_index(mld_hash_obj, mac_addr);
 	qdf_spin_lock_bh(&mld_hash_obj->mld_peer_hash_lock);
 	TAILQ_FOREACH(peer, &mld_hash_obj->mld_peer_hash.bins[index],
 		      hash_list_elem) {
-		/* do not check vdev ID for MLD peer */
 		if (dp_peer_find_mac_addr_cmp(mac_addr, &peer->mac_addr) == 0) {
-			/* take peer reference before returning */
-			if (dp_peer_get_ref(NULL, peer, mod_id) !=
+			if ((vdev_id == DP_VDEV_ALL) || (
+				dp_peer_find_mac_addr_cmp(
+						&peer->vdev->mld_mac_addr,
+						&vdev->mld_mac_addr) == 0)) {
+				/* take peer reference before returning */
+				if (dp_peer_get_ref(NULL, peer, mod_id) !=
 						QDF_STATUS_SUCCESS)
-				peer = NULL;
+					peer = NULL;
 
-			qdf_spin_unlock_bh(&mld_hash_obj->mld_peer_hash_lock);
-			return peer;
+				if (vdev)
+					dp_vdev_unref_delete(soc, vdev, mod_id);
+
+				qdf_spin_unlock_bh(
+					&mld_hash_obj->mld_peer_hash_lock);
+				return peer;
+			}
 		}
 	}
+
+	if (vdev)
+		dp_vdev_unref_delete(soc, vdev, mod_id);
+
 	qdf_spin_unlock_bh(&mld_hash_obj->mld_peer_hash_lock);
 
 	return NULL; /* failure */
@@ -1333,6 +1685,118 @@ dp_mlo_peer_find_hash_add_be(struct dp_soc *soc, struct dp_peer *peer)
 			  hash_list_elem);
 	qdf_spin_unlock_bh(&mld_hash_obj->mld_peer_hash_lock);
 }
+
+void dp_print_mlo_ast_stats_be(struct dp_soc *soc)
+{
+	uint32_t index;
+	struct dp_peer *peer;
+	dp_mld_peer_hash_obj_t mld_hash_obj;
+
+	mld_hash_obj = dp_mlo_get_peer_hash_obj(soc);
+
+	if (!mld_hash_obj)
+		return;
+
+	qdf_spin_lock_bh(&mld_hash_obj->mld_peer_hash_lock);
+	for (index = 0; index < mld_hash_obj->mld_peer_hash.mask; index++) {
+		TAILQ_FOREACH(peer, &mld_hash_obj->mld_peer_hash.bins[index],
+			      hash_list_elem) {
+			dp_print_peer_ast_entries(soc, peer, NULL);
+		}
+	}
+	qdf_spin_unlock_bh(&mld_hash_obj->mld_peer_hash_lock);
+}
+
+#endif
+
+#if defined(DP_UMAC_HW_HARD_RESET) && defined(DP_UMAC_HW_RESET_SUPPORT)
+static void dp_reconfig_tx_vdev_mcast_ctrl_be(struct dp_soc *soc,
+					      struct dp_vdev *vdev)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
+	hal_soc_handle_t hal_soc = soc->hal_soc;
+	uint8_t vdev_id = vdev->vdev_id;
+
+	if (vdev->opmode == wlan_op_mode_sta) {
+		if (vdev->pdev->isolation)
+			hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id,
+						HAL_TX_MCAST_CTRL_FW_EXCEPTION);
+		else
+			hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id,
+						HAL_TX_MCAST_CTRL_MEC_NOTIFY);
+	} else if (vdev->opmode == wlan_op_mode_ap) {
+		if (vdev->mlo_vdev) {
+			if (be_vdev->mcast_primary) {
+				hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id,
+					   HAL_TX_MCAST_CTRL_NO_SPECIAL);
+				hal_tx_vdev_mcast_ctrl_set(hal_soc,
+						vdev_id + 128,
+						HAL_TX_MCAST_CTRL_FW_EXCEPTION);
+				dp_mcast_mlo_iter_ptnr_soc(be_soc,
+					dp_tx_mcast_mlo_reinject_routing_set,
+					(void *)&be_vdev->mcast_primary);
+			} else {
+				hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id,
+							HAL_TX_MCAST_CTRL_DROP);
+			}
+		} else {
+			hal_tx_vdev_mcast_ctrl_set(vdev->pdev->soc->hal_soc,
+						   vdev_id,
+						   HAL_TX_MCAST_CTRL_FW_EXCEPTION);
+		}
+	}
+}
+
+static void dp_bank_reconfig_be(struct dp_soc *soc, struct dp_vdev *vdev)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+	struct dp_vdev_be *be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
+	union hal_tx_bank_config *bank_config;
+
+	if (!be_vdev || be_vdev->bank_id == DP_BE_INVALID_BANK_ID)
+		return;
+
+	bank_config = &be_soc->bank_profiles[be_vdev->bank_id].bank_config;
+
+	hal_tx_populate_bank_register(be_soc->soc.hal_soc, bank_config,
+				      be_vdev->bank_id);
+}
+
+#endif
+
+#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP) && \
+	defined(WLAN_MCAST_MLO)
+static void dp_txrx_set_mlo_mcast_primary_vdev_param_be(
+					struct dp_vdev_be *be_vdev,
+					cdp_config_param_type val)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(
+						be_vdev->vdev.pdev->soc);
+	hal_soc_handle_t hal_soc = be_vdev->vdev.pdev->soc->hal_soc;
+	uint8_t vdev_id = be_vdev->vdev.vdev_id;
+
+	be_vdev->mcast_primary = val.cdp_vdev_param_mcast_vdev;
+
+	if (be_vdev->mcast_primary) {
+		hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id,
+					   HAL_TX_MCAST_CTRL_NO_SPECIAL);
+		hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id + 128,
+					   HAL_TX_MCAST_CTRL_FW_EXCEPTION);
+		dp_mcast_mlo_iter_ptnr_soc(be_soc,
+					   dp_tx_mcast_mlo_reinject_routing_set,
+					   (void *)&be_vdev->mcast_primary);
+	} else {
+		hal_tx_vdev_mcast_ctrl_set(hal_soc, vdev_id,
+					   HAL_TX_MCAST_CTRL_DROP);
+	}
+}
+#else
+static void dp_txrx_set_mlo_mcast_primary_vdev_param_be(
+					struct dp_vdev_be *be_vdev,
+					cdp_config_param_type val)
+{
+}
 #endif
 
 #ifdef DP_TX_IMPLICIT_RBM_MAPPING
@@ -1349,82 +1813,6 @@ static void dp_tx_implicit_rbm_set_be(struct dp_soc *soc,
 				      uint8_t tx_ring_id,
 				      uint8_t bm_id)
 {
-}
-#endif
-
-#ifdef WLAN_MLO_MULTI_CHIP
-static void dp_peer_get_reo_hash_be(struct dp_vdev *vdev,
-				    struct cdp_peer_setup_info *setup_info,
-				    enum cdp_host_reo_dest_ring *reo_dest,
-				    bool *hash_based,
-				    uint8_t *lmac_peer_id_msb)
-{
-	struct dp_soc *soc = vdev->pdev->soc;
-	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
-	uint8_t default_rx_ring_id;
-	uint8_t chip_id;
-
-	if (!be_soc->mlo_enabled)
-		return dp_vdev_get_default_reo_hash(vdev, reo_dest,
-						    hash_based);
-
-	/* Not a ML link peer configure local chip*/
-	if (!setup_info)
-		chip_id = be_soc->mlo_chip_id;
-	else
-		chip_id = setup_info->primary_umac_id;
-
-	default_rx_ring_id =
-		wlan_cfg_mlo_default_rx_ring_get_by_chip_id(soc->wlan_cfg_ctx,
-							    chip_id);
-	*reo_dest = hal_reo_ring_remap_value_get_be(default_rx_ring_id);
-	*hash_based = wlan_cfg_is_rx_hash_enabled(soc->wlan_cfg_ctx);
-	*lmac_peer_id_msb =
-		wlan_cfg_mlo_lmac_peer_id_msb_get_by_chip_id(soc->wlan_cfg_ctx,
-							     chip_id);
-}
-
-static bool dp_reo_remap_config_be(struct dp_soc *soc,
-				   uint32_t *remap0,
-				   uint32_t *remap1,
-				   uint32_t *remap2)
-{
-	uint8_t rx_ring_mask;
-	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
-
-	if (!be_soc->mlo_enabled)
-		return dp_reo_remap_config(soc, remap0, remap1, remap2);
-
-	rx_ring_mask =
-		wlan_cfg_mlo_rx_ring_map_get_by_chip_id(soc->wlan_cfg_ctx, 0);
-	*remap0 = hal_reo_ix_remap_value_get_be(soc->hal_soc, rx_ring_mask);
-
-	rx_ring_mask =
-		wlan_cfg_mlo_rx_ring_map_get_by_chip_id(soc->wlan_cfg_ctx, 1);
-	*remap1 = hal_reo_ix_remap_value_get_be(soc->hal_soc, rx_ring_mask);
-
-	rx_ring_mask =
-		wlan_cfg_mlo_rx_ring_map_get_by_chip_id(soc->wlan_cfg_ctx, 2);
-	*remap2 = hal_reo_ix_remap_value_get_be(soc->hal_soc, rx_ring_mask);
-
-	return true;
-}
-#else
-static void dp_peer_get_reo_hash_be(struct dp_vdev *vdev,
-				    struct cdp_peer_setup_info *setup_info,
-				    enum cdp_host_reo_dest_ring *reo_dest,
-				    bool *hash_based,
-				    uint8_t *lmac_peer_id_msb)
-{
-	dp_vdev_get_default_reo_hash(vdev, reo_dest, hash_based);
-}
-
-static bool dp_reo_remap_config_be(struct dp_soc *soc,
-				   uint32_t *remap0,
-				   uint32_t *remap1,
-				   uint32_t *remap2)
-{
-	return dp_reo_remap_config(soc, remap0, remap1, remap2);
 }
 #endif
 
@@ -1445,6 +1833,9 @@ QDF_STATUS dp_txrx_set_vdev_param_be(struct dp_soc *soc,
 	case CDP_ENABLE_CIPHER:
 		if (vdev->tx_encap_type == htt_cmn_pkt_type_raw)
 			dp_tx_update_bank_profile(be_soc, be_vdev);
+		break;
+	case CDP_SET_MCAST_VDEV:
+		dp_txrx_set_mlo_mcast_primary_vdev_param_be(be_vdev, val);
 		break;
 	default:
 		dp_warn("invalid param %d", param);
@@ -1485,20 +1876,223 @@ dp_soc_max_peer_id_set(struct dp_soc *soc)
 
 static void dp_peer_map_detach_be(struct dp_soc *soc)
 {
+	if (soc->host_ast_db_enable)
+		dp_peer_ast_hash_detach(soc);
 }
 
 static QDF_STATUS dp_peer_map_attach_be(struct dp_soc *soc)
 {
+	QDF_STATUS status;
+
+	if (soc->host_ast_db_enable) {
+		status = dp_peer_ast_hash_attach(soc);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
+	}
+
 	dp_soc_max_peer_id_set(soc);
 
 	return QDF_STATUS_SUCCESS;
 }
+
+static struct dp_peer *dp_find_peer_by_destmac_be(struct dp_soc *soc,
+						  uint8_t *dest_mac,
+						  uint8_t vdev_id)
+{
+	struct dp_peer *peer = NULL;
+	struct dp_peer *tgt_peer = NULL;
+	struct dp_ast_entry *ast_entry = NULL;
+	uint16_t peer_id;
+
+	qdf_spin_lock_bh(&soc->ast_lock);
+	ast_entry = dp_peer_ast_hash_find_soc(soc, dest_mac);
+	if (!ast_entry) {
+		qdf_spin_unlock_bh(&soc->ast_lock);
+		dp_err("NULL ast entry");
+		return NULL;
+	}
+
+	peer_id = ast_entry->peer_id;
+	qdf_spin_unlock_bh(&soc->ast_lock);
+
+	if (peer_id == HTT_INVALID_PEER)
+		return NULL;
+
+	peer = dp_peer_get_ref_by_id(soc, peer_id, DP_MOD_ID_SAWF);
+	if (!peer) {
+		dp_err("NULL peer for peer_id:%d", peer_id);
+		return NULL;
+	}
+
+	tgt_peer = dp_get_tgt_peer_from_peer(peer);
+
+	/*
+	 * Once tgt_peer is obtained,
+	 * release the ref taken for original peer.
+	 */
+	dp_peer_get_ref(NULL, tgt_peer, DP_MOD_ID_SAWF);
+	dp_peer_unref_delete(peer, DP_MOD_ID_SAWF);
+
+	return tgt_peer;
+}
+
+#ifdef WLAN_FEATURE_11BE_MLO
+#ifdef WLAN_MCAST_MLO
+static inline void
+dp_initialize_arch_ops_be_mcast_mlo(struct dp_arch_ops *arch_ops)
+{
+	arch_ops->dp_tx_mcast_handler = dp_tx_mlo_mcast_handler_be;
+	arch_ops->dp_rx_mcast_handler = dp_rx_mlo_igmp_handler;
+}
+#else /* WLAN_MCAST_MLO */
+static inline void
+dp_initialize_arch_ops_be_mcast_mlo(struct dp_arch_ops *arch_ops)
+{
+}
+#endif /* WLAN_MCAST_MLO */
+
+#ifdef WLAN_MLO_MULTI_CHIP
+static inline void
+dp_initialize_arch_ops_be_mlo_multi_chip(struct dp_arch_ops *arch_ops)
+{
+	arch_ops->dp_partner_chips_map = dp_mlo_partner_chips_map;
+	arch_ops->dp_partner_chips_unmap = dp_mlo_partner_chips_unmap;
+	arch_ops->dp_soc_get_by_idle_bm_id = dp_soc_get_by_idle_bm_id;
+}
+#else
+static inline void
+dp_initialize_arch_ops_be_mlo_multi_chip(struct dp_arch_ops *arch_ops)
+{
+}
+#endif
+
+static inline void
+dp_initialize_arch_ops_be_mlo(struct dp_arch_ops *arch_ops)
+{
+	dp_initialize_arch_ops_be_mcast_mlo(arch_ops);
+	dp_initialize_arch_ops_be_mlo_multi_chip(arch_ops);
+	arch_ops->mlo_peer_find_hash_detach =
+	dp_mlo_peer_find_hash_detach_wrapper;
+	arch_ops->mlo_peer_find_hash_attach =
+	dp_mlo_peer_find_hash_attach_wrapper;
+	arch_ops->mlo_peer_find_hash_add = dp_mlo_peer_find_hash_add_be;
+	arch_ops->mlo_peer_find_hash_remove = dp_mlo_peer_find_hash_remove_be;
+	arch_ops->mlo_peer_find_hash_find = dp_mlo_peer_find_hash_find_be;
+}
+#else /* WLAN_FEATURE_11BE_MLO */
+static inline void
+dp_initialize_arch_ops_be_mlo(struct dp_arch_ops *arch_ops)
+{
+}
+#endif /* WLAN_FEATURE_11BE_MLO */
+
+#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
+#define DP_LMAC_PEER_ID_MSB_LEGACY 2
+#define DP_LMAC_PEER_ID_MSB_MLO 3
+
+static void dp_peer_get_reo_hash_be(struct dp_vdev *vdev,
+				    struct cdp_peer_setup_info *setup_info,
+				    enum cdp_host_reo_dest_ring *reo_dest,
+				    bool *hash_based,
+				    uint8_t *lmac_peer_id_msb)
+{
+	struct dp_soc *soc = vdev->pdev->soc;
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+
+	if (!be_soc->mlo_enabled)
+		return dp_vdev_get_default_reo_hash(vdev, reo_dest,
+						    hash_based);
+
+	*hash_based = wlan_cfg_is_rx_hash_enabled(soc->wlan_cfg_ctx);
+	*reo_dest = vdev->pdev->reo_dest;
+
+	/* Not a ML link peer use non-mlo */
+	if (!setup_info) {
+		*lmac_peer_id_msb = DP_LMAC_PEER_ID_MSB_LEGACY;
+		return;
+	}
+
+	/* For STA ML VAP we do not have num links info at this point
+	 * use MLO case always
+	 */
+	if (vdev->opmode == wlan_op_mode_sta) {
+		*lmac_peer_id_msb = DP_LMAC_PEER_ID_MSB_MLO;
+		return;
+	}
+
+	/* For AP ML VAP consider the peer as ML only it associates with
+	 * multiple links
+	 */
+	if (setup_info->num_links == 1) {
+		*lmac_peer_id_msb = DP_LMAC_PEER_ID_MSB_LEGACY;
+		return;
+	}
+
+	*lmac_peer_id_msb = DP_LMAC_PEER_ID_MSB_MLO;
+}
+
+static bool dp_reo_remap_config_be(struct dp_soc *soc,
+				   uint32_t *remap0,
+				   uint32_t *remap1,
+				   uint32_t *remap2)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+	uint32_t reo_config = wlan_cfg_get_reo_rings_mapping(soc->wlan_cfg_ctx);
+	uint32_t reo_mlo_config =
+		wlan_cfg_mlo_rx_ring_map_get(soc->wlan_cfg_ctx);
+
+	if (!be_soc->mlo_enabled)
+		return dp_reo_remap_config(soc, remap0, remap1, remap2);
+
+	*remap0 = hal_reo_ix_remap_value_get_be(soc->hal_soc, reo_mlo_config);
+	*remap1 = hal_reo_ix_remap_value_get_be(soc->hal_soc, reo_config);
+	*remap2 = hal_reo_ix_remap_value_get_be(soc->hal_soc, reo_mlo_config);
+
+	return true;
+}
+#else
+static void dp_peer_get_reo_hash_be(struct dp_vdev *vdev,
+				    struct cdp_peer_setup_info *setup_info,
+				    enum cdp_host_reo_dest_ring *reo_dest,
+				    bool *hash_based,
+				    uint8_t *lmac_peer_id_msb)
+{
+	dp_vdev_get_default_reo_hash(vdev, reo_dest, hash_based);
+}
+
+static bool dp_reo_remap_config_be(struct dp_soc *soc,
+				   uint32_t *remap0,
+				   uint32_t *remap1,
+				   uint32_t *remap2)
+{
+	return dp_reo_remap_config(soc, remap0, remap1, remap2);
+}
+#endif
+
+#ifdef IPA_OFFLOAD
+static int8_t dp_ipa_get_bank_id_be(struct dp_soc *soc)
+{
+	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
+
+	return be_soc->ipa_bank_id;
+}
+
+static inline void dp_initialize_arch_ops_be_ipa(struct dp_arch_ops *arch_ops)
+{
+	arch_ops->ipa_get_bank_id = dp_ipa_get_bank_id_be;
+}
+#else /* !IPA_OFFLOAD */
+static inline void dp_initialize_arch_ops_be_ipa(struct dp_arch_ops *arch_ops)
+{
+}
+#endif /* IPA_OFFLOAD */
 
 void dp_initialize_arch_ops_be(struct dp_arch_ops *arch_ops)
 {
 #ifndef QCA_HOST_MODE_WIFI_DISABLED
 	arch_ops->tx_hw_enqueue = dp_tx_hw_enqueue_be;
 	arch_ops->dp_rx_process = dp_rx_process_be;
+	arch_ops->dp_tx_send_fast = dp_tx_fast_send_be;
 	arch_ops->tx_comp_get_params_from_hal_desc =
 		dp_tx_comp_get_params_from_hal_desc_be;
 	arch_ops->dp_tx_process_htt_completion =
@@ -1509,10 +2103,17 @@ void dp_initialize_arch_ops_be(struct dp_arch_ops *arch_ops)
 	arch_ops->dp_rx_desc_pool_deinit = dp_rx_desc_pool_deinit_be;
 	arch_ops->dp_wbm_get_rx_desc_from_hal_desc =
 				dp_wbm_get_rx_desc_from_hal_desc_be;
+	arch_ops->dp_tx_compute_hw_delay = dp_tx_compute_tx_delay_be;
+	arch_ops->dp_rx_chain_msdus = dp_rx_chain_msdus_be;
 #endif
 	arch_ops->txrx_get_context_size = dp_get_context_size_be;
+#ifdef WIFI_MONITOR_SUPPORT
+	arch_ops->txrx_get_mon_context_size = dp_mon_get_context_size_be;
+#endif
 	arch_ops->dp_rx_desc_cookie_2_va =
 			dp_rx_desc_cookie_2_va_be;
+	arch_ops->dp_rx_intrabss_handle_nawds = dp_rx_intrabss_handle_nawds_be;
+	arch_ops->dp_rx_word_mask_subscribe = dp_rx_word_mask_subscribe_be;
 
 	arch_ops->txrx_soc_attach = dp_soc_attach_be;
 	arch_ops->txrx_soc_detach = dp_soc_detach_be;
@@ -1533,19 +2134,35 @@ void dp_initialize_arch_ops_be(struct dp_arch_ops *arch_ops)
 					dp_rx_peer_metadata_peer_id_get_be;
 	arch_ops->soc_cfg_attach = dp_soc_cfg_attach_be;
 	arch_ops->tx_implicit_rbm_set = dp_tx_implicit_rbm_set_be;
-	arch_ops->peer_get_reo_hash = dp_peer_get_reo_hash_be;
-	arch_ops->reo_remap_config = dp_reo_remap_config_be;
 	arch_ops->txrx_set_vdev_param = dp_txrx_set_vdev_param_be;
+	dp_initialize_arch_ops_be_mlo(arch_ops);
+	arch_ops->dp_rx_replenish_soc_get = dp_rx_replensih_soc_get;
+	arch_ops->dp_peer_rx_reorder_queue_setup =
+					dp_peer_rx_reorder_queue_setup_be;
+	arch_ops->txrx_print_peer_stats = dp_print_peer_txrx_stats_be;
+	arch_ops->dp_find_peer_by_destmac = dp_find_peer_by_destmac_be;
+#if defined(DP_UMAC_HW_HARD_RESET) && defined(DP_UMAC_HW_RESET_SUPPORT)
+	arch_ops->dp_bank_reconfig = dp_bank_reconfig_be;
+	arch_ops->dp_reconfig_tx_vdev_mcast_ctrl =
+					dp_reconfig_tx_vdev_mcast_ctrl_be;
+	arch_ops->dp_cc_reg_cfg_init = dp_cc_reg_cfg_init;
+#endif
 
-#ifdef WLAN_FEATURE_11BE_MLO
-	arch_ops->mlo_peer_find_hash_detach =
-		dp_mlo_peer_find_hash_detach_wrapper;
-	arch_ops->mlo_peer_find_hash_attach =
-		dp_mlo_peer_find_hash_attach_wrapper;
-	arch_ops->mlo_peer_find_hash_add = dp_mlo_peer_find_hash_add_be;
-	arch_ops->mlo_peer_find_hash_remove = dp_mlo_peer_find_hash_remove_be;
-	arch_ops->mlo_peer_find_hash_find = dp_mlo_peer_find_hash_find_be;
+#ifdef WLAN_SUPPORT_PPEDS
+	arch_ops->dp_txrx_ppeds_rings_status = dp_ppeds_rings_status;
+	arch_ops->txrx_soc_ppeds_start = dp_ppeds_start_soc_be;
+	arch_ops->txrx_soc_ppeds_stop = dp_ppeds_stop_soc_be;
+#else
+	arch_ops->dp_txrx_ppeds_rings_status = NULL;
+	arch_ops->txrx_soc_ppeds_start = NULL;
+	arch_ops->txrx_soc_ppeds_stop = NULL;
 #endif
 
 	dp_init_near_full_arch_ops_be(arch_ops);
+	arch_ops->get_reo_qdesc_addr = dp_rx_get_reo_qdesc_addr_be;
+	arch_ops->get_rx_hash_key = dp_get_rx_hash_key_be;
+	arch_ops->print_mlo_ast_stats = dp_print_mlo_ast_stats_be;
+	arch_ops->peer_get_reo_hash = dp_peer_get_reo_hash_be;
+	arch_ops->reo_remap_config = dp_reo_remap_config_be;
+	dp_initialize_arch_ops_be_ipa(arch_ops);
 }

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -525,11 +525,9 @@ int ucfg_pmo_psoc_clear_target_wake_up(struct wlan_objmgr_psoc *psoc)
 	return pmo_core_psoc_clear_target_wake_up(psoc);
 }
 
-void ucfg_pmo_psoc_target_suspend_acknowledge(void *context, bool wow_nack,
-					      uint16_t reason_code)
+void ucfg_pmo_psoc_target_suspend_acknowledge(void *context, bool wow_nack)
 {
-	pmo_core_psoc_target_suspend_acknowledge(context, wow_nack,
-						 reason_code);
+	pmo_core_psoc_target_suspend_acknowledge(context, wow_nack);
 }
 
 void ucfg_pmo_psoc_wakeup_host_event_received(struct wlan_objmgr_psoc *psoc)
@@ -691,11 +689,6 @@ bool ucfg_pmo_is_apf_enabled(struct wlan_objmgr_psoc *psoc)
 	struct pmo_psoc_priv_obj *pmo_psoc_ctx = pmo_psoc_get_priv(psoc);
 
 	return pmo_intersect_apf(pmo_psoc_ctx);
-}
-
-uint32_t ucfg_pmo_get_apfv6_offload_bitmap(struct wlan_objmgr_psoc *psoc)
-{
-	return pmo_get_apfv6_offload_bitmap(psoc);
 }
 #endif
 
@@ -1031,12 +1024,6 @@ uint32_t ucfg_pmo_get_moddtim_user(struct wlan_objmgr_vdev *vdev)
 	return pmo_core_vdev_get_moddtim_user(vdev);
 }
 
-uint32_t
-ucfg_pmo_get_ssr_frequency_on_pagefault(struct wlan_objmgr_psoc *psoc)
-{
-	return pmo_get_ssr_frequency_on_pagefault(psoc);
-}
-
 bool
 ucfg_pmo_get_disconnect_sap_tdls_in_wow(struct wlan_objmgr_psoc *psoc)
 {
@@ -1066,18 +1053,3 @@ QDF_STATUS ucfg_pmo_config_icmp_offload(struct wlan_objmgr_psoc *psoc,
 	return pmo_tgt_config_icmp_offload_req(psoc, pmo_icmp_req);
 }
 #endif
-
-bool
-ucfg_pmo_get_ns_offload_enable_dynamic(struct wlan_objmgr_vdev *vdev)
-{
-	return pmo_core_get_ns_offload_enable_dynamic(vdev);
-}
-
-void
-ucfg_pmo_set_ns_offload_enable_dynamic(struct wlan_objmgr_vdev *vdev,
-				       enum pmo_offload_trigger trigger,
-				       bool ns_offload_enable_dyn)
-{
-	pmo_core_set_ns_offload_enable_dynamic(vdev, trigger,
-                                               ns_offload_enable_dyn);
-}
