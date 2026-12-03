@@ -451,7 +451,7 @@ static int fts_ts_probe(struct spi_device *spi)
     spi->mode = SPI_MODE_0;
     spi->bits_per_word = 8;
     /*N19 code for HQ-354407 by liaoxianguo at 2023/12/20 start*/
-    spi->chip_select = 0;
+    spi->chip_select[0] = 0;
     /*N19 code for HQ-354407 by liaoxianguo at 2023/12/20 end*/
     ret = spi_setup(spi);
     if (ret < 0) {
