@@ -36,7 +36,9 @@ KBUILD_OPTIONS += CONFIG_ICNSS2=m
 KBUILD_OPTIONS += CONFIG_ICNSS2_QMI=y
 KBUILD_OPTIONS += CONFIG_ICNSS2_DEBUG=y
 endif
-KBUILD_OPTIONS += KBUILD_EXTRA_SYMBOLS=$(M)/../../data-kernel/drivers/smem-mailbox/Module.symvers
+# smem-mailbox lives in the data-kernel repo, which this tree does not carry;
+# it is only needed for CONFIG_FEATURE_SMEM_MAILBOX, which cnss_utils does
+# not enable here.
 endif
 
 all: modules
