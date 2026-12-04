@@ -1,1 +1,8 @@
 include $(WLAN_ROOT)/configs/default_defconfig
+# adrastea (WCN7850) does roam offload: default_defconfig only turns LFR3 on
+# for the heliumplus/lithium/beryllium families, so this chip was left on
+# LFR2. The 6.12 code puts the vendor handoff and SAE frame caching paths
+# inside WLAN_FEATURE_ROAM_OFFLOAD while their callers are guarded by
+# WLAN_VENDOR_HANDOFF_CONTROL/CONNECTIVITY_DIAG_EVENT only, so the feature
+# has to be on for the module to link.
+CONFIG_QCACLD_WLAN_LFR3 := y
