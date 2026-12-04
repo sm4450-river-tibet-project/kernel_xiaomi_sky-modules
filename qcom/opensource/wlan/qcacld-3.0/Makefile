@@ -42,6 +42,10 @@ endif
 
 WLAN_CONFIG_PROFILE := $(subst _,-,$(WLAN_VARIANT))
 
+# Absolute path of this module, so KBUILD_EXTRA_SYMBOLS resolves from
+# the O= tree as well; WLAN_MODULE_ROOT is relative to the kernel dir.
+WLAN_MODULE_ROOT_ABS := $(abspath $(KERNEL_SRC)/$(WLAN_MODULE_ROOT))
+
 KBUILD_EXTRA := \
     CONFIG_IPA_OUT_OF_TREE=y \
     CONFIG_QCA_CLD_WLAN_PROFILE=$(if $(wildcard $(WLAN_MODULE_ROOT)/configs/sun_gki_$(WLAN_CONFIG_PROFILE)_defconfig),sun_gki_$(WLAN_CONFIG_PROFILE),$(WLAN_CONFIG_PROFILE)) \
@@ -50,8 +54,8 @@ KBUILD_EXTRA := \
     MODNAME=$(WLAN_CHIPSET)_$(WLAN_VARIANT) \
     DEVNAME=$(WLAN_VARIANT)
 KBUILD_OPTIONS += \
-    KBUILD_EXTRA_SYMBOLS=$(WLAN_MODULE_ROOT)/../../dataipa/drivers/platform/msm/Module.symvers \
-    KBUILD_EXTRA_SYMBOLS+=$(WLAN_MODULE_ROOT)/../platform/Module.symvers
+    KBUILD_EXTRA_SYMBOLS=$(WLAN_MODULE_ROOT_ABS)/../../dataipa/drivers/platform/msm/Module.symvers \
+    KBUILD_EXTRA_SYMBOLS+=$(WLAN_MODULE_ROOT_ABS)/../platform/Module.symvers
 
 #By default build for CLD
 WLAN_SELECT := CONFIG_QCA_CLD_WLAN=m
